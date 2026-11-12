@@ -1,0 +1,331 @@
+//! Late physical placement of blocking boundaries. Unknown extension operators
+//! and expressions are conservative; names and incremental emission are not
+//! evidence of nonblocking execution.
+
+use std::fmt;
+use std::sync::Arc;
+
+use datafusion::common::{Result, Statistics};
+use datafusion::config::ConfigOptions;
+use datafusion::datasource::memory::{DataSourceExec, MemorySourceConfig};
+use datafusion::execution::TaskContext;
+use datafusion::physical_expr::expressions::{
+    BinaryExpr, CaseExpr, CastExpr, Column, InListExpr, IsNotNullExpr, IsNullExpr, Literal,
+    NegativeExpr, NotExpr, TryCastExpr,
+};
+use datafusion::physical_expr::{PhysicalExpr, ScalarFunctionExpr};
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
+use datafusion::physical_plan::coop::CooperativeExec;
+use datafusion::physical_plan::empty::EmptyExec;
+use datafusion::physical_plan::execution_plan::CardinalityEffect;
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
+use datafusion::physical_plan::placeholder_row::PlaceholderRowExec;
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::union::UnionExec;
+use datafusion::physical_plan::{
+    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+};
+
+/// Native structural expressions perform finite in-memory Arrow work. All
+/// children must have the same contract. Scalar callbacks default to blocking;
+/// get_field is explicitly recognized by implementation type, not its SQL name.
+pub(crate) fn nonblocking_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    let native = expr.is::<Column>()
+        || expr.is::<Literal>()
+        || expr.is::<BinaryExpr>()
+        || expr.is::<CastExpr>()
+        || expr.is::<TryCastExpr>()
+        || expr.is::<CaseExpr>()
+        || expr.is::<IsNullExpr>()
+        || expr.is::<IsNotNullExpr>()
+        || expr.is::<NotExpr>()
+        || expr.is::<NegativeExpr>()
+        || expr.is::<InListExpr>()
+        || expr
+            .downcast_ref::<ScalarFunctionExpr>()
+            .is_some_and(|call| {
+                call.fun()
+                    .inner()
+                    .as_ref()
+                    .is::<datafusion::functions::core::getfield::GetFieldFunc>()
+            });
+    native && expr.children().iter().all(|child| nonblocking_expr(child))
+}
+
+fn nonblocking_node(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
+        return scan.data_source().is::<MemorySourceConfig>();
+    }
+    if let Some(project) = plan.downcast_ref::<ProjectionExec>() {
+        return project
+            .expr()
+            .iter()
+            .all(|expr| nonblocking_expr(&expr.expr));
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        return nonblocking_expr(filter.predicate());
+    }
+    if let Some(project) = plan.downcast_ref::<crate::operators::ai_project::AiProjectExec>() {
+        return project.nonblocking_poll();
+    }
+    if let Some(filter) = plan.downcast_ref::<crate::operators::ai_conveyor::AiFilterExec>() {
+        return filter.nonblocking_poll();
+    }
+    plan.is::<BlockingExec>()
+        || plan.is::<crate::operators::ordered_coalesce::OrderedCoalesceExec>()
+        || plan.is::<CooperativeExec>()
+        || plan.is::<CoalescePartitionsExec>()
+        || plan.is::<UnionExec>()
+        || plan.is::<GlobalLimitExec>()
+        || plan.is::<LocalLimitExec>()
+        || plan.is::<EmptyExec>()
+        || plan.is::<PlaceholderRowExec>()
+}
+
+#[derive(Debug)]
+pub(crate) struct NonblockingExecutionRule;
+
+impl PhysicalOptimizerRule for NonblockingExecutionRule {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        fn place(node: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+            // The boundary certifies its already-rewritten children. Re-running
+            // the rule must not wrap its input a second time.
+            if node.is::<BlockingExec>() {
+                return Ok(node);
+            }
+            let children = node
+                .children()
+                .into_iter()
+                .map(|child| place(child.clone()))
+                .collect::<Result<Vec<_>>>()?;
+            let node = if children.is_empty() {
+                node
+            } else {
+                node.with_new_children(children)?
+            };
+            if nonblocking_node(&node) {
+                Ok(node)
+            } else {
+                // These two native operators execute and poll their child inline.
+                // Merge adjacent boundaries without adding another worker hop.
+                // Never do this for an unknown operator or a task-spawning
+                // exchange: its child could be polled on a different task.
+                let node = if node.is::<ProjectionExec>() || node.is::<FilterExec>() {
+                    let children = node
+                        .children()
+                        .into_iter()
+                        .map(|child| {
+                            child
+                                .downcast_ref::<BlockingExec>()
+                                .map_or_else(|| child.clone(), |boundary| boundary.input.clone())
+                        })
+                        .collect();
+                    node.with_new_children(children)?
+                } else {
+                    node
+                };
+                Ok(Arc::new(BlockingExec { input: node }))
+            }
+        }
+        place(plan)
+    }
+
+    fn name(&self) -> &str {
+        "chowder_nonblocking_execution"
+    }
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::array::Int32Array;
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+    use futures::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct Unknown {
+        input: Arc<dyn ExecutionPlan>,
+        calls: Arc<AtomicUsize>,
+    }
+    impl DisplayAs for Unknown {
+        fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "Unknown")
+        }
+    }
+    impl ExecutionPlan for Unknown {
+        // A familiar name must not bypass conservative placement.
+        fn name(&self) -> &str {
+            "DataSourceExec"
+        }
+        fn properties(&self) -> &Arc<PlanProperties> {
+            self.input.properties()
+        }
+        fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+            vec![]
+        }
+        fn with_new_children(
+            self: Arc<Self>,
+            _: Vec<Arc<dyn ExecutionPlan>>,
+        ) -> Result<Arc<dyn ExecutionPlan>> {
+            Ok(self)
+        }
+        fn execute(&self, _: usize, _: Arc<TaskContext>) -> Result<SendableRecordBatchStream> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(RecordBatchStreamAdapter::new(
+                self.schema(),
+                futures::stream::empty(),
+            )))
+        }
+    }
+
+    fn memory() -> Arc<dyn ExecutionPlan> {
+        let batch =
+            RecordBatch::try_from_iter([("n", Arc::new(Int32Array::from(vec![1, 2])) as _)])
+                .unwrap();
+        MemorySourceConfig::try_new_exec(&[vec![batch.clone()]], batch.schema(), None).unwrap()
+    }
+
+    #[test]
+    fn native_memory_and_structural_projection_stay_inline() {
+        let input = memory();
+        let project: Arc<dyn ExecutionPlan> = Arc::new(
+            ProjectionExec::try_new(
+                vec![(
+                    Arc::new(Column::new("n", 0)) as Arc<dyn PhysicalExpr>,
+                    "n".to_owned(),
+                )],
+                input,
+            )
+            .unwrap(),
+        );
+        let rewritten = NonblockingExecutionRule
+            .optimize(project, &ConfigOptions::default())
+            .unwrap();
+        assert!(rewritten.is::<ProjectionExec>());
+        assert!(rewritten.children()[0].is::<DataSourceExec>());
+    }
+
+    #[test]
+    fn callback_names_do_not_bypass_isolation_and_inline_regions_coalesce() {
+        use datafusion::arrow::datatypes::DataType;
+        use datafusion::logical_expr::{create_udf, Volatility};
+        let input: Arc<dyn ExecutionPlan> = Arc::new(Unknown {
+            input: memory(),
+            calls: Arc::new(AtomicUsize::new(0)),
+        });
+        let udf = create_udf(
+            "get_field",
+            vec![DataType::Int32],
+            DataType::Int32,
+            Volatility::Immutable,
+            Arc::new(|args| Ok(args[0].clone())),
+        );
+        let expr: Arc<dyn PhysicalExpr> = Arc::new(
+            ScalarFunctionExpr::try_new(
+                Arc::new(udf),
+                vec![Arc::new(Column::new("n", 0))],
+                input.schema().as_ref(),
+                Arc::new(ConfigOptions::default()),
+            )
+            .unwrap(),
+        );
+        assert!(!nonblocking_expr(&expr));
+        let project: Arc<dyn ExecutionPlan> =
+            Arc::new(ProjectionExec::try_new(vec![(expr, "n".to_owned())], input).unwrap());
+        let rewritten = NonblockingExecutionRule
+            .optimize(project, &ConfigOptions::default())
+            .unwrap();
+        let boundary = rewritten.downcast_ref::<BlockingExec>().unwrap();
+        assert!(boundary.input.is::<ProjectionExec>());
+        assert!(boundary.input.children()[0].is::<Unknown>());
+    }
+
+    #[tokio::test]
+    async fn unknown_factory_is_lazy_isolated_and_placement_is_idempotent() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let input: Arc<dyn ExecutionPlan> = Arc::new(Unknown {
+            input: memory(),
+            calls: calls.clone(),
+        });
+        let rewritten = NonblockingExecutionRule
+            .optimize(input, &ConfigOptions::default())
+            .unwrap();
+        assert!(rewritten.is::<BlockingExec>());
+        let again = NonblockingExecutionRule
+            .optimize(rewritten.clone(), &ConfigOptions::default())
+            .unwrap();
+        assert!(Arc::ptr_eq(&rewritten, &again));
+        let mut reader = again.execute(0, Arc::new(TaskContext::default())).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(reader.next().await.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Identity execution boundary: same partitions, rows, schema, ordering and
+/// statistics. Constructing its stream does not execute the wrapped plan.
+#[derive(Debug)]
+struct BlockingExec {
+    input: Arc<dyn ExecutionPlan>,
+}
+
+impl DisplayAs for BlockingExec {
+    fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "BlockingExec")
+    }
+}
+
+impl ExecutionPlan for BlockingExec {
+    fn name(&self) -> &str {
+        "BlockingExec"
+    }
+    fn properties(&self) -> &Arc<PlanProperties> {
+        self.input.properties()
+    }
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.input]
+    }
+    fn with_new_children(
+        self: Arc<Self>,
+        mut children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(Arc::new(Self {
+            input: children.remove(0),
+        }))
+    }
+    fn maintains_input_order(&self) -> Vec<bool> {
+        vec![true]
+    }
+    fn cardinality_effect(&self) -> CardinalityEffect {
+        CardinalityEffect::Equal
+    }
+    fn partition_statistics(&self, partition: Option<usize>) -> Result<Arc<Statistics>> {
+        self.input.partition_statistics(partition)
+    }
+    fn execute(
+        &self,
+        partition: usize,
+        ctx: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let input = self.input.clone();
+        let cancellation = ctx
+            .session_config()
+            .get_extension::<crate::query_cancel::QueryCancellation>();
+        Ok(super::isolate(
+            input.schema(),
+            move || input.execute(partition, ctx),
+            cancellation,
+        ))
+    }
+}

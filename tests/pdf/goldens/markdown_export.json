@@ -1,0 +1,278 @@
+{
+ "ambiguous_markers": {
+  "html": [
+   [
+    "- -5 °C at the pole",
+    "- a real dash marker",
+    "- *x means product",
+    "- a real asterisk marker",
+    "# —Em dash hugging",
+    "## en dash with spaces",
+    "- hugging bullet",
+    "",
+    "# -"
+   ],
+   "- -5 °C at the pole\n\n- a real dash marker\n\n- *x means product\n\n- a real asterisk marker\n\n# —Em dash hugging\n\n## en dash with spaces\n\n- hugging bullet\n\n# -"
+  ],
+  "markdown": [
+   [
+    "- -5 °C at the pole",
+    "- a real dash marker",
+    "- *x means product",
+    "- a real asterisk marker",
+    "# —Em dash hugging",
+    "## en dash with spaces",
+    "- hugging bullet",
+    "",
+    "# -"
+   ],
+   "- -5 °C at the pole\n\n- a real dash marker\n\n- *x means product\n\n- a real asterisk marker\n\n# —Em dash hugging\n\n## en dash with spaces\n\n- hugging bullet\n\n# -"
+  ]
+ },
+ "code_fences": {
+  "html": [
+   [
+    "```\nno backticks\n```",
+    "````\nembedded ``` fence\n````",
+    "``````\n````` five `````\n``````"
+   ],
+   "```\nno backticks\n```\n\n````\nembedded ``` fence\n````\n\n``````\n````` five `````\n``````"
+  ],
+  "markdown": [
+   [
+    "```\nno backticks\n```",
+    "````\nembedded ``` fence\n````",
+    "``````\n````` five `````\n``````"
+   ],
+   "```\nno backticks\n```\n\n````\nembedded ``` fence\n````\n\n``````\n````` five `````\n``````"
+  ]
+ },
+ "empty_page": {
+  "html": [
+   [],
+   ""
+  ],
+  "markdown": [
+   [],
+   ""
+  ]
+ },
+ "kinds": {
+  "html": [
+   [
+    "# The Title",
+    "## Operational Risk",
+    "A plain paragraph.",
+    "- Mobility provides...",
+    "5. Already numbered",
+    "(12) Parenthesized",
+    "iv. Roman numeral",
+    "a) Lettered",
+    "E = mc^2",
+    "Figure 1: a caption",
+    "1 A footnote.",
+    "Running header",
+    "Page 1 of 9",
+    "☒ Yes",
+    "☐ No",
+    "```\ndef f():\n    return 1\n```",
+    "Something else"
+   ],
+   "# The Title\n\n## Operational Risk\n\nA plain paragraph.\n\n- Mobility provides...\n\n5. Already numbered\n\n(12) Parenthesized\n\niv. Roman numeral\n\na) Lettered\n\nE = mc^2\n\nFigure 1: a caption\n\n1 A footnote.\n\nRunning header\n\nPage 1 of 9\n\n☒ Yes\n\n☐ No\n\n```\ndef f():\n    return 1\n```\n\nSomething else"
+  ],
+  "markdown": [
+   [
+    "# The Title",
+    "## Operational Risk",
+    "A plain paragraph.",
+    "- Mobility provides...",
+    "5. Already numbered",
+    "(12) Parenthesized",
+    "iv. Roman numeral",
+    "a) Lettered",
+    "E = mc^2",
+    "Figure 1: a caption",
+    "1 A footnote.",
+    "Running header",
+    "Page 1 of 9",
+    "☒ Yes",
+    "☐ No",
+    "```\ndef f():\n    return 1\n```",
+    "Something else"
+   ],
+   "# The Title\n\n## Operational Risk\n\nA plain paragraph.\n\n- Mobility provides...\n\n5. Already numbered\n\n(12) Parenthesized\n\niv. Roman numeral\n\na) Lettered\n\nE = mc^2\n\nFigure 1: a caption\n\n1 A footnote.\n\nRunning header\n\nPage 1 of 9\n\n☒ Yes\n\n☐ No\n\n```\ndef f():\n    return 1\n```\n\nSomething else"
+  ]
+ },
+ "pictures": {
+  "html": [
+   [
+    "chart label\n\n<!-- image -->",
+    "<!-- image -->",
+    "<!-- image -->",
+    "between",
+    "<!-- image -->"
+   ],
+   "chart label\n\n<!-- image -->\n\n<!-- image -->\n\nbetween\n\n<!-- image -->"
+  ],
+  "markdown": [
+   [
+    "chart label\n\n<!-- image -->",
+    "<!-- image -->",
+    "<!-- image -->",
+    "between",
+    "<!-- image -->"
+   ],
+   "chart label\n\n<!-- image -->\n\n<!-- image -->\n\nbetween\n\n<!-- image -->"
+  ]
+ },
+ "soft_breaks_and_punct": {
+  "html": [
+   [
+    "A heading wrapped across lines",
+    "## Heading Second line",
+    "\"Smart quotes\" and 'singles' and... ellipsis",
+    "non breaking space",
+    "prime ' and double \"",
+    "leading separator",
+    "a b",
+    "```\nkeep\r\nthe\r\nlines\n```",
+    "",
+    ""
+   ],
+   "A heading wrapped across lines\n\n## Heading Second line\n\n\"Smart quotes\" and 'singles' and... ellipsis non breaking space prime ' and double \" leading separator a b\n\n```\nkeep\r\nthe\r\nlines\n```"
+  ],
+  "markdown": [
+   [
+    "A heading wrapped across lines",
+    "## Heading Second line",
+    "\"Smart quotes\" and 'singles' and... ellipsis",
+    "non breaking space",
+    "prime ' and double \"",
+    "leading separator",
+    "a b",
+    "```\nkeep\r\nthe\r\nlines\n```",
+    "",
+    ""
+   ],
+   "A heading wrapped across lines\n\n## Heading Second line\n\n\"Smart quotes\" and 'singles' and... ellipsis non breaking space prime ' and double \" leading separator a b\n\n```\nkeep\r\nthe\r\nlines\n```"
+  ]
+ },
+ "table_basic": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td> H1 </td>\n  <td> H2 </td>\n </tr>\n <tr>\n  <td> a </td>\n  <td> b </td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td> H1 </td>\n  <td> H2 </td>\n </tr>\n <tr>\n  <td> a </td>\n  <td> b </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| H1  | H2  |\n| --- | --- |\n| a   | b   |"
+   ],
+   "| H1  | H2  |\n| --- | --- |\n| a   | b   |"
+  ]
+ },
+ "table_degenerate_single_row": {
+  "html": [
+   [
+    "GAO Report",
+    ""
+   ],
+   "GAO Report"
+  ],
+  "markdown": [
+   [
+    "GAO Report",
+    ""
+   ],
+   "GAO Report"
+  ]
+ },
+ "table_empty_rows": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td> H </td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td> only </td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td> H </td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td> only </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| H   |      |\n| --- | ---- |\n|     | only |"
+   ],
+   "| H   |      |\n| --- | ---- |\n|     | only |"
+  ]
+ },
+ "table_pipes_and_backslashes": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td> a|b </td>\n </tr>\n <tr>\n  <td> c\\d </td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td> a|b </td>\n </tr>\n <tr>\n  <td> c\\d </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| a\\|b |\n| ---- |\n| c\\\\d |"
+   ],
+   "| a\\|b |\n| ---- |\n| c\\\\d |"
+  ]
+ },
+ "table_soft_wrapped_cells": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td> Amount </td>\n  <td> Note </td>\n </tr>\n <tr>\n  <td> 28,663\r\n,827 </td>\n  <td> wrapped\r\nword </td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td> Amount </td>\n  <td> Note </td>\n </tr>\n <tr>\n  <td> 28,663\r\n,827 </td>\n  <td> wrapped\r\nword </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| Amount     | Note         |\n| ---------- | ------------ |\n| 28,663,827 | wrapped word |"
+   ],
+   "| Amount     | Note         |\n| ---------- | ------------ |\n| 28,663,827 | wrapped word |"
+  ]
+ },
+ "table_spanning": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td colspan=\"2\"> Percent Change </td>\n  <td> Total </td>\n </tr>\n <tr>\n  <td rowspan=\"2\"> Region </td>\n  <td> x </td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td></td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td colspan=\"2\"> Percent Change </td>\n  <td> Total </td>\n </tr>\n <tr>\n  <td rowspan=\"2\"> Region </td>\n  <td> x </td>\n  <td></td>\n </tr>\n <tr>\n  <td></td>\n  <td></td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| Percent Change |     | Total |\n| -------------- | --- | ----- |\n| Region         | x   |       |"
+   ],
+   "| Percent Change |     | Total |\n| -------------- | --- | ----- |\n| Region         | x   |       |"
+  ]
+ },
+ "table_wide_unicode": {
+  "html": [
+   [
+    "<table>\n <tr>\n  <td> 名前 </td>\n  <td> Value </td>\n </tr>\n <tr>\n  <td> 🙂🙂 </td>\n  <td> x </td>\n </tr>\n</table>"
+   ],
+   "<table>\n <tr>\n  <td> 名前 </td>\n  <td> Value </td>\n </tr>\n <tr>\n  <td> 🙂🙂 </td>\n  <td> x </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "| 名前  | Value |\n| --- | ----- |\n| 🙂🙂  | x     |"
+   ],
+   "| 名前  | Value |\n| --- | ----- |\n| 🙂🙂  | x     |"
+  ]
+ },
+ "table_zero_dims": {
+  "html": [
+   [
+    "",
+    "<table>\n <tr>\n  <td> TOC </td>\n </tr>\n <tr>\n  <td> 1. Intro </td>\n </tr>\n</table>",
+    ""
+   ],
+   "<table>\n <tr>\n  <td> TOC </td>\n </tr>\n <tr>\n  <td> 1. Intro </td>\n </tr>\n</table>"
+  ],
+  "markdown": [
+   [
+    "",
+    "| TOC      |\n| -------- |\n| 1. Intro |",
+    ""
+   ],
+   "| TOC      |\n| -------- |\n| 1. Intro |"
+  ]
+ }
+}

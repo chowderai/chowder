@@ -1,0 +1,4 @@
+aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223  runtime/Qwen3.5-2B-Q4_K_M.gguf
+7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7  runtime/mmproj-F16.gguf
+bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517  ci/Qwen3.5-0.8B-Q4_K_M.gguf
+56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453  ci/mmproj-F16.gguf

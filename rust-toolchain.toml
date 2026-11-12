@@ -1,0 +1,7 @@
+# The Rust toolchain for building and checking Chowder, pinned so a new stable release can't change
+# CI's verdict overnight (clippy and deprecations change between releases). Upgrade deliberately: bump
+# this, run `cargo clippy --lib --tests -- -D warnings`, and fix what the new release reports.
+[toolchain]
+channel = "1.99.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

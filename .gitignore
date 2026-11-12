@@ -1,0 +1,108 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+*.egg
+share/python-wheels/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local environment overrides.
+.env
+.env.*
+!.env.example
+
+# Testing / coverage
+.coverage
+.coverage.*
+.cache
+.pytest_cache/
+.tox/
+.nox/
+htmlcov/
+*.cover
+*.py,cover
+
+# Type checkers
+.mypy_cache/
+.pyre/
+.pytype/
+.dmypy.json
+dmypy.json
+
+# Linters / formatters
+.ruff_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Claude Code — per-user / runtime state (settings.local.json, scheduled-task lock)
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project-specific
+/tmp/
+/output/
+*.log
+
+# Rust / maturin build artifacts for the `chowder._native` extension.
+/target/
+# Editable native extensions built by maturin develop.
+python/chowder/_native*.so
+python/chowder/_native*.pyd
+# Source payload staged by editable native builds, not repository sources.
+/python/chowder/reader-sources/
+# Ignore model artifacts left by older checkouts or conversion tools.
+/python/chowder/pdf/models/
+
+# bench: local data caches (not source)
+bench/.boolq_validation.parquet
+
+# Local-only media test fixtures (large / third-party; downloaded via tools, not committed)
+tests/data/*.mp4
+tests/data/*.mkv
+tests/data/*.webm
+tests/data/*.wav
+# Small synthetic fixtures (docs/video-data-sources.md) are committed.
+!tests/data/bframes_h264_96x64.mp4
+!tests/data/gops_h264_96x64.mp4
+!tests/data/gops_h264_96x64.mkv
+!tests/data/gops_h264_96x64.ts
+!tests/data/gops_h264_96x64_2fps.mp4
+!tests/data/gops_h264_96x64_frag.mp4
+!tests/data/gops_h264_96x64_shortaudio.mp4
+!tests/data/gops_h264_96x64_tmcd.mp4
+!tests/data/gops_h264_96x64_subtitle.mp4
+!tests/data/gops_h264_96x64_twovideo.mp4
+
+# Local-only whisper ggml models (downloaded via HF, not committed)
+tests/data/*.bin
+# manylinux wheel builds (tools/build_manylinux_wheel.sh)
+.manylinux-cache/
+dist-manylinux/

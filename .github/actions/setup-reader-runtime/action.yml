@@ -1,0 +1,78 @@
+name: Set up pinned native reader libraries
+description: Build (or restore) the shared FFmpeg, dav1d and TurboJPEG profile for wheel and Rust quality jobs
+runs:
+  using: composite
+  steps:
+    - name: Install Linux source-build tools
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y nasm cmake pkg-config libbz2-dev zlib1g-dev ffmpeg
+    - name: Install macOS source-build tools
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install nasm cmake pkg-config
+        # CLI encodes synthetic test fixtures; wheels use the pinned libraries below.
+        command -v ffmpeg >/dev/null || brew install ffmpeg
+    # Building the prefix is the slow part (6–12 minutes per job). A cached prefix is reused only
+    # while its recipe is unchanged: the pinned sources and build steps (build_reader_runtime.py),
+    # the build tools, and the runner's compiler and OS — the rule tools/build_manylinux_wheel.sh
+    # applies. It lives at a fixed path because its build environment records absolute paths.
+    - name: Fingerprint the reader runtime recipe
+      id: recipe
+      shell: bash
+      env:
+        READER_BUILDER: ${{ github.action_path }}/../../../scripts/build_reader_runtime.py
+      run: |
+        sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+        recipe="$( { sha "$READER_BUILDER" | cut -d' ' -f1
+                     echo "meson==1.9.1 ninja==1.13.0"
+                     cmake --version | head -n 1
+                     nasm -v
+                     cc --version | head -n 1
+                     uname -sm
+                     cat /etc/os-release 2>/dev/null || sw_vers; } | sha | cut -d' ' -f1 )"
+        echo "sha=$recipe" >> "$GITHUB_OUTPUT"
+        echo "dir=$HOME/.cache/chowder-reader-runtime" >> "$GITHUB_OUTPUT"
+    - name: Restore the reader runtime
+      id: cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.recipe.outputs.dir }}
+        key: reader-runtime-${{ runner.os }}-${{ runner.arch }}-${{ steps.recipe.outputs.sha }}
+    - name: Build checksum-pinned reader runtime
+      shell: bash
+      env:
+        READER_BUILDER: ${{ github.action_path }}/../../../scripts/build_reader_runtime.py
+        READER_DIR: ${{ steps.recipe.outputs.dir }}
+        RECIPE: ${{ steps.recipe.outputs.sha }}
+      run: |
+        if [ -f "$READER_DIR/build.env" ] && [ "$(cat "$READER_DIR/recipe.sha256" 2>/dev/null)" = "$RECIPE" ]; then
+          echo "Reusing the cached reader runtime (recipe $RECIPE)"
+        else
+          rm -rf "${READER_DIR:?}"
+          mkdir -p "$READER_DIR"
+          uv run --no-project --python 3.12 --with meson==1.9.1 --with ninja==1.13.0 \
+            python "$READER_BUILDER" --download --work-parent "$READER_DIR" \
+            --jobs 4 --env-file "$READER_DIR/build.env.partial"
+          # Keep only the installed prefix (with its source/notice bundle); drop sources and build trees.
+          for work in "$READER_DIR"/chowder-reader-runtime-*; do
+            rm -rf "${work:?}/source" "${work:?}/jpeg-build" "${work:?}/dav1d-build" "${work:?}/ffmpeg-build"
+          done
+          rm -rf "${READER_DIR:?}"/chowder-reader-sources-*
+          mv "$READER_DIR/build.env.partial" "$READER_DIR/build.env"
+          # Written last: an interrupted build has no fingerprint and is rebuilt.
+          echo "$RECIPE" > "$READER_DIR/recipe.sha256"
+        fi
+        cat "$READER_DIR/build.env" >> "$GITHUB_ENV"
+    # Parallel jobs may both miss; the second save of an existing key is a harmless warning.
+    - name: Save the reader runtime
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ steps.recipe.outputs.dir }}
+        key: reader-runtime-${{ runner.os }}-${{ runner.arch }}-${{ steps.recipe.outputs.sha }}
+    - name: Install Linux wheel repair tool
+      if: runner.os == 'Linux'
+      shell: bash
+      run: uv tool install patchelf==0.17.2.4

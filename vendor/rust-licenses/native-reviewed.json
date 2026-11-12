@@ -1,0 +1,4176 @@
+{
+  "schema_version": 2,
+  "packages": [
+    {
+      "name": "ahash",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "d7dd5428c78b80bb3c99068561641ec661f0f94defbda17f85b443e358ab6396"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.8.12",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/tkaitchuck/ahash",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "0444c6991eead6822f7b9102e654448d51624431119546492e8b231db42c48bb"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.60.0",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "std"
+                  ],
+                  "rustc-args": [
+                    "-C",
+                    "target-feature=+aes"
+                  ],
+                  "rustdoc-args": [
+                    "-C",
+                    "target-feature=+aes"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "atomic-polyfill": [
+              "dep:portable-atomic",
+              "once_cell/critical-section"
+            ],
+            "compile-time-rng": [
+              "const-random"
+            ],
+            "default": [
+              "std",
+              "runtime-rng"
+            ],
+            "nightly-arm-aes": [],
+            "no-rng": [],
+            "runtime-rng": [
+              "getrandom"
+            ],
+            "std": []
+          },
+          "build-dependencies": {
+            "version_check": {
+              "version": "0.9.4"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "d7dd5428c78b80bb3c99068561641ec661f0f94defbda17f85b443e358ab6396"
+        }
+      }
+    },
+    {
+      "name": "anyhow",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "89d1baedcff59822ed692d3a33f131c211a213bdec33c83f68b54110d9c64223"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.102",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/nightly.rs"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/anyhow",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.68",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "backtrace": [],
+            "default": [
+              "std"
+            ],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "89d1baedcff59822ed692d3a33f131c211a213bdec33c83f68b54110d9c64223",
+          "src/nightly.rs": "1c0aeadfcdbe22f8f807b185dec1a7448c378bddb37689714944b60473b58049"
+        }
+      }
+    },
+    {
+      "name": "bigdecimal",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "cabe560c4c46c2eb045ed19a281775f81bd2fc738474aed3161fa6fcec67c2dd"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.4.10",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/akubera/bigdecimal-rs",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "6067b257a0e8cb34fbdd81b7964e92bd27cd137f86709661f96550603717f61a"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2015",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "serde-json": [
+              "serde/derive",
+              "serde_json"
+            ],
+            "std": [
+              "num-bigint/std",
+              "num-integer/std",
+              "num-traits/std"
+            ],
+            "string-only": []
+          },
+          "build-dependencies": {
+            "autocfg": {
+              "version": "1"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "cabe560c4c46c2eb045ed19a281775f81bd2fc738474aed3161fa6fcec67c2dd"
+        }
+      }
+    },
+    {
+      "name": "bindgen",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "f7a10af0a21662e104e0058da7e3471a20be328eef6c7c41988525be90fdfe92"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.72.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-lang/rust-bindgen",
+        "declared_license": "BSD-3-Clause",
+        "selected_licenses": [
+          {
+            "id": "BSD-3-Clause",
+            "sha256": "c23953d9deb0a3312dbeaf6c128a657f3591acee45067612fa68405eaa4525db"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.70.0",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "experimental"
+                  ]
+                }
+              },
+              "release": {
+                "pre-release-hook": [
+                  "../node_modules/doctoc/doctoc.js",
+                  "../CHANGELOG.md"
+                ],
+                "release": true,
+                "pre-release-replacements": [
+                  {
+                    "file": "../CHANGELOG.md",
+                    "replace": "# Unreleased\n## Added\n## Changed\n## Removed\n## Fixed\n## Security\n\n# {{version}} ({{date}})",
+                    "search": "# Unreleased"
+                  }
+                ]
+              }
+            }
+          },
+          "features": {
+            "__cli": [
+              "dep:clap",
+              "dep:clap_complete"
+            ],
+            "__testing_only_extra_assertions": [],
+            "__testing_only_libclang_16": [],
+            "__testing_only_libclang_9": [],
+            "default": [
+              "logging",
+              "prettyplease",
+              "runtime"
+            ],
+            "experimental": [
+              "dep:annotate-snippets"
+            ],
+            "logging": [
+              "dep:log"
+            ],
+            "runtime": [
+              "clang-sys/runtime"
+            ],
+            "static": [
+              "clang-sys/static"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "features.rs": "ad17b96bf6b97cecb33d2b4710261341b1e3828263531708157d2b206af65c77",
+          "diagnostics.rs": "9c80043ac9fa8f683019577f311853a0d5929e41a95b3255736f80105914cdfa",
+          "log_stubs.rs": "a636d59af2fd3745c2e416e1ab8a1e1a3888ea84cd4657a321ce22f15e0c5a87",
+          "lib.rs": "fe023071fb5e39938173ee7e160a4c7f6b735afc71c8d164c397842d69b055de",
+          "extra_assertions.rs": "1596b7e7f031714dc699ebda135e795f1ecfc971ce9de6861a3c00e77fcef011",
+          "time.rs": "1429af446b2b38c70ceec82c4202d4822c618cad47ba502dce72dbdc4cbb425e",
+          "build.rs": "f7a10af0a21662e104e0058da7e3471a20be328eef6c7c41988525be90fdfe92",
+          "deps.rs": "297dcc2be53af1a3ea4f77e16902a641f3e6f0baad09c06a6ea26050a0281c18",
+          "clang.rs": "e991300ce9b1f0b9fb4a0b4bd32e899b6cfa546f034858f08bf57678b3d7044c",
+          "parse.rs": "fce3616e0464aa7414888e5d00d4df18c83bb3034a1c807d36a07a3c586e475a",
+          "callbacks.rs": "de8bbe96753b6c5107984f2d26f13abf8fd2dd914ca688a989bf90c8e63c435f",
+          "regex_set.rs": "d8995adb9e5cecc2d738e662a62d5081150bf967cb67e1206070e22b7265578a"
+        }
+      }
+    },
+    {
+      "name": "binrw",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "2767e6180921c887ee994f2b53a9ffb86cf935170f85d2b691908209a181f2f0"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.15.2",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/jam1garner/binrw",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "08159509fe99d146416fe110053a7360ddfccbba5f0c8f955bdbda025d4d2a20"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.70",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std",
+              "verbose-backtrace"
+            ],
+            "std": [],
+            "verbose-backtrace": [
+              "binrw_derive/verbose-backtrace"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "2767e6180921c887ee994f2b53a9ffb86cf935170f85d2b691908209a181f2f0"
+        }
+      }
+    },
+    {
+      "name": "binrw_derive",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "2767e6180921c887ee994f2b53a9ffb86cf935170f85d2b691908209a181f2f0"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.15.2",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/jam1garner/binrw",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "08159509fe99d146416fe110053a7360ddfccbba5f0c8f955bdbda025d4d2a20"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.70",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [],
+            "verbose-backtrace": [
+              "owo-colors"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "2767e6180921c887ee994f2b53a9ffb86cf935170f85d2b691908209a181f2f0"
+        }
+      }
+    },
+    {
+      "name": "blake3",
+      "version": "1.8.5",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "680019541096959dba4e1b6795ecf1b17233f18d7d2450fe1c5d446d71c9cca5"
+      },
+      "classification": "bundled",
+      "review": "Bundled BLAKE3 C/assembly uses the crate license texts selected by cargo-about."
+    },
+    {
+      "name": "chrono-tz",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "a95f00ef475e4250661ae26ea1bc1a2562695c44aee8b9bd4a7e175df27c21e7"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.10.4",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/chronotope/chrono-tz",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "4789210f4df8abc03fce1cddd9c2ba517f184840687f2815d741de282c1aa93a"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.65",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "all-features": true,
+                  "rustdoc-args": [
+                    "--cfg",
+                    "docsrs"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "case-insensitive": [
+              "dep:uncased",
+              "chrono-tz-build",
+              "chrono-tz-build/case-insensitive",
+              "phf/uncased"
+            ],
+            "default": [
+              "std"
+            ],
+            "filter-by-regex": [
+              "chrono-tz-build",
+              "chrono-tz-build/filter-by-regex"
+            ],
+            "serde": [
+              "dep:serde"
+            ],
+            "std": []
+          },
+          "build-dependencies": {
+            "chrono-tz-build": {
+              "version": "0.5",
+              "optional": true
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "a95f00ef475e4250661ae26ea1bc1a2562695c44aee8b9bd4a7e175df27c21e7"
+        }
+      }
+    },
+    {
+      "name": "clang-sys",
+      "version": "1.8.1",
+      "links": "clang",
+      "build_scripts": {
+        "build.rs": "321ac62c88932a3831be9c96f526a21f65ea22df01639946bd0033d1bcf8900e"
+      },
+      "classification": "external",
+      "review": "Build-time system libclang used by bindgen; no libclang implementation bundled."
+    },
+    {
+      "name": "core-foundation-sys",
+      "version": "0.8.7",
+      "links": null,
+      "build_scripts": {},
+      "classification": "external",
+      "review": "System macOS framework declarations; no framework implementation bundled."
+    },
+    {
+      "name": "crc32fast",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "62279ea110418e1b57e46ed5689cae892f3fa424ba237733ecbf4660c3dee71c"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.5.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/srijs/rust-crc32fast",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.63",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "nightly": [],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "62279ea110418e1b57e46ed5689cae892f3fa424ba237733ecbf4660c3dee71c"
+        }
+      }
+    },
+    {
+      "name": "crossbeam-utils",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "7a7f9e56ea7fb4f78c4e532b84b9d27be719d600e85eaeb3a2f4b79a4f0b419c"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.8.21",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/crossbeam-rs/crossbeam",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.60",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "nightly": [],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build-common.rs": "502cb7494549bed6fa10ac7bea36e880eeb60290dc69b679ac5c92b376469562",
+          "no_atomic.rs": "fc1baa4489d9842988bacaaa545a7d7d0e2f8b93cfa0b7d1ae31f21256e4cb0a",
+          "build.rs": "7a7f9e56ea7fb4f78c4e532b84b9d27be719d600e85eaeb3a2f4b79a4f0b419c"
+        }
+      }
+    },
+    {
+      "name": "cxx",
+      "version": "1.0.194",
+      "links": "cxxbridge1",
+      "build_scripts": {
+        "build.rs": "23831bc7b29839b891646c5deecf168ef91c4426076bf85e8ceef66286a44a8b"
+      },
+      "classification": "bundled",
+      "review": "Bundled src/cxx.cc is covered by the crate MIT/Apache license texts."
+    },
+    {
+      "name": "dirs-sys",
+      "links": null,
+      "build_scripts": {},
+      "classification": "rust-build",
+      "review": "Rust platform directory lookup bindings; no bundled C implementation.",
+      "reviewed_at_version": "0.5.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dirs-dev/dirs-sys-rs",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "6a2e0ade09a7d5f816f11566fee2b151b32235a7fad52b41d49cce96f833c1a9"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "build": false
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {}
+      }
+    },
+    {
+      "name": "esaxx-rs",
+      "version": "0.1.10",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c83421c6d1a109c3cd12042bb3f9af238e57b7b0711d5899424dd81b57d33ff2"
+      },
+      "classification": "bundled",
+      "review": "Bundled esaxx.cpp uses the crate MIT license."
+    },
+    {
+      "name": "ffmpeg-next",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "74c8f2b7adc0ce2d2810eed0e8d3c32234e93adb54d62ca36bcfd870bb7d94e9"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "9.0.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/zmwangx/rust-ffmpeg",
+        "declared_license": "WTFPL",
+        "selected_licenses": [
+          {
+            "id": "WTFPL",
+            "sha256": "2760d89351936fc5c7154087e740500dd6e3e247931a08fd05d7fc3e907b1d8d"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2024",
+            "build": "build.rs"
+          },
+          "features": {
+            "build": [
+              "static",
+              "ffmpeg-sys-next/build"
+            ],
+            "build-lib-aacplus": [
+              "ffmpeg-sys-next/build-lib-aacplus"
+            ],
+            "build-lib-ass": [
+              "ffmpeg-sys-next/build-lib-ass"
+            ],
+            "build-lib-avs": [
+              "ffmpeg-sys-next/build-lib-avs"
+            ],
+            "build-lib-celt": [
+              "ffmpeg-sys-next/build-lib-celt"
+            ],
+            "build-lib-dav1d": [
+              "ffmpeg-sys-next/build-lib-dav1d"
+            ],
+            "build-lib-dcadec": [
+              "ffmpeg-sys-next/build-lib-dcadec"
+            ],
+            "build-lib-faac": [
+              "ffmpeg-sys-next/build-lib-faac"
+            ],
+            "build-lib-fdk-aac": [
+              "ffmpeg-sys-next/build-lib-fdk-aac"
+            ],
+            "build-lib-fontconfig": [
+              "ffmpeg-sys-next/build-lib-fontconfig"
+            ],
+            "build-lib-freebidi": [
+              "ffmpeg-sys-next/build-lib-freebidi"
+            ],
+            "build-lib-freetype": [
+              "ffmpeg-sys-next/build-lib-freetype"
+            ],
+            "build-lib-frei0r": [
+              "ffmpeg-sys-next/build-lib-frei0r"
+            ],
+            "build-lib-gnutls": [
+              "ffmpeg-sys-next/build-lib-gnutls"
+            ],
+            "build-lib-gsm": [
+              "ffmpeg-sys-next/build-lib-gsm"
+            ],
+            "build-lib-ilbc": [
+              "ffmpeg-sys-next/build-lib-ilbc"
+            ],
+            "build-lib-kvazaar": [
+              "ffmpeg-sys-next/build-lib-kvazaar"
+            ],
+            "build-lib-ladspa": [
+              "ffmpeg-sys-next/build-lib-ladspa"
+            ],
+            "build-lib-mp3lame": [
+              "ffmpeg-sys-next/build-lib-mp3lame"
+            ],
+            "build-lib-opencore-amrnb": [
+              "ffmpeg-sys-next/build-lib-opencore-amrnb"
+            ],
+            "build-lib-opencore-amrwb": [
+              "ffmpeg-sys-next/build-lib-opencore-amrwb"
+            ],
+            "build-lib-opencv": [
+              "ffmpeg-sys-next/build-lib-opencv"
+            ],
+            "build-lib-openh264": [
+              "ffmpeg-sys-next/build-lib-openh264"
+            ],
+            "build-lib-openjpeg": [
+              "ffmpeg-sys-next/build-lib-openjpeg"
+            ],
+            "build-lib-openssl": [
+              "ffmpeg-sys-next/build-lib-openssl"
+            ],
+            "build-lib-opus": [
+              "ffmpeg-sys-next/build-lib-opus"
+            ],
+            "build-lib-schroedinger": [
+              "ffmpeg-sys-next/build-lib-schroedinger"
+            ],
+            "build-lib-shine": [
+              "ffmpeg-sys-next/build-lib-shine"
+            ],
+            "build-lib-smbclient": [
+              "ffmpeg-sys-next/build-lib-smbclient"
+            ],
+            "build-lib-snappy": [
+              "ffmpeg-sys-next/build-lib-snappy"
+            ],
+            "build-lib-speex": [
+              "ffmpeg-sys-next/build-lib-speex"
+            ],
+            "build-lib-ssh": [
+              "ffmpeg-sys-next/build-lib-ssh"
+            ],
+            "build-lib-stagefright-h264": [
+              "ffmpeg-sys-next/build-lib-stagefright-h264"
+            ],
+            "build-lib-theora": [
+              "ffmpeg-sys-next/build-lib-theora"
+            ],
+            "build-lib-twolame": [
+              "ffmpeg-sys-next/build-lib-twolame"
+            ],
+            "build-lib-utvideo": [
+              "ffmpeg-sys-next/build-lib-utvideo"
+            ],
+            "build-lib-vmaf": [
+              "ffmpeg-sys-next/build-lib-vmaf"
+            ],
+            "build-lib-vo-aacenc": [
+              "ffmpeg-sys-next/build-lib-vo-aacenc"
+            ],
+            "build-lib-vo-amrwbenc": [
+              "ffmpeg-sys-next/build-lib-vo-amrwbenc"
+            ],
+            "build-lib-vorbis": [
+              "ffmpeg-sys-next/build-lib-vorbis"
+            ],
+            "build-lib-vpx": [
+              "ffmpeg-sys-next/build-lib-vpx"
+            ],
+            "build-lib-wavpack": [
+              "ffmpeg-sys-next/build-lib-wavpack"
+            ],
+            "build-lib-webp": [
+              "ffmpeg-sys-next/build-lib-webp"
+            ],
+            "build-lib-x264": [
+              "ffmpeg-sys-next/build-lib-x264"
+            ],
+            "build-lib-x265": [
+              "ffmpeg-sys-next/build-lib-x265"
+            ],
+            "build-lib-xvid": [
+              "ffmpeg-sys-next/build-lib-xvid"
+            ],
+            "build-license-gpl": [
+              "ffmpeg-sys-next/build-license-gpl"
+            ],
+            "build-license-nonfree": [
+              "ffmpeg-sys-next/build-license-nonfree"
+            ],
+            "build-license-version3": [
+              "ffmpeg-sys-next/build-license-version3"
+            ],
+            "build-pic": [
+              "ffmpeg-sys-next/build-pic"
+            ],
+            "build-zlib": [
+              "ffmpeg-sys-next/build-zlib"
+            ],
+            "codec": [
+              "ffmpeg-sys-next/avcodec"
+            ],
+            "default": [
+              "codec",
+              "device",
+              "filter",
+              "format",
+              "software-resampling",
+              "software-scaling"
+            ],
+            "device": [
+              "ffmpeg-sys-next/avdevice",
+              "format"
+            ],
+            "ffmpeg4": [],
+            "ffmpeg41": [],
+            "ffmpeg42": [],
+            "ffmpeg43": [],
+            "filter": [
+              "ffmpeg-sys-next/avfilter"
+            ],
+            "format": [
+              "ffmpeg-sys-next/avformat",
+              "codec"
+            ],
+            "non-exhaustive-enums": [
+              "ffmpeg-sys-next/non-exhaustive-enums"
+            ],
+            "postprocessing": [
+              "ffmpeg-sys-next/postproc"
+            ],
+            "resampling": [
+              "ffmpeg-sys-next/avresample"
+            ],
+            "rpi": [],
+            "software-resampling": [
+              "ffmpeg-sys-next/swresample"
+            ],
+            "software-scaling": [
+              "ffmpeg-sys-next/swscale",
+              "codec"
+            ],
+            "static": [
+              "ffmpeg-sys-next/static"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "74c8f2b7adc0ce2d2810eed0e8d3c32234e93adb54d62ca36bcfd870bb7d94e9"
+        }
+      }
+    },
+    {
+      "name": "ffmpeg-sys-next",
+      "version": "9.0.0",
+      "links": "ffmpeg",
+      "build_scripts": {
+        "build.rs": "d76706e4d3521f88becc3174bc3cea6a8e6680a96ad522c3d10bbc0ef18581b9"
+      },
+      "classification": "external",
+      "review": "FFmpeg supplied by pinned native prefix, whose exact source/notices ship in reader-sources; crate does not bundle FFmpeg."
+    },
+    {
+      "name": "flatbuffers",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "e957a322f7c679e29de9c3b5ad5a96c0fad4052e72b9bd693461e9ad4f23e8b3"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "25.12.19",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/google/flatbuffers",
+        "declared_license": "Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "Apache-2.0",
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.51",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "serialize": [
+              "serde"
+            ],
+            "std": []
+          },
+          "build-dependencies": {
+            "rustc_version": {
+              "version": "0.4.0"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "e957a322f7c679e29de9c3b5ad5a96c0fad4052e72b9bd693461e9ad4f23e8b3"
+        }
+      }
+    },
+    {
+      "name": "generic-array",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "08fa30c4a2c1ad24fe5f987e721dfb20131f45ea5b5dc3e836dcf88a8e33248c"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.14.7",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/fizyk20/generic-array.git",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "c09aae9d3c77b531f56351a9947bc7446511d6b025b3255312d3e3442a9a7583"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "serde",
+                    "zeroize"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "more_lengths": []
+          },
+          "build-dependencies": {
+            "version_check": {
+              "version": "0.9"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "08fa30c4a2c1ad24fe5f987e721dfb20131f45ea5b5dc3e836dcf88a8e33248c"
+        }
+      }
+    },
+    {
+      "name": "getrandom",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "d542c9c3bbc2f64a26c758eac8af16178aab52464bdd8bf0b9a767ba87665021"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.3.4",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-random/getrandom",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "29e9fe5074bd27e0e5d5d110394fbbcd841baee2651a3c4b4560a632702cede4"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.63",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "std"
+                  ]
+                }
+              },
+              "cross": {
+                "target": {
+                  "x86_64-unknown-netbsd": {
+                    "pre-build": [
+                      "mkdir -p /tmp/netbsd",
+                      "curl -fO https://cdn.netbsd.org/pub/NetBSD/NetBSD-9.3/amd64/binary/sets/base.tar.xz",
+                      "tar -C /tmp/netbsd -xJf base.tar.xz",
+                      "cp /tmp/netbsd/usr/lib/libexecinfo.so /usr/local/x86_64-unknown-netbsd/lib",
+                      "rm base.tar.xz",
+                      "rm -rf /tmp/netbsd"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "features": {
+            "std": [],
+            "wasm_js": [
+              "dep:wasm-bindgen",
+              "dep:js-sys"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "d542c9c3bbc2f64a26c758eac8af16178aab52464bdd8bf0b9a767ba87665021"
+        }
+      }
+    },
+    {
+      "name": "getrandom",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.4.2",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-random/getrandom",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2024",
+            "rust-version": "1.85",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "std",
+                    "sys_rng"
+                  ],
+                  "rustdoc-args": [
+                    "--cfg",
+                    "getrandom_backend=\"extern_impl\""
+                  ]
+                }
+              },
+              "cross": {
+                "target": {
+                  "x86_64-unknown-netbsd": {
+                    "pre-build": [
+                      "mkdir -p /tmp/netbsd",
+                      "curl -fO https://cdn.netbsd.org/pub/NetBSD/NetBSD-9.3/amd64/binary/sets/base.tar.xz",
+                      "tar -C /tmp/netbsd -xJf base.tar.xz",
+                      "cp /tmp/netbsd/usr/lib/libexecinfo.so /usr/local/x86_64-unknown-netbsd/lib",
+                      "rm base.tar.xz",
+                      "rm -rf /tmp/netbsd"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "features": {
+            "std": [],
+            "sys_rng": [
+              "dep:rand_core"
+            ],
+            "wasm_js": [
+              "dep:wasm-bindgen",
+              "dep:js-sys"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "662faa06d7b2a9c5bea2c17a127a90e00b9f9b31105b0360da516e47cf816e95"
+        }
+      }
+    },
+    {
+      "name": "heed",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "17e9e3fe1eb170840889ba19578734c62f5acc738290e1d7676a69e29c250837"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.22.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/Kerollmops/heed",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "6d4e3db586416994db32596f0a256eaeee6c3f79e783bf6ac0fab3cc2e36759b"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "build": "build.rs"
+          },
+          "features": {
+            "arbitrary_precision": [
+              "heed-types/arbitrary_precision"
+            ],
+            "default": [
+              "serde",
+              "serde-bincode",
+              "serde-json"
+            ],
+            "longer-keys": [
+              "lmdb-master-sys/longer-keys"
+            ],
+            "mdb_idl_logn_10": [
+              "lmdb-master-sys/mdb_idl_logn_10"
+            ],
+            "mdb_idl_logn_11": [
+              "lmdb-master-sys/mdb_idl_logn_11"
+            ],
+            "mdb_idl_logn_12": [
+              "lmdb-master-sys/mdb_idl_logn_12"
+            ],
+            "mdb_idl_logn_13": [
+              "lmdb-master-sys/mdb_idl_logn_13"
+            ],
+            "mdb_idl_logn_14": [
+              "lmdb-master-sys/mdb_idl_logn_14"
+            ],
+            "mdb_idl_logn_15": [
+              "lmdb-master-sys/mdb_idl_logn_15"
+            ],
+            "mdb_idl_logn_16": [
+              "lmdb-master-sys/mdb_idl_logn_16"
+            ],
+            "mdb_idl_logn_8": [
+              "lmdb-master-sys/mdb_idl_logn_8"
+            ],
+            "mdb_idl_logn_9": [
+              "lmdb-master-sys/mdb_idl_logn_9"
+            ],
+            "posix-sem": [
+              "lmdb-master-sys/posix-sem"
+            ],
+            "preserve_order": [
+              "heed-types/preserve_order"
+            ],
+            "raw_value": [
+              "heed-types/raw_value"
+            ],
+            "serde": [
+              "bitflags/serde",
+              "dep:serde"
+            ],
+            "serde-bincode": [
+              "heed-types/serde-bincode"
+            ],
+            "serde-json": [
+              "heed-types/serde-json"
+            ],
+            "serde-rmp": [
+              "heed-types/serde-rmp"
+            ],
+            "unbounded_depth": [
+              "heed-types/unbounded_depth"
+            ],
+            "use-valgrind": [
+              "lmdb-master-sys/use-valgrind"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "17e9e3fe1eb170840889ba19578734c62f5acc738290e1d7676a69e29c250837"
+        }
+      }
+    },
+    {
+      "name": "httparse",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "eba8e341d746a6cf54249c62afe9eb237e7c21fcf9937223e894549e3a34d489"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.10.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/seanmonstar/httparse",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "build": "build.rs"
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "eba8e341d746a6cf54249c62afe9eb237e7c21fcf9937223e894549e3a34d489"
+        }
+      }
+    },
+    {
+      "name": "icu_normalizer_data",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "2.2.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/unicode-org/icu4x",
+        "declared_license": "Unicode-3.0",
+        "selected_licenses": [
+          {
+            "id": "Unicode-3.0",
+            "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.86",
+            "build": "build.rs",
+            "metadata": {
+              "sources": {
+                "cldr": {
+                  "tagged": "48.2.0"
+                },
+                "icuexport": {
+                  "tagged": "release-78.1rc"
+                },
+                "segmenter_lstm": {
+                  "tagged": "v0.1.0"
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+        }
+      }
+    },
+    {
+      "name": "icu_properties_data",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "2.2.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/unicode-org/icu4x",
+        "declared_license": "Unicode-3.0",
+        "selected_licenses": [
+          {
+            "id": "Unicode-3.0",
+            "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.86",
+            "build": "build.rs",
+            "metadata": {
+              "sources": {
+                "cldr": {
+                  "tagged": "48.2.0"
+                },
+                "icuexport": {
+                  "tagged": "release-78.1rc"
+                },
+                "segmenter_lstm": {
+                  "tagged": "v0.1.0"
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "c2d446772e3d766a804963dbf36e51729f910920f91f4b68c0c199fe6ca0853e"
+        }
+      }
+    },
+    {
+      "name": "libbz2-rs-sys",
+      "links": null,
+      "build_scripts": {},
+      "classification": "rust-build",
+      "review": "Rust bzip2 implementation covered by selected bzip2 license text.",
+      "reviewed_at_version": "0.2.5",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/trifectatechfoundation/libbzip2-rs",
+        "declared_license": "bzip2-1.0.6",
+        "selected_licenses": [
+          {
+            "id": "bzip2-1.0.6",
+            "sha256": "54e1fd7bd53273e601c9599eb162a004dacddee031ae297ee7109a7beb93b1c2"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.82",
+            "build": false
+          },
+          "features": {
+            "__internal-fuzz-disable-checksum": [],
+            "c-allocator": [
+              "dep:libc"
+            ],
+            "custom-prefix": [
+              "export-symbols"
+            ],
+            "default": [
+              "std",
+              "stdio"
+            ],
+            "export-symbols": [],
+            "rust-allocator": [],
+            "semver-prefix": [
+              "export-symbols"
+            ],
+            "std": [
+              "rust-allocator"
+            ],
+            "stdio": [
+              "dep:libc"
+            ],
+            "testing-prefix": [
+              "export-symbols"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {}
+      }
+    },
+    {
+      "name": "libc",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "4b348c53d0a0cd0067ef9887b50f60a1fffdc5d00dda5c0e27fae6aa0ce3dee8"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.2.186",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-lang/libc",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.65",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "extra_traits"
+                  ],
+                  "default-target": "x86_64-unknown-linux-gnu",
+                  "targets": [
+                    "aarch64-apple-darwin",
+                    "aarch64-pc-windows-msvc",
+                    "aarch64-unknown-linux-gnu",
+                    "i686-pc-windows-msvc",
+                    "i686-unknown-linux-gnu",
+                    "x86_64-pc-windows-gnu",
+                    "x86_64-pc-windows-msvc",
+                    "x86_64-unknown-linux-gnu",
+                    "aarch64-pc-windows-gnullvm",
+                    "aarch64-unknown-linux-musl",
+                    "aarch64-unknown-linux-ohos",
+                    "arm-unknown-linux-gnueabi",
+                    "arm-unknown-linux-gnueabihf",
+                    "armv7-unknown-linux-gnueabihf",
+                    "armv7-unknown-linux-ohos",
+                    "i686-pc-windows-gnu",
+                    "loongarch64-unknown-linux-gnu",
+                    "loongarch64-unknown-linux-musl",
+                    "powerpc-unknown-linux-gnu",
+                    "powerpc64-unknown-linux-gnu",
+                    "powerpc64le-unknown-linux-gnu",
+                    "powerpc64le-unknown-linux-musl",
+                    "riscv64gc-unknown-linux-gnu",
+                    "s390x-unknown-linux-gnu",
+                    "sparcv9-sun-solaris",
+                    "x86_64-apple-darwin",
+                    "x86_64-pc-solaris",
+                    "x86_64-pc-windows-gnullvm",
+                    "x86_64-unknown-freebsd",
+                    "x86_64-unknown-illumos",
+                    "x86_64-unknown-linux-musl",
+                    "x86_64-unknown-linux-ohos",
+                    "x86_64-unknown-netbsd",
+                    "aarch64-apple-ios",
+                    "aarch64-apple-tvos",
+                    "aarch64-apple-visionos",
+                    "aarch64-apple-watchos",
+                    "aarch64-linux-android",
+                    "aarch64-unknown-fuchsia",
+                    "arm-linux-androideabi",
+                    "arm-unknown-linux-musleabi",
+                    "arm-unknown-linux-musleabihf",
+                    "arm64ec-pc-windows-msvc",
+                    "armv5te-unknown-linux-gnueabi",
+                    "armv5te-unknown-linux-musleabi",
+                    "armv7-linux-androideabi",
+                    "armv7-unknown-linux-musleabihf",
+                    "i586-unknown-linux-gnu",
+                    "i586-unknown-linux-musl",
+                    "i686-linux-android",
+                    "i686-unknown-freebsd",
+                    "i686-unknown-linux-musl",
+                    "nvptx64-nvidia-cuda",
+                    "riscv64gc-unknown-linux-musl",
+                    "sparc64-unknown-linux-gnu",
+                    "thumbv7neon-linux-androideabi",
+                    "thumbv7neon-unknown-linux-gnueabihf",
+                    "wasm32-unknown-emscripten",
+                    "wasm32-unknown-unknown",
+                    "wasm32-wasip1",
+                    "wasm32-wasip2",
+                    "x86_64-fortanix-unknown-sgx",
+                    "x86_64-linux-android",
+                    "x86_64-unknown-fuchsia",
+                    "x86_64-unknown-linux-gnux32",
+                    "x86_64-unknown-redox",
+                    "aarch64-unknown-freebsd",
+                    "aarch64-unknown-hermit",
+                    "aarch64-unknown-illumos",
+                    "aarch64-unknown-netbsd",
+                    "aarch64-unknown-nto-qnx800",
+                    "aarch64-unknown-openbsd",
+                    "aarch64-unknown-redox",
+                    "aarch64-wrs-vxworks",
+                    "aarch64_be-unknown-linux-gnu",
+                    "aarch64_be-unknown-linux-musl",
+                    "armebv7r-none-eabi",
+                    "armebv7r-none-eabihf",
+                    "armv7-linux-androideabi",
+                    "armv7-wrs-vxworks-eabihf",
+                    "armv7r-none-eabi",
+                    "armv7r-none-eabihf",
+                    "hexagon-unknown-linux-musl",
+                    "i686-unknown-haiku",
+                    "i686-unknown-netbsd",
+                    "i686-unknown-openbsd",
+                    "i686-wrs-vxworks",
+                    "mips-unknown-linux-gnu",
+                    "mips-unknown-linux-musl",
+                    "mips64-unknown-linux-gnuabi64",
+                    "mips64-unknown-linux-muslabi64",
+                    "mips64el-unknown-linux-gnuabi64",
+                    "mips64el-unknown-linux-muslabi64",
+                    "mipsel-sony-psp",
+                    "mipsel-unknown-linux-gnu",
+                    "mipsel-unknown-linux-musl",
+                    "powerpc-unknown-linux-gnuspe",
+                    "powerpc-unknown-netbsd",
+                    "powerpc-wrs-vxworks",
+                    "powerpc-wrs-vxworks-spe",
+                    "powerpc64-ibm-aix",
+                    "powerpc64-unknown-freebsd",
+                    "powerpc64-unknown-linux-gnu",
+                    "powerpc64-unknown-linux-musl",
+                    "powerpc64-wrs-vxworks",
+                    "riscv32-wrs-vxworks",
+                    "riscv32gc-unknown-linux-musl",
+                    "riscv32i-unknown-none-elf",
+                    "riscv32imac-unknown-none-elf",
+                    "riscv32imc-unknown-none-elf",
+                    "riscv64-wrs-vxworks",
+                    "riscv64gc-unknown-freebsd",
+                    "riscv64gc-unknown-hermit",
+                    "riscv64gc-unknown-none-elf",
+                    "riscv64imac-unknown-none-elf",
+                    "s390x-unknown-linux-musl",
+                    "sparc-unknown-linux-gnu",
+                    "sparc64-unknown-netbsd",
+                    "thumbv6m-none-eabi",
+                    "thumbv7em-none-eabi",
+                    "thumbv7em-none-eabihf",
+                    "thumbv7m-none-eabi",
+                    "wasm32-wasip3",
+                    "x86_64-apple-ios",
+                    "x86_64-pc-cygwin",
+                    "x86_64-unknown-dragonfly",
+                    "x86_64-unknown-haiku",
+                    "x86_64-unknown-hermit",
+                    "x86_64-unknown-hurd-gnu",
+                    "x86_64-unknown-l4re-uclibc",
+                    "x86_64-unknown-openbsd",
+                    "x86_64-wrs-vxworks"
+                  ],
+                  "cargo-args": [
+                    "-Zbuild-std=core"
+                  ]
+                }
+              },
+              "cargo-semver-checks": {
+                "lints": {
+                  "repr_align_removed": "warn",
+                  "global_value_marked_deprecated": "warn"
+                }
+              }
+            }
+          },
+          "features": {
+            "align": [],
+            "const-extern-fn": [],
+            "default": [
+              "std"
+            ],
+            "extra_traits": [],
+            "rustc-dep-of-std": [
+              "align",
+              "rustc-std-workspace-core"
+            ],
+            "std": [],
+            "use_std": [
+              "std"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "4b348c53d0a0cd0067ef9887b50f60a1fffdc5d00dda5c0e27fae6aa0ce3dee8"
+        }
+      }
+    },
+    {
+      "name": "liblzma-sys",
+      "version": "0.4.6",
+      "links": "lzma",
+      "build_scripts": {
+        "build.rs": "3e5bdf12ef4821e5dae560dd0e838ba6f34b95305eaf52210cb8b8a6af4417f9"
+      },
+      "classification": "bundled",
+      "review": "Bundled XZ notices are explicitly preserved in supplements."
+    },
+    {
+      "name": "libm",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "85dfa93693f40e282ecf2d9a3115280d8f508f056063862add9e529b8143b71b"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.2.16",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-lang/compiler-builtins",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.63",
+            "build": "build.rs"
+          },
+          "features": {
+            "arch": [],
+            "default": [
+              "arch"
+            ],
+            "force-soft-floats": [],
+            "unstable": [
+              "unstable-intrinsics",
+              "unstable-float"
+            ],
+            "unstable-float": [],
+            "unstable-intrinsics": [],
+            "unstable-public-internals": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "configure.rs": "884fa9c05c600d03450b15651665848e88b09cf602f86c843e55e5e1ee0a4772",
+          "build.rs": "85dfa93693f40e282ecf2d9a3115280d8f508f056063862add9e529b8143b71b"
+        }
+      }
+    },
+    {
+      "name": "link-cplusplus",
+      "version": "1.0.12",
+      "links": "cplusplus",
+      "build_scripts": {
+        "build.rs": "b63841733c4f62b8ea41407fa111c307c5d8f42b29b37aed08bb37cd626c1bf8"
+      },
+      "classification": "bundled",
+      "review": "Generated C++ probe and standard library linkage; crate MIT/Apache texts cover the probe."
+    },
+    {
+      "name": "linux-raw-sys",
+      "links": null,
+      "build_scripts": {},
+      "classification": "rust-build",
+      "review": "Rust Linux ABI declarations; no C library implementation bundled.",
+      "reviewed_at_version": "0.12.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/sunfishcode/linux-raw-sys",
+        "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.63",
+            "build": false,
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "default",
+                    "bootparam",
+                    "btrfs",
+                    "elf_uapi",
+                    "image",
+                    "ioctl",
+                    "landlock",
+                    "netlink",
+                    "io_uring",
+                    "if_arp",
+                    "if_ether",
+                    "if_packet",
+                    "net",
+                    "ptrace",
+                    "prctl",
+                    "elf",
+                    "xdp",
+                    "mempolicy",
+                    "system",
+                    "loop_device"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu",
+                    "i686-unknown-linux-gnu"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "auxvec": [],
+            "bootparam": [],
+            "btrfs": [],
+            "default": [
+              "std",
+              "general",
+              "errno"
+            ],
+            "elf": [],
+            "elf_uapi": [],
+            "errno": [],
+            "general": [],
+            "if_arp": [],
+            "if_ether": [],
+            "if_packet": [],
+            "if_tun": [],
+            "image": [],
+            "io_uring": [],
+            "ioctl": [],
+            "landlock": [],
+            "loop_device": [],
+            "mempolicy": [],
+            "net": [],
+            "netlink": [],
+            "no_std": [],
+            "prctl": [],
+            "ptrace": [],
+            "rustc-dep-of-std": [
+              "core",
+              "no_std"
+            ],
+            "std": [],
+            "system": [],
+            "vm_sockets": [],
+            "xdp": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {}
+      }
+    },
+    {
+      "name": "lmdb-master-sys",
+      "version": "0.2.6",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "a93f9bdc937f819fb385e9f6e8334c553cf59b4e3c7ae6d342587b146ed84e7f"
+      },
+      "classification": "bundled",
+      "review": "Bundled LMDB LICENSE and COPYRIGHT are explicitly preserved in supplements."
+    },
+    {
+      "name": "lz4-sys",
+      "version": "1.11.1+lz4-1.10.0",
+      "links": "lz4",
+      "build_scripts": {
+        "build.rs": "1592aae45eff1403059337a9e81eedd5e7d48114b4e296936db011441cf90382"
+      },
+      "classification": "bundled",
+      "review": "Bundled liblz4 notices are explicitly preserved in supplements."
+    },
+    {
+      "name": "matrixmultiply",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "65d07d34bfef1ac150326b4d6f269d8545b9077accea986711470be991c654e4"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.3.10",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/bluss/matrixmultiply/",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "792d075c7bad6dac258a44e799eb64cbf465e24d9932d27669be08c5ec957e27"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "cgemm"
+                  ],
+                  "rustdoc-args": [
+                    "--cfg",
+                    "docsrs"
+                  ]
+                }
+              },
+              "release": {
+                "no-dev-version": true,
+                "tag-name": "{{version}}"
+              }
+            }
+          },
+          "features": {
+            "cgemm": [],
+            "constconf": [],
+            "default": [
+              "std"
+            ],
+            "std": [],
+            "threading": [
+              "thread-tree",
+              "std",
+              "once_cell",
+              "num_cpus"
+            ]
+          },
+          "build-dependencies": {
+            "autocfg": {
+              "version": "1"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "65d07d34bfef1ac150326b4d6f269d8545b9077accea986711470be991c654e4"
+        }
+      }
+    },
+    {
+      "name": "num-traits",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "d3969209fc1c9d201c66ed11820d0b328600d75b3971f8ceebeab04900bc0587"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.2.19",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rust-num/num-traits",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.60",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "std"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "i128": [],
+            "libm": [
+              "dep:libm"
+            ],
+            "std": []
+          },
+          "build-dependencies": {
+            "autocfg": {
+              "version": "1"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "d3969209fc1c9d201c66ed11820d0b328600d75b3971f8ceebeab04900bc0587"
+        }
+      }
+    },
+    {
+      "name": "numkong",
+      "version": "7.7.0",
+      "links": "numkong",
+      "build_scripts": {
+        "build.rs": "b9860de25c94cdc1fd2c44fdf512bc63da02fd889e4c91cc84f0a61a904c1d2f"
+      },
+      "classification": "bundled",
+      "review": "Bundled NumKong C/headers use the crate Apache license and supplemental NOTICE."
+    },
+    {
+      "name": "numpy",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "feea369183d311c99f663f49c568f78f6e3987a77f284d7210f3766771d1a4c5"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.28.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/PyO3/rust-numpy",
+        "declared_license": "BSD-2-Clause",
+        "selected_licenses": [
+          {
+            "id": "BSD-2-Clause",
+            "sha256": "57088c28c5ea50e729a06c3b04de70c41e496a5b753d75a744e2abbf60a2448f"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.83",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "all-features": true
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {
+            "pyo3-build-config": {
+              "version": "0.28",
+              "features": [
+                "resolve-config"
+              ]
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "feea369183d311c99f663f49c568f78f6e3987a77f284d7210f3766771d1a4c5"
+        }
+      }
+    },
+    {
+      "name": "object",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "ba7ab1735d3642c53562d1223a6eb54c2392e619ade3005e0deee3fc4229feea"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.37.3",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/gimli-rs/object",
+        "declared_license": "Apache-2.0 OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.65",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "doc"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "all": [
+              "read",
+              "write",
+              "build",
+              "std",
+              "compression",
+              "wasm"
+            ],
+            "archive": [],
+            "build": [
+              "build_core",
+              "write_std",
+              "elf"
+            ],
+            "build_core": [
+              "read_core",
+              "write_core"
+            ],
+            "cargo-all": [],
+            "coff": [],
+            "compression": [
+              "dep:flate2",
+              "dep:ruzstd",
+              "std"
+            ],
+            "default": [
+              "read",
+              "compression"
+            ],
+            "doc": [
+              "read_core",
+              "write_std",
+              "build_core",
+              "std",
+              "compression",
+              "archive",
+              "coff",
+              "elf",
+              "macho",
+              "pe",
+              "wasm",
+              "xcoff"
+            ],
+            "elf": [],
+            "macho": [],
+            "pe": [
+              "coff"
+            ],
+            "read": [
+              "read_core",
+              "archive",
+              "coff",
+              "elf",
+              "macho",
+              "pe",
+              "xcoff",
+              "unaligned"
+            ],
+            "read_core": [],
+            "rustc-dep-of-std": [
+              "core",
+              "alloc",
+              "memchr/rustc-dep-of-std"
+            ],
+            "std": [
+              "memchr/std"
+            ],
+            "unaligned": [],
+            "unstable": [],
+            "unstable-all": [
+              "all",
+              "unstable"
+            ],
+            "wasm": [
+              "dep:wasmparser"
+            ],
+            "write": [
+              "write_std",
+              "coff",
+              "elf",
+              "macho",
+              "pe",
+              "xcoff"
+            ],
+            "write_core": [
+              "dep:crc32fast",
+              "dep:indexmap",
+              "dep:hashbrown"
+            ],
+            "write_std": [
+              "write_core",
+              "std",
+              "indexmap?/std",
+              "crc32fast?/std"
+            ],
+            "xcoff": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "ba7ab1735d3642c53562d1223a6eb54c2392e619ade3005e0deee3fc4229feea"
+        }
+      }
+    },
+    {
+      "name": "ort-sys",
+      "version": "2.0.0-rc.10",
+      "links": "onnxruntime",
+      "build_scripts": {
+        "build.rs": "c1e166d9f3025251e755ea98bbcce4e2e15d6cc19fd57afc5ef2951e2aca6995"
+      },
+      "classification": "external",
+      "review": "load-dynamic feature uses separately installed ONNX Runtime; vendor/onnxruntime license ships separately."
+    },
+    {
+      "name": "owo-colors",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "afffaf4540849a8daf1e5a2efbb7eba25ede31c77060ca4f14dc43f8b7aadbeb"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "4.3.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/owo-colors/owo-colors",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "267afe8db5697b4b668d36a5a0d481b67d16ae751465e9ddf03d1e77a79c140a"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.81",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "all-features": true,
+                  "rustdoc-args": [
+                    "--cfg",
+                    "doc_cfg"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "alloc": [],
+            "supports-colors": [
+              "dep:supports-color-2",
+              "supports-color"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "afffaf4540849a8daf1e5a2efbb7eba25ede31c77060ca4f14dc43f8b7aadbeb"
+        }
+      }
+    },
+    {
+      "name": "parking_lot_core",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.9.12",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/Amanieu/parking_lot",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.71.0",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "rustdoc-args": [
+                    "--generate-link-to-definition"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "deadlock_detection": [
+              "petgraph",
+              "backtrace"
+            ],
+            "nightly": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "3698c936b75f8332d9b6b30a8a6838ea116c1ff0a819a025c9ea9696e4d8ce72"
+        }
+      }
+    },
+    {
+      "name": "paste",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "dba46ae4291317fb644ba2143f44eaf54a8ab946ba1367a33d055d694715f68a"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.15",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/paste",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.31",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "rustdoc-args": [
+                    "--generate-link-to-definition"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "dba46ae4291317fb644ba2143f44eaf54a8ab946ba1367a33d055d694715f68a"
+        }
+      }
+    },
+    {
+      "name": "pdfium-render",
+      "version": "0.9.3",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "d197d27dce67a6e01ad07a2b4978bd73734898ce43b233fa8ac0e60f68b22879"
+      },
+      "classification": "external",
+      "review": "Runtime PDFium comes from separately installed pypdfium2; no PDFium implementation is bundled by this crate."
+    },
+    {
+      "name": "portable-atomic",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "4bd0a08a8377b9a468a97a98197db80312a802221b1d7421d6efb40e9e447e2a"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.13.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/gen/build.rs"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/taiki-e/portable-atomic",
+        "declared_license": "Apache-2.0 OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.34",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "float",
+                    "std",
+                    "serde",
+                    "critical-section"
+                  ],
+                  "rustdoc-args": [
+                    "--extend-css",
+                    "src/rustdoc.css",
+                    "--cfg",
+                    "portable_atomic_unstable_f16",
+                    "--cfg",
+                    "portable_atomic_unstable_f128"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ]
+                }
+              },
+              "cargo_check_external_types": {
+                "allowed_external_types": [
+                  "serde_core::*"
+                ]
+              }
+            }
+          },
+          "features": {
+            "default": [
+              "fallback"
+            ],
+            "disable-fiq": [],
+            "fallback": [],
+            "float": [],
+            "force-amo": [],
+            "require-cas": [],
+            "s-mode": [],
+            "std": [],
+            "unsafe-assume-privileged": [],
+            "unsafe-assume-single-core": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "version.rs": "cc5733c63aeabd7f37c7ae0c47f0be6a7d7a843f911ca181a4d41d9d4fd4c8f0",
+          "build.rs": "4bd0a08a8377b9a468a97a98197db80312a802221b1d7421d6efb40e9e447e2a",
+          "src/gen/build.rs": "4ad2fa43f8f725631e9754338f39b80f64a2e61facdb3bd735efc215b95a6597"
+        }
+      }
+    },
+    {
+      "name": "prettyplease",
+      "links": "prettyplease02",
+      "build_scripts": {
+        "build.rs": "79a5b2d260aa97aeac7105fbfa00774982f825cd708c100ea96d01c39974bb88"
+      },
+      "classification": "rust-build",
+      "review": "links is version coordination; Rust source generation only.",
+      "reviewed_at_version": "0.2.37",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/prettyplease",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.62",
+            "build": "build.rs",
+            "links": "prettyplease02",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              },
+              "playground": {
+                "features": [
+                  "verbatim"
+                ]
+              }
+            }
+          },
+          "features": {
+            "verbatim": [
+              "syn/parsing"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "79a5b2d260aa97aeac7105fbfa00774982f825cd708c100ea96d01c39974bb88"
+        }
+      }
+    },
+    {
+      "name": "proc-macro2",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "baeb20b52f6b536be8657a566591a507bb2e34a45cf8baa42b135510a0c3c729"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.106",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/probe/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/proc-macro2",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.68",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "rustc-args": [
+                    "--cfg=procmacro2_semver_exempt"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--cfg=procmacro2_semver_exempt",
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org",
+                    "--extern-html-root-url=proc_macro=https://doc.rust-lang.org"
+                  ]
+                }
+              },
+              "playground": {
+                "features": [
+                  "span-locations"
+                ]
+              }
+            }
+          },
+          "features": {
+            "default": [
+              "proc-macro"
+            ],
+            "nightly": [],
+            "proc-macro": [],
+            "span-locations": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "baeb20b52f6b536be8657a566591a507bb2e34a45cf8baa42b135510a0c3c729",
+          "src/probe/proc_macro_span_location.rs": "e022386204b6e042b3c55a6c809923849a2f915199bcbf3be72d0b7c8ffa7f83",
+          "src/probe/proc_macro_span.rs": "53853f0c70170c9695294b8867821664d9b8f1c901957b003003a3c26987abbe",
+          "src/probe/proc_macro_span_file.rs": "e7fb4cf8852d9d589bfa3321d8d5cdc8cccb45606ec816a6b8a08f73e416b9ce"
+        }
+      }
+    },
+    {
+      "name": "psm",
+      "version": "0.1.31",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c9bae07a7bf7a1760798fc4307accd306fcce93a766f399d99978b6a022341d6"
+      },
+      "classification": "bundled",
+      "review": "Bundled assembly uses the crate MIT/Apache license texts."
+    },
+    {
+      "name": "pyo3",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "bc1e24239c1bc3ae77706ddfe418544131a0cd00cb8f3dac13d7a6389399511e"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.28.3",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/pyo3/pyo3",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "afcbe3b2e6b37172b5a9ca869ee4c0b8cdc09316e5d4384864154482c33e5af6"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.83",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "no-default-features": true,
+                  "features": [
+                    "full"
+                  ],
+                  "rustdoc-args": [
+                    "--cfg",
+                    "docsrs"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "abi3": [
+              "pyo3-build-config/abi3",
+              "pyo3-ffi/abi3"
+            ],
+            "abi3-py310": [
+              "abi3-py311",
+              "pyo3-build-config/abi3-py310",
+              "pyo3-ffi/abi3-py310"
+            ],
+            "abi3-py311": [
+              "abi3-py312",
+              "pyo3-build-config/abi3-py311",
+              "pyo3-ffi/abi3-py311"
+            ],
+            "abi3-py312": [
+              "abi3-py313",
+              "pyo3-build-config/abi3-py312",
+              "pyo3-ffi/abi3-py312"
+            ],
+            "abi3-py313": [
+              "abi3-py314",
+              "pyo3-build-config/abi3-py313",
+              "pyo3-ffi/abi3-py313"
+            ],
+            "abi3-py314": [
+              "abi3",
+              "pyo3-build-config/abi3-py314",
+              "pyo3-ffi/abi3-py314"
+            ],
+            "abi3-py37": [
+              "abi3-py38",
+              "pyo3-build-config/abi3-py37",
+              "pyo3-ffi/abi3-py37"
+            ],
+            "abi3-py38": [
+              "abi3-py39",
+              "pyo3-build-config/abi3-py38",
+              "pyo3-ffi/abi3-py38"
+            ],
+            "abi3-py39": [
+              "abi3-py310",
+              "pyo3-build-config/abi3-py39",
+              "pyo3-ffi/abi3-py39"
+            ],
+            "arc_lock": [
+              "lock_api",
+              "lock_api/arc_lock",
+              "parking_lot?/arc_lock"
+            ],
+            "auto-initialize": [],
+            "bigdecimal": [
+              "dep:bigdecimal",
+              "num-bigint"
+            ],
+            "chrono-local": [
+              "chrono/clock",
+              "dep:iana-time-zone"
+            ],
+            "default": [
+              "macros"
+            ],
+            "experimental-async": [
+              "macros",
+              "pyo3-macros/experimental-async"
+            ],
+            "experimental-inspect": [
+              "pyo3-macros/experimental-inspect"
+            ],
+            "extension-module": [
+              "pyo3-ffi/extension-module"
+            ],
+            "full": [
+              "macros",
+              "anyhow",
+              "arc_lock",
+              "bigdecimal",
+              "bytes",
+              "chrono",
+              "chrono-local",
+              "chrono-tz",
+              "either",
+              "experimental-async",
+              "experimental-inspect",
+              "eyre",
+              "hashbrown",
+              "indexmap",
+              "jiff-02",
+              "lock_api",
+              "num-bigint",
+              "num-complex",
+              "num-rational",
+              "ordered-float",
+              "parking_lot",
+              "py-clone",
+              "rust_decimal",
+              "serde",
+              "smallvec",
+              "time",
+              "uuid"
+            ],
+            "generate-import-lib": [
+              "pyo3-ffi/generate-import-lib"
+            ],
+            "macros": [
+              "pyo3-macros"
+            ],
+            "multiple-pymethods": [
+              "inventory",
+              "pyo3-macros/multiple-pymethods"
+            ],
+            "nightly": [],
+            "num-bigint": [
+              "dep:num-bigint",
+              "dep:num-traits"
+            ],
+            "parking_lot": [
+              "dep:parking_lot",
+              "lock_api"
+            ],
+            "py-clone": []
+          },
+          "build-dependencies": {
+            "pyo3-build-config": {
+              "version": "=0.28.3",
+              "features": [
+                "resolve-config"
+              ]
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "bc1e24239c1bc3ae77706ddfe418544131a0cd00cb8f3dac13d7a6389399511e"
+        }
+      }
+    },
+    {
+      "name": "pyo3-build-config",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "740424df00b207733d7f1ac3f22b133615cd85d182de0cdc3666edc343c45f84"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.28.3",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/pyo3/pyo3",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "afcbe3b2e6b37172b5a9ca869ee4c0b8cdc09316e5d4384864154482c33e5af6"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.83",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "resolve-config"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "abi3": [],
+            "abi3-py310": [
+              "abi3-py311"
+            ],
+            "abi3-py311": [
+              "abi3-py312"
+            ],
+            "abi3-py312": [
+              "abi3-py313"
+            ],
+            "abi3-py313": [
+              "abi3-py314"
+            ],
+            "abi3-py314": [
+              "abi3"
+            ],
+            "abi3-py37": [
+              "abi3-py38"
+            ],
+            "abi3-py38": [
+              "abi3-py39"
+            ],
+            "abi3-py39": [
+              "abi3-py310"
+            ],
+            "default": [],
+            "extension-module": [],
+            "generate-import-lib": [
+              "dep:python3-dll-a"
+            ],
+            "resolve-config": []
+          },
+          "build-dependencies": {
+            "python3-dll-a": {
+              "version": "0.2.12",
+              "optional": true
+            },
+            "target-lexicon": {
+              "version": "0.13.3"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "740424df00b207733d7f1ac3f22b133615cd85d182de0cdc3666edc343c45f84",
+          "src/impl_.rs": "034d33928f41e1e14ca8c10aa9131417f4c43c0e4745a5b923cd19a7e0cc4b13",
+          "src/lib.rs": "5ec1d6b69759045674eb6c9163abaa95a1e9eb55b33a5fda99a3ed85b711ddc9",
+          "src/import_lib.rs": "0bb8cd1ef0711a14e0ec133d2e93330e685241ca4c5ab1c2a9f164ac323f8a1d",
+          "src/errors.rs": "64cf02f4dcc9a512bef51e01252f01b24a4d7a147570aa66593112212d7257e9"
+        }
+      }
+    },
+    {
+      "name": "pyo3-ffi",
+      "version": "0.28.3",
+      "links": "python",
+      "build_scripts": {
+        "build.rs": "4fedb4e28d205c3d23346ae2fa333221365f0fb6b487729b8a31d46452db3763"
+      },
+      "classification": "external",
+      "review": "Python C API bindings, abi3 extension does not ship Python implementation."
+    },
+    {
+      "name": "pyo3-macros-backend",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "297616b244181f0f18db54be8cd5762d7fba19298b6221f4cff668a34abd24f2"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.28.3",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/pyo3/pyo3",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "afcbe3b2e6b37172b5a9ca869ee4c0b8cdc09316e5d4384864154482c33e5af6"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.83",
+            "build": "build.rs"
+          },
+          "features": {
+            "experimental-async": [],
+            "experimental-inspect": []
+          },
+          "build-dependencies": {
+            "pyo3-build-config": {
+              "version": "=0.28.3"
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "297616b244181f0f18db54be8cd5762d7fba19298b6221f4cff668a34abd24f2"
+        }
+      }
+    },
+    {
+      "name": "quote",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "cd6808c02e476b09a520105e2c6f6d325cccb1ecd542cbbcc836a0ae6f6fb0f1"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.45",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/quote",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.71",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "default": [
+              "proc-macro"
+            ],
+            "proc-macro": [
+              "proc-macro2/proc-macro"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "cd6808c02e476b09a520105e2c6f6d325cccb1ecd542cbbcc836a0ae6f6fb0f1"
+        }
+      }
+    },
+    {
+      "name": "rayon-core",
+      "links": "rayon-core",
+      "build_scripts": {
+        "build.rs": "fa31cb198b772600d100a7c403ddedccef637d2e6b2da431fa7f02ca41307fc6"
+      },
+      "classification": "rust-build",
+      "review": "links is version coordination only; build script does not link a native library.",
+      "reviewed_at_version": "1.13.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rayon-rs/rayon",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.80",
+            "build": "build.rs",
+            "links": "rayon-core"
+          },
+          "features": {
+            "web_spin_lock": [
+              "dep:wasm_sync"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "fa31cb198b772600d100a7c403ddedccef637d2e6b2da431fa7f02ca41307fc6"
+        }
+      }
+    },
+    {
+      "name": "ring",
+      "version": "0.17.14",
+      "links": "ring_core_0_17_14_",
+      "build_scripts": {
+        "build.rs": "9d1928ffb1d8e15766c1c1b9ead73e4b81a21703dd25f7c27b87842a2e6e9cee"
+      },
+      "classification": "bundled",
+      "review": "Bundled BoringSSL and fiat notices are explicitly preserved in supplements."
+    },
+    {
+      "name": "rustix",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "74cb32e64aa6fe99c2496a425b016e22f4e43c438a8237966b8acae04a98eaf9"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.1.4",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/bytecodealliance/rustix",
+        "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.63",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "all-apis"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu",
+                    "i686-unknown-linux-gnu",
+                    "x86_64-apple-darwin",
+                    "x86_64-pc-windows-msvc",
+                    "x86_64-unknown-freebsd",
+                    "x86_64-unknown-openbsd",
+                    "x86_64-unknown-netbsd",
+                    "x86_64-unknown-dragonfly",
+                    "x86_64-unknown-illumos",
+                    "x86_64-unknown-redox",
+                    "x86_64-unknown-haiku",
+                    "wasm32-unknown-emscripten",
+                    "wasm32-wasip1"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "all-apis": [
+              "event",
+              "fs",
+              "io_uring",
+              "mm",
+              "mount",
+              "net",
+              "param",
+              "pipe",
+              "process",
+              "pty",
+              "rand",
+              "runtime",
+              "shm",
+              "stdio",
+              "system",
+              "termios",
+              "thread",
+              "time"
+            ],
+            "alloc": [],
+            "default": [
+              "std"
+            ],
+            "event": [],
+            "fs": [],
+            "io_uring": [
+              "event",
+              "fs",
+              "net",
+              "thread",
+              "linux-raw-sys/io_uring"
+            ],
+            "linux_4_11": [],
+            "linux_5_1": [
+              "linux_4_11"
+            ],
+            "linux_5_11": [
+              "linux_5_1"
+            ],
+            "linux_latest": [
+              "linux_5_11"
+            ],
+            "mm": [],
+            "mount": [],
+            "net": [
+              "linux-raw-sys/net",
+              "linux-raw-sys/netlink",
+              "linux-raw-sys/if_ether",
+              "linux-raw-sys/xdp"
+            ],
+            "param": [],
+            "pipe": [],
+            "process": [
+              "linux-raw-sys/prctl"
+            ],
+            "pty": [
+              "fs"
+            ],
+            "rand": [],
+            "runtime": [
+              "linux-raw-sys/prctl"
+            ],
+            "rustc-dep-of-std": [
+              "core",
+              "rustc-std-workspace-alloc",
+              "linux-raw-sys/rustc-dep-of-std",
+              "bitflags/rustc-dep-of-std"
+            ],
+            "shm": [
+              "fs"
+            ],
+            "std": [
+              "bitflags/std",
+              "alloc",
+              "libc?/std",
+              "libc_errno?/std"
+            ],
+            "stdio": [],
+            "system": [
+              "linux-raw-sys/system"
+            ],
+            "termios": [],
+            "thread": [
+              "linux-raw-sys/prctl"
+            ],
+            "time": [],
+            "try_close": [],
+            "use-explicitly-provided-auxv": [],
+            "use-libc": [
+              "libc_errno",
+              "libc"
+            ],
+            "use-libc-auxv": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "74cb32e64aa6fe99c2496a425b016e22f4e43c438a8237966b8acae04a98eaf9"
+        }
+      }
+    },
+    {
+      "name": "rustls",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "380b9a051325baa7d4957bd9a4f1a637c27a663610b1b502f9524530f6995f4d"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.23.40",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/rustls/rustls",
+        "declared_license": "Apache-2.0 OR ISC OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.71",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "read_buf",
+                    "ring"
+                  ],
+                  "rustdoc-args": [
+                    "--cfg",
+                    "rustls_docsrs"
+                  ]
+                }
+              },
+              "cargo_check_external_types": {
+                "allowed_external_types": [
+                  "rustls_pki_types",
+                  "rustls_pki_types::*"
+                ]
+              },
+              "cargo-semver-checks": {
+                "lints": {
+                  "enum_no_repr_variant_discriminant_changed": "warn"
+                }
+              }
+            }
+          },
+          "features": {
+            "aws-lc-rs": [
+              "aws_lc_rs"
+            ],
+            "aws_lc_rs": [
+              "dep:aws-lc-rs",
+              "webpki/aws-lc-rs",
+              "aws-lc-rs/aws-lc-sys",
+              "aws-lc-rs/prebuilt-nasm"
+            ],
+            "brotli": [
+              "dep:brotli",
+              "dep:brotli-decompressor",
+              "std"
+            ],
+            "custom-provider": [],
+            "default": [
+              "aws_lc_rs",
+              "logging",
+              "prefer-post-quantum",
+              "std",
+              "tls12"
+            ],
+            "fips": [
+              "aws_lc_rs",
+              "aws-lc-rs?/fips",
+              "webpki/aws-lc-rs-fips"
+            ],
+            "logging": [
+              "log"
+            ],
+            "prefer-post-quantum": [
+              "aws_lc_rs"
+            ],
+            "read_buf": [
+              "rustversion",
+              "std"
+            ],
+            "ring": [
+              "dep:ring",
+              "webpki/ring"
+            ],
+            "std": [
+              "webpki/std",
+              "pki-types/std",
+              "once_cell/std"
+            ],
+            "tls12": [],
+            "zlib": [
+              "dep:zlib-rs"
+            ]
+          },
+          "build-dependencies": {
+            "rustversion": {
+              "version": "1.0.6",
+              "optional": true
+            }
+          },
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "380b9a051325baa7d4957bd9a4f1a637c27a663610b1b502f9524530f6995f4d"
+        }
+      }
+    },
+    {
+      "name": "rustversion",
+      "links": null,
+      "build_scripts": {
+        "build/build.rs": "6d869d2230fa9c4f8ae0df956b06438a070df276649135d4309f56eac72ddbe3"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.22",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/rustversion",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.31",
+            "build": "build/build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org",
+                    "--extern-html-root-url=proc_macro=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build/build.rs": "6d869d2230fa9c4f8ae0df956b06438a070df276649135d4309f56eac72ddbe3",
+          "build/rustc.rs": "faf67033ec831d968406f5a66c475df337f7221e9d1ab3477fed3a629e1ec5bc"
+        }
+      }
+    },
+    {
+      "name": "scratch",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "2fd9f40c2a1f3210acb4bbfc808eb6101c0015fffa658fd2a2e4f2f0c94bf48c"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.9",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/scratch",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "rust-version": "1.0",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "2fd9f40c2a1f3210acb4bbfc808eb6101c0015fffa658fd2a2e4f2f0c94bf48c"
+        }
+      }
+    },
+    {
+      "name": "security-framework-sys",
+      "version": "2.17.0",
+      "links": null,
+      "build_scripts": {},
+      "classification": "external",
+      "review": "System macOS Security framework declarations; no implementation bundled."
+    },
+    {
+      "name": "serde",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c99c25e1a11f3e51b61dd8c25bdbfbd090e43e5f1f2014f41f28e214dd8310d5"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.228",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/serde-rs/serde",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.56",
+            "build": "build.rs",
+            "metadata": {
+              "playground": {
+                "features": [
+                  "derive",
+                  "rc"
+                ]
+              },
+              "docs": {
+                "rs": {
+                  "features": [
+                    "derive",
+                    "rc",
+                    "unstable"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "alloc": [
+              "serde_core/alloc"
+            ],
+            "default": [
+              "std"
+            ],
+            "derive": [
+              "serde_derive"
+            ],
+            "rc": [
+              "serde_core/rc"
+            ],
+            "std": [
+              "serde_core/std"
+            ],
+            "unstable": [
+              "serde_core/unstable"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "c99c25e1a11f3e51b61dd8c25bdbfbd090e43e5f1f2014f41f28e214dd8310d5"
+        }
+      }
+    },
+    {
+      "name": "serde_core",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "a5fdacb9913eeede5fc08f39acbd31b2508483fdc20c79d6bc274d74407a1816"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.228",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/serde-rs/serde",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.56",
+            "build": "build.rs",
+            "metadata": {
+              "playground": {
+                "features": [
+                  "rc",
+                  "result"
+                ]
+              },
+              "docs": {
+                "rs": {
+                  "features": [
+                    "rc",
+                    "result",
+                    "unstable"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "alloc": [],
+            "default": [
+              "std",
+              "result"
+            ],
+            "rc": [],
+            "result": [],
+            "std": [],
+            "unstable": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "a5fdacb9913eeede5fc08f39acbd31b2508483fdc20c79d6bc274d74407a1816"
+        }
+      }
+    },
+    {
+      "name": "serde_json",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.150",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/serde-rs/json",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.71",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "preserve_order",
+                    "raw_value",
+                    "unbounded_depth"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              },
+              "playground": {
+                "features": [
+                  "float_roundtrip",
+                  "raw_value",
+                  "unbounded_depth"
+                ]
+              }
+            }
+          },
+          "features": {
+            "alloc": [
+              "serde_core/alloc"
+            ],
+            "arbitrary_precision": [],
+            "default": [
+              "std"
+            ],
+            "float_roundtrip": [],
+            "preserve_order": [
+              "indexmap",
+              "std"
+            ],
+            "raw_value": [],
+            "std": [
+              "memchr/std",
+              "serde_core/std"
+            ],
+            "unbounded_depth": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"
+        }
+      }
+    },
+    {
+      "name": "snap",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "afae7dd3c45a9a46bcce096e9e0aa9e36ade171e8fd00309969478025b82cac1"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.1.1",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/BurntSushi/rust-snappy",
+        "declared_license": "BSD-3-Clause",
+        "selected_licenses": [
+          {
+            "id": "BSD-3-Clause",
+            "sha256": "7ca1297d23644e30bd489193a82a33f324e5fe33f25df4195649b91b883df967"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018"
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "afae7dd3c45a9a46bcce096e9e0aa9e36ade171e8fd00309969478025b82cac1"
+        }
+      }
+    },
+    {
+      "name": "stacker",
+      "version": "0.1.24",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "8a9274309128a737566386f2534a93c69d2991da19a4543113790bc819448a53"
+      },
+      "classification": "bundled",
+      "review": "Windows C shim is covered by the crate MIT/Apache license texts; inactive on release targets."
+    },
+    {
+      "name": "target-lexicon",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "678ba872ef2254e8901d6a00536f64d74d375d919f845113bd3ded709b6edb4a"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.13.5",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/data_model.rs",
+        "src/triple.rs",
+        "src/targets.rs"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/bytecodealliance/target-lexicon",
+        "declared_license": "Apache-2.0 WITH LLVM-exception",
+        "selected_licenses": [
+          {
+            "id": "Apache-2.0",
+            "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "build": "build.rs"
+          },
+          "features": {
+            "arch_z80": [],
+            "arch_zkasm": [],
+            "default": [],
+            "serde_support": [
+              "serde",
+              "std"
+            ],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "678ba872ef2254e8901d6a00536f64d74d375d919f845113bd3ded709b6edb4a",
+          "src/data_model.rs": "17d2a169891723972f726c95d03a20c4a1482464c685028685f48ca976482a1c",
+          "src/triple.rs": "76ca408aeb22b5ac334483dba9024975a65c7d470ae71c9bfd0cf7b8bfa1b5ec",
+          "src/targets.rs": "e51c256e555be425b8a912460e7c68c42b2788d3ea611908bc6727f7bb4f678a"
+        }
+      }
+    },
+    {
+      "name": "thiserror",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "275d0ddbb22d5f015fba360f51a48da10b6309410efe8c6ca678412b1e8c9288"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.69",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/thiserror",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.61",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "rustdoc-args": [
+                    "--generate-link-to-definition"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "275d0ddbb22d5f015fba360f51a48da10b6309410efe8c6ca678412b1e8c9288",
+          "build/probe.rs": "2e2198c1aa004aabf8b36cc34e057b4dfce56d23401fe0a7582d8480225817f7"
+        }
+      }
+    },
+    {
+      "name": "thiserror",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "18bf4b4af0f507c7fdfe4dbfc98b5ac3d6a5ef924f46ee56125fd8b22fd61b4c"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "2.0.18",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/thiserror",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.68",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org",
+                    "--extern-html-root-url=alloc=https://doc.rust-lang.org",
+                    "--extern-html-root-url=std=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "default": [
+              "std"
+            ],
+            "std": []
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "18bf4b4af0f507c7fdfe4dbfc98b5ac3d6a5ef924f46ee56125fd8b22fd61b4c",
+          "build/probe.rs": "8df55471d6b75623d423b17ebbf493335ee66140d1ddd232c88db3e59f61298c"
+        }
+      }
+    },
+    {
+      "name": "turbojpeg-sys",
+      "version": "1.2.0",
+      "links": "turbojpeg",
+      "build_scripts": {
+        "build.rs": "33564c2c2e04f79ade1098891d3524190ce88571cf3eeac2a4d8613b00cd97c6"
+      },
+      "classification": "external",
+      "review": "Pinned native prefix supplies TurboJPEG with source/notices in reader-sources; bundled fallback LICENSE also preserved in supplements."
+    },
+    {
+      "name": "unicode-general-category",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "a877183b60fdc9846063f7ed5a1dc23f8ef26e1ff4994bc4cfc7418ddb4ec48e"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.1.0",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*",
+        "src/tables.rs"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/yeslogic/unicode-general-category",
+        "declared_license": "Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "Apache-2.0",
+            "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "build": "build.rs"
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "a877183b60fdc9846063f7ed5a1dc23f8ef26e1ff4994bc4cfc7418ddb4ec48e",
+          "src/tables.rs": "9a06bcac89a552d169aec1411438ab948391a218cbfef8c71bf186cd39ec5268"
+        }
+      }
+    },
+    {
+      "name": "usearch",
+      "version": "2.25.3",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "c940067ddd780aee1e4fbcb24c2786d039ea79944dd8f126bebd186dfb70e40e"
+      },
+      "classification": "bundled",
+      "review": "Bundled C++/headers use the crate Apache license and supplemental NOTICE; NumKong reviewed separately."
+    },
+    {
+      "name": "zerocopy",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "ffe22497073ff8b34ab9bf631e7d64360db34d58212a8109b3bc2f5e9dcc0490"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "0.8.50",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/google/zerocopy",
+        "declared_license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.56.0",
+            "build": "build.rs",
+            "metadata": {
+              "build-rs": {
+                "no-zerocopy-simd-x86-avx12-1-89-0": "1.89.0",
+                "no-zerocopy-core-error-1-81-0": "1.81.0",
+                "no-zerocopy-diagnostic-on-unimplemented-1-78-0": "1.78.0",
+                "no-zerocopy-generic-bounds-in-const-fn-1-61-0": "1.61.0",
+                "no-zerocopy-target-has-atomics-1-60-0": "1.60.0",
+                "no-zerocopy-aarch64-simd-1-59-0": "1.59.0",
+                "no-zerocopy-aarch64-simd-be-1-87-0": "1.87.0",
+                "no-zerocopy-panic-in-const-and-vec-try-reserve-1-57-0": "1.57.0"
+              },
+              "ci": {
+                "pinned-stable": "1.93.1",
+                "pinned-nightly": "nightly-2026-01-25"
+              },
+              "docs": {
+                "rs": {
+                  "all-features": true,
+                  "rustdoc-args": [
+                    "--cfg",
+                    "doc_cfg",
+                    "--generate-link-to-definition",
+                    "--extend-css",
+                    "rustdoc/style.css"
+                  ],
+                  "targets": [
+                    "x86_64-unknown-linux-gnu",
+                    "x86_64-apple-darwin",
+                    "x86_64-pc-windows-msvc",
+                    "i686-unknown-linux-gnu",
+                    "i686-pc-windows-msvc"
+                  ]
+                }
+              },
+              "playground": {
+                "features": [
+                  "__internal_use_only_features_that_work_on_stable"
+                ]
+              }
+            }
+          },
+          "features": {
+            "__internal_use_only_features_that_work_on_stable": [
+              "alloc",
+              "derive",
+              "simd",
+              "std"
+            ],
+            "alloc": [],
+            "derive": [
+              "zerocopy-derive"
+            ],
+            "float-nightly": [],
+            "simd": [],
+            "simd-nightly": [
+              "simd"
+            ],
+            "std": [
+              "alloc"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "ffe22497073ff8b34ab9bf631e7d64360db34d58212a8109b3bc2f5e9dcc0490"
+        }
+      }
+    },
+    {
+      "name": "zmij",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "13201b550236a9ff2186b5303c77341d3b0874989fdaf39613a7452e4ce57817"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "1.0.21",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/dtolnay/zmij",
+        "declared_license": "MIT",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2021",
+            "rust-version": "1.71",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "targets": [
+                    "x86_64-unknown-linux-gnu"
+                  ],
+                  "rustdoc-args": [
+                    "--generate-link-to-definition",
+                    "--generate-macro-expansion",
+                    "--extern-html-root-url=core=https://doc.rust-lang.org"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {},
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "13201b550236a9ff2186b5303c77341d3b0874989fdaf39613a7452e4ce57817"
+        }
+      }
+    },
+    {
+      "name": "zstd-safe",
+      "links": null,
+      "build_scripts": {
+        "build.rs": "2342e59833e2ebca2980884d4f242a6bf1b0143037c212e05514626ad5213505"
+      },
+      "classification": "rust-build",
+      "review": "Rust configuration, version detection or code/data generation; no bundled native implementation.",
+      "reviewed_at_version": "7.2.4",
+      "helper_inputs": [
+        "*.rs",
+        "build/**/*"
+      ],
+      "evidence": {
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "repository": "https://github.com/gyscos/zstd-rs",
+        "declared_license": "MIT OR Apache-2.0",
+        "selected_licenses": [
+          {
+            "id": "MIT",
+            "sha256": "129e8edef29e9abcd2ebabe252f4ef1b1289cdca356bf0040284a2fbccfb96c8"
+          }
+        ],
+        "build_configuration": {
+          "package": {
+            "edition": "2018",
+            "rust-version": "1.64",
+            "build": "build.rs",
+            "metadata": {
+              "docs": {
+                "rs": {
+                  "features": [
+                    "experimental",
+                    "arrays",
+                    "std",
+                    "zdict_builder",
+                    "doc-cfg"
+                  ]
+                }
+              }
+            }
+          },
+          "features": {
+            "arrays": [],
+            "bindgen": [
+              "zstd-sys/bindgen"
+            ],
+            "debug": [
+              "zstd-sys/debug"
+            ],
+            "default": [
+              "legacy",
+              "arrays",
+              "zdict_builder"
+            ],
+            "doc-cfg": [],
+            "experimental": [
+              "zstd-sys/experimental"
+            ],
+            "fat-lto": [
+              "zstd-sys/fat-lto"
+            ],
+            "legacy": [
+              "zstd-sys/legacy"
+            ],
+            "no_asm": [
+              "zstd-sys/no_asm"
+            ],
+            "pkg-config": [
+              "zstd-sys/pkg-config"
+            ],
+            "seekable": [
+              "zstd-sys/seekable"
+            ],
+            "std": [
+              "zstd-sys/std"
+            ],
+            "thin": [
+              "zstd-sys/thin"
+            ],
+            "thin-lto": [
+              "zstd-sys/thin-lto"
+            ],
+            "zdict_builder": [
+              "zstd-sys/zdict_builder"
+            ],
+            "zstdmt": [
+              "zstd-sys/zstdmt"
+            ]
+          },
+          "build-dependencies": {},
+          "target": {}
+        },
+        "helper_files": {
+          "build.rs": "2342e59833e2ebca2980884d4f242a6bf1b0143037c212e05514626ad5213505"
+        }
+      }
+    },
+    {
+      "name": "zstd-sys",
+      "version": "2.0.16+zstd.1.5.7",
+      "links": "zstd",
+      "build_scripts": {
+        "build.rs": "d92ade96b5f7c04496b1e928c564fcf52bb7d59439f56262407da77c5628458d"
+      },
+      "classification": "bundled",
+      "review": "Bundled zstd LICENSE is explicitly preserved in supplements."
+    }
+  ]
+}

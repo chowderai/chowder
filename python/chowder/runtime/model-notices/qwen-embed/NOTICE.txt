@@ -1,0 +1,6 @@
+Qwen3-VL-Embedding-2B model and vision projector
+Attribution: Qwen Team / Alibaba Cloud.
+Source: https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B/tree/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+Chowder conversion: https://huggingface.co/chowderai/Qwen3-VL-Embedding-2B-GGUF
+Modifications: GGUF conversion and Q4_K_M backbone quantization, with an F16
+vision projector. License: Apache-2.0.

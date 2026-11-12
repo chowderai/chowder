@@ -1,0 +1,784 @@
+//! Table-valued source functions, native listing resolution, and bare-path routing.
+
+use super::ai_udf::literal_string;
+use std::fmt;
+use std::sync::Arc;
+
+use datafusion::catalog::{MemorySchemaProvider, SchemaProvider, TableFunctionImpl, TableProvider};
+use datafusion::common::{exec_datafusion_err, Result as DFResult};
+use datafusion::execution::runtime_env::RuntimeEnv;
+use datafusion::execution::session_state::SessionStateBuilder;
+use datafusion::logical_expr::Expr;
+use datafusion::scalar::ScalarValue;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use pyo3::prelude::*;
+use tokio::runtime::Handle;
+use url::Url;
+
+use crate::PyGenProvider;
+
+pub(super) struct PyProviderTableFn {
+    pub(super) source: Arc<SourceBuilder>,
+    pub(super) kind: &'static str,
+    pub(super) name: &'static str,
+}
+
+impl fmt::Debug for PyProviderTableFn {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "PyProviderTableFn")
+    }
+}
+
+/// Build a Python-backed processing provider through make(kind, glob, window_s=None).
+/// Explicit processing TVFs and bare-path routing share this helper. SourceBuilder separately
+/// selects native file/MCAP providers; those do not all use PyGenExec. See resolve_source_kind.
+fn build_source_provider(
+    registry: &Py<PyAny>,
+    kind: &str,
+    glob: &str,
+    window_s: Option<f64>,
+) -> DFResult<PyGenProvider> {
+    Python::attach(|py| -> PyResult<PyGenProvider> {
+        // `window_s` is read_videos/read_audio's optional sampling-window arg in seconds (None → the
+        // Python default); it's passed to every kind but ignored by document/image `make`.
+        let obj = registry
+            .bind(py)
+            .call_method1("make", (kind, glob, window_s))?;
+        // downcast to the pyclass + clone (PyGenProvider: Clone) — avoids the
+        // `from_py_object`-derived FromPyObject whose Error type isn't PyErr.
+        Ok(obj.cast::<PyGenProvider>()?.borrow().clone())
+    })
+    .map_err(|e| exec_datafusion_err!("{kind} source provider build failed for {glob:?}: {e}"))
+}
+
+/// An optional constant numeric literal (any int/float variant) as `f64` — for the read_videos /
+/// read_audio optional `window_s` argument. `None` for a null or non-numeric expression.
+fn literal_f64(expr: &Expr) -> Option<f64> {
+    let Expr::Literal(sv, _) = expr else {
+        return None;
+    };
+    match sv {
+        ScalarValue::Float64(Some(v)) => Some(*v),
+        ScalarValue::Float32(Some(v)) => Some(*v as f64),
+        ScalarValue::Int64(Some(v)) => Some(*v as f64),
+        ScalarValue::Int32(Some(v)) => Some(*v as f64),
+        ScalarValue::Int16(Some(v)) => Some(*v as f64),
+        ScalarValue::Int8(Some(v)) => Some(*v as f64),
+        ScalarValue::UInt64(Some(v)) => Some(*v as f64),
+        ScalarValue::UInt32(Some(v)) => Some(*v as f64),
+        _ => None,
+    }
+}
+
+/// The SINGLE source-provider builder, shared by every source surface (the `read_*(glob)` table
+/// functions AND the bare-path `FROM '/docs/*.pdf'` schema provider) so a kind's forms can't
+/// diverge. Structured formats retain DataFusion listing tables; text and MCAP have native
+/// fixed-schema providers; every other kind uses the Python registry's streaming provider.
+///
+/// Sources are read by the client in every execution mode: a remote engine moves *compute*
+/// (document parsing, media decoding and transcription, the AI faces) to a server through the
+/// client-owned source paths, never the act of reading a source. See
+/// src/flight/mod.rs, "Media and document sources".
+#[derive(Debug)]
+pub(super) struct SourceBuilder {
+    /// The Python source registry: `make(kind, glob, window_s) -> PyGenProvider` + `resolve_kind(name)`.
+    /// Supplies semantic source factories and bare-path kind resolution; native file
+    /// providers bypass its producer factory.
+    pub(super) registry: Arc<crate::DeferredPy>,
+    /// Handle to the dedicated inference runtime, for `read_json`'s DataFusion-native schema
+    /// inference: `provider` runs at plan time INSIDE the query `block_on`, so it spawns the async
+    /// `infer_schema` here + blocks a channel rather than nesting a `block_on`.
+    pub(super) infer_handle: Handle,
+    /// The session's `RuntimeEnv` (its object-store registry), so `read_json`'s inference state
+    /// reads through the same stores a scan would.
+    pub(super) runtime_env: Arc<RuntimeEnv>,
+}
+
+impl SourceBuilder {
+    /// Resolve one provider for either SQL source spelling. Media sampling `window_s` reaches the
+    /// shared registry.
+    fn provider(
+        &self,
+        kind: &str,
+        glob: &str,
+        window_s: Option<f64>,
+    ) -> DFResult<Arc<dyn TableProvider>> {
+        // Native file TVFs (see `NATIVE_TVFS`) bypass the Python producer registry. Text uses
+        // Chowder's fixed-schema, projection-aware line source; JSON/CSV/Parquet use DataFusion
+        // formats; MCAP uses its indexed message-grain provider.
+        if is_native_tvf_kind(kind) {
+            if kind == "mcap" {
+                return build_native_mcap_table(&self.registry, glob);
+            }
+            return build_native_listing_table(
+                &self.infer_handle,
+                self.runtime_env.clone(),
+                &self.registry,
+                kind,
+                glob,
+            );
+        }
+        Ok(Arc::new(build_source_provider(
+            &self.registry,
+            kind,
+            glob,
+            window_s,
+        )?))
+    }
+}
+
+/// Native file TVFs — `(source kind, SQL function name)`. The SINGLE owner of which source kinds
+/// bypass the Python producer registry. The registration loop and `SourceBuilder::provider` consume
+/// this list; each kind then selects its native builder or DataFusion format. Keep it in lockstep
+/// with Python's `EXTS_BY_KIND`, `READ_FN_BY_KIND`, and `NATIVE_KINDS`.
+pub(crate) const NATIVE_TVFS: &[(&str, &str)] = &[
+    ("text", "read_text"),
+    ("json", "read_json"),
+    ("csv", "read_csv"),
+    ("parquet", "read_parquet"),
+    ("mcap", "read_mcap"),
+];
+
+/// Whether a source `kind` has a Rust-native file provider.
+fn is_native_tvf_kind(kind: &str) -> bool {
+    NATIVE_TVFS.iter().any(|&(k, _)| k == kind)
+}
+
+/// The single `format name → DataFusion FileFormat` authority — shared by the native TVF builder
+/// (`build_native_listing_table`, `json`/`csv`/`parquet`) and `register_listing` (`parquet`/`csv`/
+/// `json`/`arrow`), so the two can't drift on format construction. `csv` sets `has_header(true)` explicitly
+/// (first row = column names, the pandas/polars default) — the one place header semantics live. An
+/// unrecognized name is a caller error.
+pub(super) fn native_file_format(
+    name: &str,
+) -> DFResult<Arc<dyn datafusion::datasource::file_format::FileFormat>> {
+    use datafusion::datasource::file_format::arrow::ArrowFormat;
+    use datafusion::datasource::file_format::csv::CsvFormat;
+    use datafusion::datasource::file_format::json::JsonFormat;
+    use datafusion::datasource::file_format::parquet::ParquetFormat;
+    Ok(match name {
+        "parquet" => Arc::new(ParquetFormat::default()),
+        "csv" => Arc::new(CsvFormat::default().with_has_header(true)),
+        "json" => Arc::new(JsonFormat::default()),
+        "arrow" => Arc::new(ArrowFormat),
+        other => return Err(exec_datafusion_err!("unsupported file format {other:?}")),
+    })
+}
+
+/// Build a DataFusion-native tabular source (`read_json` / `read_csv` / `read_parquet`): a
+/// `ListingTable` over `glob` with the `kind`'s `FileFormat` (`JsonFormat` for NDJSON, `CsvFormat`
+/// for header-row CSV, `ParquetFormat` for Parquet). Schema is INFERRED — each JSON key / CSV column
+/// / Parquet column becomes a typed column (json: nested objects/arrays → struct/list columns too;
+/// parquet: the file's own typed schema) — and projection, predicate, and `LIMIT` pushdown all come
+/// from the engine (parquet additionally prunes row groups by its statistics — free predicate
+/// pushdown json/csv can't get). There is no custom parsing: `.json`/`.jsonl` are both read as NDJSON
+/// (DataFusion's convention — one JSON value per line); a `.csv` file's first row is its header.
+///
+/// Inference is async (it reads the files through `object_store`), but this runs at PLAN time,
+/// INSIDE the query runtime's `block_on` (`TableFunctionImpl::call` / the bare-path resolver both
+/// call it) — so nesting a `block_on` here would panic. We spawn `infer_schema` onto the dedicated
+/// inference runtime and block a channel for the result: the same sync→async bridge the bare AI UDF
+/// uses (`PyScalarUdf::invoke_rust`), robust on any worker count.
+///
+/// `hf://` (datasets + buckets) is not an `object_store` scheme, so its files are resolved to their
+/// `https://huggingface.co/.../resolve/…` URLs via `HfFileSystem` (the Python registry's
+/// `resolve_hf_source` — HF's own robust client does enumeration/auth/revisions, never reimplemented)
+/// and read through the native http store (registered by `_register_native_source_stores`). Everything
+/// downstream — schema inference, streaming, pushdown — is identical to a local / s3 read.
+fn build_native_listing_table(
+    infer_handle: &Handle,
+    runtime_env: Arc<RuntimeEnv>,
+    registry: &Py<PyAny>,
+    kind: &str,
+    glob: &str,
+) -> DFResult<Arc<dyn TableProvider>> {
+    use datafusion::arrow::datatypes::Schema;
+    use datafusion::datasource::listing::{ListingOptions, ListingTable, ListingTableConfig};
+    use datafusion::datasource::MemTable;
+
+    if kind == "text" {
+        return build_native_text_table(registry, glob);
+    }
+
+    // json / csv share every seam (list → infer → ListingTable); only the FileFormat differs, and
+    // that comes from the one shared `native_file_format` authority. The read-fn name is regular for
+    // both (`read_{kind}`), so it labels errors without a lookup table.
+    let file_format = native_file_format(kind)?;
+    let fn_name = format!("read_{kind}");
+
+    let empty_table = || -> DFResult<Arc<dyn TableProvider>> {
+        // No match → a 0-column, 0-row table (a schemaless source has no columns to advertise). One
+        // EMPTY partition (`vec![vec![]]`) — MemTable rejects zero partitions.
+        Ok(Arc::new(MemTable::try_new(
+            Arc::new(Schema::empty()),
+            vec![vec![]],
+        )?))
+    };
+
+    let (urls, check_glob) = resolve_native_source_urls(registry, kind, &fn_name, glob)?;
+    if urls.is_empty() {
+        return empty_table();
+    }
+
+    // `file_extension = ""`: the glob / paths already select the files (and read_json reads both
+    // `.json` and `.jsonl`, which a single-extension filter couldn't match).
+    let options = ListingOptions::new(file_format).with_file_extension("");
+    // The single glob URL to list for a no-match check (non-hf only; hf is already an explicit set).
+    let check_url = check_glob.then(|| urls[0].clone());
+    let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
+
+    // A default session state sharing the ctx's RuntimeEnv sees the same object stores a scan would.
+    let state = SessionStateBuilder::new()
+        .with_runtime_env(runtime_env)
+        .with_default_features()
+        .build();
+    // Spawn onto the inference runtime + block a channel — NOT `block_on` (we're already inside the
+    // query runtime's, and nesting would panic). For a glob we LIST first: a glob matching no files
+    // yields an empty result (0 rows, SQL convention — never an "inference failed" error), and only a
+    // non-empty match runs `infer_schema` (so an invalid-JSON error still surfaces — read_json reads
+    // valid JSON). `infer_schema` consumes the config and returns it with the resolved schema.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let cancellation = crate::query_cancel::current();
+    let task = infer_handle.spawn(async move {
+        let out: DFResult<Option<ListingTableConfig>> = async {
+            if let Some(url) = check_url {
+                let store = state.runtime_env().object_store(url.object_store())?;
+                let mut files = url.list_all_files(&state, store.as_ref(), "").await?;
+                if files.next().await.transpose()?.is_none() {
+                    return Ok(None);
+                }
+                drop(files);
+            }
+            Ok(Some(config.infer_schema(&state).await?))
+        }
+        .await;
+        let _ = tx.send(out);
+    });
+    let inferred =
+        match crate::query_cancel::recv_planning_interruptible(&rx, cancellation.as_ref()) {
+            Ok(crate::query_cancel::InterruptibleRecv::Ready(inferred)) => inferred,
+            Ok(crate::query_cancel::InterruptibleRecv::Cancelled) => {
+                task.abort();
+                let marker = crate::query_cancel::marker_for_cancelled(cancellation.as_ref());
+                return Err(exec_datafusion_err!(
+                    "{marker}: {fn_name} schema inference cancelled"
+                ));
+            }
+            Ok(crate::query_cancel::InterruptibleRecv::Disconnected) => {
+                task.abort();
+                return Err(exec_datafusion_err!(
+                    "{fn_name}: schema-inference channel closed"
+                ));
+            }
+            Err(error) => {
+                task.abort();
+                let marker = crate::query_cancel::marker_for_cancelled(cancellation.as_ref());
+                return Err(exec_datafusion_err!("{marker}: {error}"));
+            }
+        }
+        .map_err(|e| exec_datafusion_err!("{fn_name}: reading {glob:?} failed: {e}"))?;
+
+    match inferred {
+        Some(config) => Ok(Arc::new(ListingTable::try_new(config)?)),
+        None => empty_table(),
+    }
+}
+
+/// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
+/// the Python HF client (auth/revisions/listing), returning concrete HTTPS objects; every other
+/// scheme remains a ListingTableUrl backed by the session's object-store registry.
+fn resolve_native_source_urls(
+    registry: &Py<PyAny>,
+    kind: &str,
+    fn_name: &str,
+    glob: &str,
+) -> DFResult<(Vec<datafusion::datasource::listing::ListingTableUrl>, bool)> {
+    let parse_url = |url: &str| {
+        parse_native_listing_url(url)
+            .map_err(|error| exec_datafusion_err!("{fn_name}: bad path {url:?}: {error}"))
+    };
+    if glob.starts_with("hf://") {
+        let resolved = resolve_hf_source(registry, kind, glob)?;
+        Ok((
+            resolved
+                .iter()
+                .map(|url| parse_url(url))
+                .collect::<DFResult<_>>()?,
+            false,
+        ))
+    } else {
+        Ok((vec![parse_url(glob)?], true))
+    }
+}
+
+/// DataFusion's `ListingTableUrl::parse` intentionally recognizes globs only in filesystem paths.
+/// Split the path portion of scheme-bearing URLs ourselves, leaving credentials/query parameters
+/// untouched, and construct the URL with DataFusion's public prefix + pattern API.  Object-store
+/// listing then sees `s3://bucket/logs/` plus `**/*.mcap`, rather than a literal `*` in the key.
+fn parse_native_listing_url(
+    source: &str,
+) -> DFResult<datafusion::datasource::listing::ListingTableUrl> {
+    use datafusion::datasource::listing::ListingTableUrl;
+
+    let Ok(mut url) = Url::parse(source) else {
+        return ListingTableUrl::parse(source);
+    };
+    let Some((prefix, pattern)) = split_url_glob(url.path()) else {
+        return ListingTableUrl::parse(source);
+    };
+    // `Url::path()` is percent-encoded. ListingTableUrl decodes its prefix into object_store::Path,
+    // so decode both halves before setting the URL and compiling the glob or spaces/Unicode in a
+    // directory or wildcard-bearing filename silently mismatch the decoded object keys.
+    let prefix = percent_encoding::percent_decode_str(prefix)
+        .decode_utf8()
+        .map_err(|error| datafusion::common::DataFusionError::External(Box::new(error)))?
+        .into_owned();
+    let pattern = decode_url_glob_pattern(pattern)?;
+    let pattern = glob::Pattern::new(&pattern)
+        .map_err(|error| datafusion::common::DataFusionError::External(Box::new(error)))?;
+    url.set_path(&prefix);
+    ListingTableUrl::try_new(url, Some(pattern))
+}
+
+/// Decode percent-encoded URL pattern text while preserving encoded glob metacharacters as
+/// literals. Raw `*`/`[` remain syntax; `%2A`/`%5B` address object keys containing those bytes.
+fn decode_url_glob_pattern(encoded: &str) -> DFResult<String> {
+    let bytes = encoded.as_bytes();
+    let mut decoded = String::with_capacity(encoded.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let start = index;
+            while index + 2 < bytes.len()
+                && bytes[index] == b'%'
+                && bytes[index + 1].is_ascii_hexdigit()
+                && bytes[index + 2].is_ascii_hexdigit()
+            {
+                index += 3;
+            }
+            if index > start {
+                let literal = percent_encoding::percent_decode_str(&encoded[start..index])
+                    .decode_utf8()
+                    .map_err(|error| {
+                        datafusion::common::DataFusionError::External(Box::new(error))
+                    })?;
+                decoded.push_str(&glob::Pattern::escape(&literal));
+                continue;
+            }
+        }
+        let character = encoded[index..]
+            .chars()
+            .next()
+            .expect("index remains on a UTF-8 boundary");
+        decoded.push(character);
+        index += character.len_utf8();
+    }
+    Ok(decoded)
+}
+
+/// Return the longest directory prefix before the first URL path segment containing a glob.
+/// `?` is excluded because the URL grammar reserves it for query parameters; `*` and `[` cover
+/// ordinary and recursive object-store patterns without mistaking signed-URL queries for globs.
+fn split_url_glob(path: &str) -> Option<(&str, &str)> {
+    let wildcard = path
+        .char_indices()
+        .find_map(|(index, character)| matches!(character, '*' | '[').then_some(index))?;
+    let separator = path[..wildcard].rfind('/')?;
+    Some(path.split_at(separator + 1))
+}
+
+/// Build the custom Rust-native MCAP provider.  Its schema is fixed, so unlike JSON/CSV it performs
+/// no native schema-inference I/O; HF URL resolution can still list/authenticate
+/// through the Python client during construction; file listing and footer/chunk reads remain lazy in `McapTable::scan/execute`.
+fn build_native_mcap_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
+    let (urls, _) = resolve_native_source_urls(registry, "mcap", "read_mcap", glob)?;
+    Ok(Arc::new(crate::mcap::McapTable::new(urls)))
+}
+
+/// Discovered text source: (scan URL, display source, size, ETag, version, last-modified-ns).
+type ResolvedTextSource = (
+    String,
+    String,
+    u64,
+    Option<String>,
+    Option<String>,
+    Option<u64>,
+);
+
+/// Build the fixed-schema native `read_text` table.
+///
+/// Python retains only file discovery here: it returns exact
+/// `(scan URL, display source, size, ETag, version, last-modified-ns)` tuples so recursive
+/// directory filtering, URI spelling, and source identity stay intact.
+/// DataFusion owns every byte read, line decode, projection, LIMIT, and physical repartitioning
+/// decision.
+///
+/// Discovery runs on a registered OS worker. Planning is already inside the session's Tokio runtime,
+/// while remote discovery uses `RemoteSource`'s synchronous bridge; invoking that bridge directly
+/// here would try to start a runtime from within a runtime. The worker has no ambient Tokio
+/// context, inherits query cancellation, and stays owned by the shared finalization registry
+/// if the caller cancels before a non-cooperative callback returns.
+fn build_native_text_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
+    use std::collections::HashMap;
+
+    use datafusion::datasource::listing::ListingTableUrl;
+    use datafusion::datasource::MemTable;
+    use datafusion_datasource::PartitionedFile;
+
+    let registry = Python::attach(|py| registry.clone_ref(py));
+    let discovery_glob = glob.to_owned();
+    let cancellation = crate::query_cancel::current();
+    let worker_cancel = cancellation.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    crate::pipeline_rt::spawn_query_worker(
+        std::thread::Builder::new().name("chowder-text-discovery".into()),
+        cancellation.clone(),
+        move || {
+            let result = Python::attach(|py| -> PyResult<Vec<ResolvedTextSource>> {
+                let scope = worker_cancel
+                    .map(|token| crate::python_bridge::PythonQueryCancel::new(py, token))
+                    .transpose()?;
+                crate::python_bridge::with_python_query_cancel(py, scope.as_ref(), || {
+                    registry
+                        .bind(py)
+                        .call_method1("resolve_text_source", (&discovery_glob,))?
+                        .extract()
+                })
+            });
+            let _ = tx.send(result);
+        },
+    )
+    .map_err(|error| exec_datafusion_err!("read_text: cannot start source discovery: {error}"))?;
+    let resolved =
+        match crate::query_cancel::recv_planning_interruptible(&rx, cancellation.as_ref()) {
+            Ok(crate::query_cancel::InterruptibleRecv::Ready(result)) => result,
+            Ok(crate::query_cancel::InterruptibleRecv::Cancelled) => {
+                let marker = crate::query_cancel::marker_for_cancelled(cancellation.as_ref());
+                return Err(exec_datafusion_err!(
+                    "{marker}: read_text discovery cancelled"
+                ));
+            }
+            Ok(crate::query_cancel::InterruptibleRecv::Disconnected) => {
+                return Err(exec_datafusion_err!(
+                    "read_text: source-discovery worker disconnected"
+                ));
+            }
+            Err(error) => return Err(exec_datafusion_err!("read_text discovery: {error}")),
+        }
+        .map_err(|e| {
+            exec_datafusion_err!("read_text: source resolution failed for {glob:?}: {e}")
+        })?;
+
+    let schema = crate::text_source::text_schema();
+    if resolved.is_empty() {
+        return Ok(Arc::new(MemTable::try_new(schema, vec![vec![]])?));
+    }
+
+    let mut display_sources = HashMap::with_capacity(resolved.len());
+    let mut files = Vec::with_capacity(resolved.len());
+    let mut object_store = None;
+    for (scan_url, display_source, size, e_tag, version, last_modified_ns) in resolved {
+        let url = ListingTableUrl::parse(&scan_url)
+            .map_err(|e| exec_datafusion_err!("read_text: bad path {scan_url:?}: {e}"))?;
+        let this_store = url.object_store();
+        if let Some(expected) = &object_store {
+            if expected != &this_store {
+                return Err(exec_datafusion_err!(
+                    "read_text: one scan cannot span object stores {expected} and {this_store}"
+                ));
+            }
+        }
+        object_store = Some(this_store);
+        display_sources.insert(url.prefix().as_ref().to_string(), display_source);
+        let mut file = PartitionedFile::new(url.prefix().as_ref(), size);
+        file.object_meta.e_tag = e_tag;
+        file.object_meta.version = version;
+        if let Some(ns) = last_modified_ns {
+            let modified = std::time::SystemTime::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_nanos(ns))
+                .ok_or_else(|| {
+                    exec_datafusion_err!(
+                        "read_text: last-modified timestamp overflows for {scan_url:?}"
+                    )
+                })?;
+            file.object_meta.last_modified = modified.into();
+        }
+        files.push(file);
+    }
+
+    Ok(Arc::new(crate::text_source::TextTable::new(
+        object_store.expect("non-empty resolved text source has an object store"),
+        files,
+        display_sources,
+    )))
+}
+
+/// Resolve a `hf://` glob to its files' https resolve URLs via the Python registry
+/// (`HfFileSystem` — HF's own client does the enumeration/auth). Called at plan time with the GIL.
+fn resolve_hf_source(registry: &Py<PyAny>, kind: &str, glob: &str) -> DFResult<Vec<String>> {
+    Python::attach(|py| -> PyResult<Vec<String>> {
+        registry
+            .bind(py)
+            .call_method1("resolve_hf_source", (kind, glob))?
+            .extract()
+    })
+    .map_err(|e| exec_datafusion_err!("read_{kind}: hf resolution failed for {glob:?}: {e}"))
+}
+
+impl TableFunctionImpl for PyProviderTableFn {
+    fn call(&self, args: &[Expr]) -> DFResult<Arc<dyn TableProvider>> {
+        let string_glob = |e: &Expr| {
+            literal_string(e)
+                .ok_or_else(|| exec_datafusion_err!("{} expects a constant string glob", self.name))
+        };
+        // read_videos / read_audio take an optional sampling window (seconds per row);
+        // the other sources take only the glob.
+        let takes_window = matches!(self.kind, "video" | "audio");
+        let (glob, window_s) = match args {
+            [one] => (string_glob(one)?, None),
+            [g, f] if takes_window => {
+                let window_s = literal_f64(f).ok_or_else(|| {
+                    exec_datafusion_err!("{} window_s must be a constant number", self.name)
+                })?;
+                (string_glob(g)?, Some(window_s))
+            }
+            _ if takes_window => {
+                return Err(exec_datafusion_err!(
+                    "{} expects (glob) or (glob, window_s)",
+                    self.name
+                ))
+            }
+            _ => {
+                return Err(exec_datafusion_err!(
+                    "{} expects exactly one argument (the glob)",
+                    self.name
+                ))
+            }
+        };
+        self.source.provider(self.kind, &glob, window_s)
+    }
+}
+
+/// Ask the Python source registry which source KIND a bare table-reference name denotes
+/// (`SELECT * FROM '/imgs/*.jpg'`), by extension: `Some("image")` / `Some("document")`, or `None`
+/// for an ordinary name (`FROM orders`, or a typo) which then falls through to a normal
+/// "table not found" instead of being silently globbed. This is the one bit of bare-path policy;
+/// it lives in Python (`resolve_source_kind`) so the extension→kind map is single-sourced with the
+/// `make` builder, and it takes only the name string (no caller-frame access), so it avoids the
+/// planning-time frame/GIL hazard `_engine.py` documents.
+///
+/// A path-shaped name with no recognized extension is AMBIGUOUS (a folder/glob may hold any kind):
+/// `resolve_kind` raises a clear, user-facing `ValueError` naming the explicit source functions.
+/// Surface that message verbatim (it is already the guidance the user needs) rather than wrapping
+/// it — this is the `SELECT * FROM '/dir/'` "which reader did you mean?" error.
+fn resolve_source_kind(registry: &Py<PyAny>, name: &str) -> DFResult<Option<String>> {
+    Python::attach(|py| -> PyResult<Option<String>> {
+        registry
+            .bind(py)
+            .call_method1("resolve_kind", (name,))?
+            .extract()
+    })
+    .map_err(|e| {
+        Python::attach(|py| {
+            let msg = e
+                .value(py)
+                .str()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| e.to_string());
+            exec_datafusion_err!("{msg}")
+        })
+    })
+}
+
+/// A `SchemaProvider` that adds the bare-path convenience on top of a normal in-memory
+/// schema. DataFusion's catalog calls `table(name)` for any reference not already
+/// registered (its canonical dynamic-resolution / "replacement scan" hook), so:
+///   - registered tables — in-scope DataFrames (leased), `register_listing`/`register_table`
+///     — resolve from the inner `MemorySchemaProvider` and ALWAYS win;
+///   - a leftover **path/glob** name (`SELECT * FROM '/docs/*.pdf'` or `'/imgs/*.jpg'`) is routed
+///     by `resolve_source_kind` to its source kind, then built through the SAME `SourceBuilder` as the
+///     matching table function (`read_documents`/`read_images`/…) — so the bare-path form and the
+///     explicit function produce an identical scan (streaming, the `RowBudget`+LIMIT pushdown, and
+///     `AiFilterExec` all apply unchanged);
+///   - anything else returns `None` → ordinary "table not found".
+///
+/// `source` is the same [`SourceBuilder`] the table functions use, queried with the name string alone
+/// (no caller-frame access), so this avoids the planning-time frame/GIL hazard that made `_engine.py`
+/// pre-resolve in-scope tables in Python — see its `_autocapture_scope` note.
+#[derive(Debug)]
+pub(super) struct GlobSchemaProvider {
+    pub(super) inner: Arc<MemorySchemaProvider>,
+    pub(super) source: Arc<SourceBuilder>,
+}
+
+#[async_trait]
+impl SchemaProvider for GlobSchemaProvider {
+    fn table_names(&self) -> Vec<String> {
+        self.inner.table_names()
+    }
+
+    fn table_exist(&self, name: &str) -> bool {
+        // Consistent with `table`: a registered name, or any path-shaped name the registry resolves
+        // to a source kind (which `table` will then build into a provider).
+        self.inner.table_exist(name)
+            || resolve_source_kind(&self.source.registry, name)
+                .ok()
+                .flatten()
+                .is_some()
+    }
+
+    async fn table(&self, name: &str) -> DFResult<Option<Arc<dyn TableProvider>>> {
+        // Registered tables win — preserves register_table / register_listing / in-scope leases.
+        if let Some(table) = self.inner.table(name).await? {
+            return Ok(Some(table));
+        }
+        // Route the bare path to its source kind by extension, then build via the SAME SourceBuilder as
+        // the matching table function — one source path per kind, local or remote. The bare-path form
+        // can't carry the `window_s` arg, so video/audio use the default window.
+        match resolve_source_kind(&self.source.registry, name)? {
+            Some(kind) => Ok(Some(self.source.provider(&kind, name, None)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn register_table(
+        &self,
+        name: String,
+        table: Arc<dyn TableProvider>,
+    ) -> DFResult<Option<Arc<dyn TableProvider>>> {
+        self.inner.register_table(name, table)
+    }
+
+    fn deregister_table(&self, name: &str) -> DFResult<Option<Arc<dyn TableProvider>>> {
+        self.inner.deregister_table(name)
+    }
+}
+
+#[cfg(test)]
+mod native_source_url_tests {
+    use super::*;
+
+    #[test]
+    fn scheme_url_globs_have_a_listing_prefix_and_relative_pattern() {
+        let url = parse_native_listing_url("s3://docs/robot/**/*.mcap").unwrap();
+        assert_eq!(url.get_url().as_str(), "s3://docs/robot/");
+        assert_eq!(url.prefix().as_ref(), "robot");
+        assert_eq!(url.get_glob().as_ref().unwrap().as_str(), "**/*.mcap");
+    }
+
+    #[test]
+    fn scheme_url_globs_decode_prefixes_and_patterns_without_losing_literal_wildcards() {
+        let url = parse_native_listing_url(
+            "s3://docs/fold tshirt/recording%2A-literal/recording 00*.mcap",
+        )
+        .unwrap();
+        assert_eq!(
+            url.get_url().as_str(),
+            "s3://docs/fold%20tshirt/recording*-literal/"
+        );
+        assert_eq!(url.prefix().as_ref(), "fold tshirt/recording*-literal");
+        assert_eq!(
+            url.get_glob().as_ref().unwrap().as_str(),
+            "recording 00*.mcap"
+        );
+        assert!(url.contains(
+            &object_store::path::Path::parse("fold tshirt/recording*-literal/recording 0001.mcap")
+                .unwrap(),
+            false,
+        ));
+
+        let literal_in_pattern =
+            parse_native_listing_url("s3://docs/robot/recording%2A-literal-*.mcap").unwrap();
+        assert_eq!(
+            literal_in_pattern.get_glob().as_ref().unwrap().as_str(),
+            "recording[*]-literal-*.mcap"
+        );
+        assert!(literal_in_pattern.contains(
+            &object_store::path::Path::parse("robot/recording*-literal-0001.mcap").unwrap(),
+            false,
+        ));
+    }
+
+    #[test]
+    fn signed_url_query_is_not_mistaken_for_a_glob() {
+        let url = parse_native_listing_url(
+            "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1",
+        )
+        .unwrap();
+        assert!(url.get_glob().is_none());
+        assert_eq!(url.get_url().path(), "/run.mcap");
+    }
+}
+
+#[cfg(test)]
+mod json_listing_sort_statistics_tests {
+    use datafusion::datasource::listing::{
+        ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+    };
+    use datafusion::prelude::SessionContext;
+    use std::sync::Arc;
+
+    /// Two NDJSON files behind one `read_json`-style listing table.
+    fn two_files(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "chowder-json-sort-stats-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("1.jsonl"),
+            "{\"message\":\"b\",\"fields\":{\"route\":\"infer\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2.jsonl"),
+            "{\"message\":\"a\",\"fields\":{\"start\":\"build\"}}\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    /// The listing table `build_native_listing_table` constructs, on a stock DataFusion session:
+    /// projecting two struct fields pushes `get_field` expressions into the scan, and `ORDER BY` a
+    /// column that isn't selected makes sort pushdown read per-file statistics. DataFusion 54.0
+    /// indexed those statistics at the sort column's projected position, past their end, and
+    /// panicked (apache/datafusion#23277, fixed in 54.1). The query must plan and order its rows.
+    #[tokio::test]
+    async fn ordering_a_multi_file_struct_projection_by_an_unselected_column_plans() {
+        let dir = two_files("unselected");
+        let ctx = SessionContext::new();
+        let url = ListingTableUrl::parse(format!("{}/*.jsonl", dir.display())).unwrap();
+        let options =
+            ListingOptions::new(super::native_file_format("json").unwrap()).with_file_extension("");
+        let config = ListingTableConfig::new_with_multi_paths(vec![url])
+            .with_listing_options(options)
+            .infer_schema(&ctx.state())
+            .await
+            .unwrap();
+        ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+            .unwrap();
+        let batches = ctx
+            .sql("SELECT fields.route AS r, fields.start AS s FROM t ORDER BY message")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let table = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            table,
+            "+-------+-------+\n\
+             | r     | s     |\n\
+             +-------+-------+\n\
+             |       | build |\n\
+             | infer |       |\n\
+             +-------+-------+"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

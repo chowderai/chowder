@@ -1,0 +1,282 @@
+"""Execution boundaries are source/callback contracts, not a remote-AI switch."""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import chowder
+import pyarrow as pa
+import pytest
+from chowder._native import PyGenProvider
+
+from tests.engine._mock_inference import _extract_document, _message_content, _StubBackedServer
+from tests.engine.test_ai_alias_identity import model_engine
+from tests.engine.test_remote_ai_publication import serving
+
+
+@pytest.mark.parametrize("shape", ["plain", "projection", "filter", "union"])
+def test_blocking_factory_does_not_prevent_query_interrupt(tmp_path, monkeypatch, shape):
+    entered, release, exited = threading.Event(), threading.Event(), threading.Event()
+    batch = pa.record_batch({"content": ["factory boundary"]})
+
+    def factory(hints):
+        entered.set()
+        try:
+            assert release.wait(15), "test did not release factory"
+            return iter([batch if hints.columns is None else batch.select(hints.columns)])
+        finally:
+            exited.set()
+
+    with (
+        serving(monkeypatch, route="infer:bool" if shape == "filter" else "infer") as server,
+        chowder.Engine(
+            location=f"grpc://127.0.0.1:{server.port}", cache_dir=str(tmp_path)
+        ) as engine,
+    ):
+        engine._session.register_table("docs", PyGenProvider(batch.schema, factory))
+        sql = {
+            "plain": "SELECT * FROM docs",
+            "projection": "SELECT infer(content, 'q?', TEXT) FROM docs",
+            "filter": "SELECT * FROM docs WHERE infer(content, 'q?', BOOL)['output']",
+            "union": "SELECT * FROM (SELECT * FROM docs UNION ALL SELECT * FROM docs)",
+        }[shape]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
+            try:
+                assert entered.wait(5)
+                engine.interrupt()
+                with pytest.raises(chowder.QueryCancelledError):
+                    task.result(timeout=3)
+            finally:
+                release.set()
+                if entered.is_set():
+                    assert exited.wait(3)
+        assert engine.sql("SELECT 9").to_arrow_table().num_rows == 1
+
+
+def test_plain_local_python_source_uses_the_same_boundary(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+    batch = pa.record_batch({"content": ["local source boundary"]})
+
+    def factory(hints):
+        entered.set()
+        assert release.wait(15)
+        return iter([batch if hints.columns is None else batch.select(hints.columns)])
+
+    with chowder.Engine(cache_dir=str(tmp_path)) as engine:
+        engine._session.register_table("docs", PyGenProvider(batch.schema, factory))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql("SELECT * FROM docs").to_arrow_table())
+            try:
+                assert entered.wait(5)
+                engine.interrupt()
+                with pytest.raises(chowder.QueryCancelledError):
+                    task.result(timeout=3)
+            finally:
+                release.set()
+        assert engine.sql("SELECT 9").to_arrow_table().num_rows == 1
+
+
+@pytest.mark.parametrize("source_kind", ["memory", "python"])
+def test_boundary_placement_depends_on_execution_not_remote_configuration(
+    tmp_path, monkeypatch, source_kind
+):
+    table = pa.table({"content": ["first", "second"]})
+    with (
+        serving(monkeypatch) as server,
+        chowder.Engine(
+            location=f"grpc://127.0.0.1:{server.port}", cache_dir=str(tmp_path)
+        ) as engine,
+    ):
+        if source_kind == "memory":
+            engine._session.register_memtable("docs", table.to_reader())
+        else:
+
+            def source(hints):
+                for batch in table.to_batches(max_chunksize=1):
+                    yield batch if hints.columns is None else batch.select(hints.columns)
+
+            engine._session.register_table("docs", PyGenProvider(table.schema, source))
+        relation = engine.sql("SELECT infer(content, 'q?', TEXT) AS answer FROM docs")
+        plan = relation.explain()
+        assert "AiProjectExec" in plan
+        assert ("BlockingExec" in plan) == (source_kind == "python"), plan
+        assert relation.to_arrow_table().num_rows == 2
+
+
+@pytest.mark.parametrize("mode", ["local", "legacy", "duplex"])
+@pytest.mark.parametrize("shape", ["nested_argument", "scalar_sort"])
+def test_synchronous_ai_callbacks_remain_interruptible(tmp_path, monkeypatch, mode, shape):
+    """Both async row arguments and scalar plan callbacks inherit query authority."""
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_request(_kind, _request):
+        entered.set()
+        assert release.wait(15), "test did not release mock model"
+
+    with model_engine(
+        tmp_path, monkeypatch, mode, "infer", _StubBackedServer(reject_request=hold_request)
+    ) as engine:
+        engine._session.register_memtable("docs", pa.table({"content": ["callback"]}).to_reader())
+        sql = {
+            "nested_argument": "SELECT infer(infer(content, 'inner', TEXT)['output'], "
+            "'outer', TEXT) FROM docs",
+            "scalar_sort": "SELECT content FROM docs ORDER BY infer(content, 'sort', TEXT)",
+        }[shape]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
+            try:
+                assert entered.wait(5), "callback did not reach the mock model"
+                engine.interrupt()
+                with pytest.raises(chowder.QueryCancelledError):
+                    task.result(timeout=3)
+                if mode == "local":
+                    assert engine._host._total_in_use() == 0, (
+                        "callback cancellation retained a lease"
+                    )
+            finally:
+                release.set()
+        assert engine.sql("SELECT 9").to_arrow_table().num_rows == 1
+        # Reuse the same model as well as the session after cancellation.
+        assert (
+            engine.sql("SELECT infer(content, 'recover', TEXT) FROM docs").to_arrow_table().num_rows
+            == 1
+        )
+
+
+@pytest.mark.parametrize("mode", ["local", "duplex"])
+@pytest.mark.parametrize("first", ["abandoned", "healthy"])
+def test_reclaiming_one_scalar_query_leaves_another_query_running(
+    tmp_path, monkeypatch, mode, first
+):
+    entered = {name: [threading.Event(), threading.Event()] for name in ("abandoned", "healthy")}
+    release = {name: threading.Event() for name in entered}
+
+    def hold_request(_kind, request):
+        document, index = _extract_document(_message_content(request)).split("-", 1)
+        entered[document][int(index)].set()
+        assert release[document].wait(15), "test did not release model request"
+
+    with model_engine(
+        tmp_path,
+        monkeypatch,
+        mode,
+        "infer",
+        _StubBackedServer(reject_request=hold_request),
+        # Both queries must be active: two deliberately held requests per query.
+        remote_concurrency=4,
+    ) as engine:
+        for name in entered:
+            engine._session.register_memtable(
+                f"docs_{name}", pa.table({"content": [f"{name}-0", f"{name}-1"]}).to_reader()
+            )
+        executions = {
+            name: engine.sql(
+                f"SELECT content FROM docs_{name} ORDER BY infer(content, 'q?', TEXT)"
+            )._execute()
+            for name in entered
+        }
+        # Native QueryStream supports concurrent close; Python's outer generator
+        # intentionally cannot be closed while another thread executes it.
+        readers = {name: execution[0] for name, execution in executions.items()}
+
+        def pull(reader):
+            with engine._reclaim_generators():
+                return next(reader)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = {}
+            try:
+                # Force either query to occupy its two slots first; success must not depend on
+                # the server accidentally interleaving their requests during startup.
+                for name in (first, "healthy" if first == "abandoned" else "abandoned"):
+                    tasks[name] = pool.submit(pull, readers[name])
+                    assert all(event.wait(5) for event in entered[name])
+                readers["abandoned"].close()
+                with pytest.raises(chowder.QueryCancelledError):
+                    tasks["abandoned"].result(timeout=3)
+                assert not tasks["healthy"].done(), "cleanup cancelled the unrelated query"
+                if mode == "local":
+                    assert engine._host._total_in_use() == 1
+                release["healthy"].set()
+                batch = tasks["healthy"].result(timeout=3)
+                assert set(batch.column("content").to_pylist()) == {"healthy-0", "healthy-1"}
+            finally:
+                for event in release.values():
+                    event.set()
+                for reader in readers.values():
+                    reader.close()
+
+
+def test_reclaiming_scalar_query_unblocks_queued_query(tmp_path, monkeypatch):
+    entered = {
+        name: threading.Event() for name in ("abandoned-0", "abandoned-1", "healthy-0", "healthy-1")
+    }
+    release = {name: threading.Event() for name in ("abandoned", "healthy")}
+    queued = {name: threading.Event() for name in ("healthy-0", "healthy-1")}
+    queued_jobs = {}
+
+    def hold_request(_kind, request):
+        document = _extract_document(_message_content(request))
+        entered[document].set()
+        assert release[document.split("-", 1)[0]].wait(15), "test did not release model request"
+
+    with (
+        serving(
+            monkeypatch, mock=_StubBackedServer(reject_request=hold_request), concurrency=2
+        ) as server,
+        chowder.Engine(
+            location=f"grpc://127.0.0.1:{server.port}", cache_dir=str(tmp_path)
+        ) as engine,
+    ):
+        resources = server._ai_model_resources("infer")
+        submit = resources.pool.submit
+
+        def observe_submit(fn, batch):
+            job = submit(fn, batch)
+            document = batch.column("document")[0].as_py()
+            if document in queued:
+                queued_jobs[document] = job
+                queued[document].set()
+            return job
+
+        monkeypatch.setattr(resources.pool, "submit", observe_submit)
+        for name in release:
+            engine._session.register_memtable(
+                f"docs_{name}", pa.table({"content": [f"{name}-0", f"{name}-1"]}).to_reader()
+            )
+        executions = {
+            name: engine.sql(
+                f"SELECT content FROM docs_{name} ORDER BY infer(content, 'q?', TEXT)"
+            )._execute()
+            for name in release
+        }
+        readers = {name: execution[0] for name, execution in executions.items()}
+
+        def pull(reader):
+            with engine._reclaim_generators():
+                return next(reader)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                abandoned = pool.submit(pull, readers["abandoned"])
+                assert all(entered[f"abandoned-{index}"].wait(5) for index in range(2))
+                healthy = pool.submit(pull, readers["healthy"])
+                # Observe actual queue admission, not a sleep or a merely submitted SQL task.
+                assert all(event.wait(5) for event in queued.values())
+                assert all(not entered[name].is_set() for name in queued)
+                assert all(not job.running() and not job.done() for job in queued_jobs.values())
+                assert not healthy.done()
+
+                readers["abandoned"].close()
+                with pytest.raises(chowder.QueryCancelledError):
+                    abandoned.result(timeout=3)
+                assert all(entered[name].wait(5) for name in queued)
+                assert not healthy.done(), "cleanup cancelled the queued query"
+                release["healthy"].set()
+                batch = healthy.result(timeout=3)
+                assert set(batch.column("content").to_pylist()) == {"healthy-0", "healthy-1"}
+            finally:
+                for event in release.values():
+                    event.set()
+                for reader in readers.values():
+                    reader.close()

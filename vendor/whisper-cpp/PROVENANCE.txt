@@ -1,0 +1,23 @@
+WHISPER.CPP HEADER AND PATCH PROVENANCE
+
+Upstream: https://github.com/ggml-org/whisper.cpp
+Version: whisper.cpp 1.8.3 / ggml 0.9.5
+License: MIT; retain LICENSE.whisper.cpp and original header notices.
+Build inputs: include/whisper.h and its four ggml header dependencies.
+Pinned ggml inputs and runtime inventories: ggml-inputs.json.
+Downstream patch: patches/media-window-v1.patch (retained byte-for-byte).
+
+bindgen creates runtime-loaded function pointers; the engine does not link a
+second Whisper implementation. Header layouts and runtime must match. The
+engine verifies whisper_version() and catalog compatibility before use.
+
+The downstream patch adds bounded incremental continuation, decoder advancement
+and opaque token/RNG/normalization checkpoints without changing existing public
+struct layouts. Streaming requires all extension symbols and
+whisper_chowder_window_abi_version() == 1. Stock upstream is not a substitute
+streaming runtime. Checkpoints require the original model context/settings.
+
+Update headers, the version assertion in src/whisper_ffi.rs, patch/build inputs
+and compatible managed runtime as one change. tools/media_runtime.py builds and
+verifies explicit development bundles; the packaged release catalog selects
+managed runtimes. Requalify transcription and normalization before promotion.

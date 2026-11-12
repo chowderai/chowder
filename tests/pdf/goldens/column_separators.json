@@ -1,0 +1,86 @@
+{
+ "leader_dots|False|False": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "leader_dots|False|True": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "leader_dots|True|False": [
+  0.0,
+  420.0,
+  1000.0
+ ],
+ "leader_dots|True|True": [
+  0.0,
+  420.0,
+  1000.0
+ ],
+ "no_cols|False|False": [
+  0.0,
+  1000.0
+ ],
+ "no_cols|False|True": [
+  0.0,
+  1000.0
+ ],
+ "no_cols|True|False": [
+  0.0,
+  1000.0
+ ],
+ "no_cols|True|True": [
+  0.0,
+  1000.0
+ ],
+ "no_text|False|False": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "no_text|False|True": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "no_text|True|False": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "no_text|True|True": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "two_col|False|False": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "two_col|False|True": [
+  0.0,
+  400.0,
+  420.0,
+  1000.0
+ ],
+ "two_col|True|False": [
+  0.0,
+  420.0,
+  1000.0
+ ],
+ "two_col|True|True": [
+  0.0,
+  420.0,
+  1000.0
+ ]
+}

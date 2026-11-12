@@ -1,0 +1,12 @@
+Glancelot page-triage model weights
+Copyright 2026 Queryboost Inc. DBA Chowder AI.
+The Queryboost copyright applies to its modifications to the upstream model.
+
+Backbone attribution: Ross Wightman and timm contributors; MobileNetV3-Small
+ImageNet-pretrained backbone.
+https://huggingface.co/timm/mobilenetv3_small_100.lamb_in1k
+
+Chowder model artifact:
+https://huggingface.co/chowderai/Glancelot/tree/2bfd26632c70bc7cb47fe8df95c7af3da8d4c558
+Modifications: nine-output classification head, page-routing fine-tuning and
+ONNX export. License: Apache-2.0.

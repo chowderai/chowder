@@ -1,0 +1,228 @@
+# Generated notices use a valid accepted branch for OR expressions; all AND obligations remain.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSD-2-Clause", "ISC", "Unicode-3.0", "Zlib", "0BSD", "CC0-1.0", "MIT-0", "Unlicense", "WTFPL", "MPL-2.0", "CDLA-Permissive-2.0", "bzip2-1.0.6", "Apache-2.0 WITH LLVM-exception"]
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+private = { ignore = true }
+
+# Reviewed alloc-stdlib 0.2.2: preserve the exact supplied text; choose this permitted branch.
+["alloc-stdlib".clarify]
+license = "BSD-3-Clause"
+[["alloc-stdlib".clarify.files]]
+path = "@UPSTREAM@/alloc-stdlib@0.2.2/LICENSE"
+checksum = "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+
+# Reviewed bimap 0.6.3: preserve the exact supplied text; choose this permitted branch.
+["bimap".clarify]
+license = "MIT"
+[["bimap".clarify.files]]
+path = "LICENSE_MIT"
+checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+
+# Reviewed binrw 0.15.2: preserve the exact supplied text; choose this permitted branch.
+["binrw".clarify]
+license = "MIT"
+[["binrw".clarify.files]]
+path = "@UPSTREAM@/binrw@0.15.2/LICENSE"
+checksum = "08159509fe99d146416fe110053a7360ddfccbba5f0c8f955bdbda025d4d2a20"
+
+# Reviewed binrw_derive 0.15.2: preserve the exact supplied text; choose this permitted branch.
+["binrw_derive".clarify]
+license = "MIT"
+[["binrw_derive".clarify.files]]
+path = "@UPSTREAM@/binrw_derive@0.15.2/LICENSE"
+checksum = "08159509fe99d146416fe110053a7360ddfccbba5f0c8f955bdbda025d4d2a20"
+
+# Reviewed blake3 1.8.5: preserve the exact supplied text; choose this permitted branch.
+["blake3".clarify]
+license = "Apache-2.0"
+[["blake3".clarify.files]]
+path = "LICENSE_A2"
+checksum = "00fcc7a934ddbc9ece2a7cc063ac788e284b703b1d705ccbba72d462aa97921e"
+
+# Reviewed brotli-decompressor 5.0.1: preserve the exact supplied text; choose this permitted branch.
+["brotli-decompressor".clarify]
+license = "BSD-3-Clause"
+[["brotli-decompressor".clarify.files]]
+path = "LICENSE"
+checksum = "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+
+# Reviewed chrono 0.4.44: preserve the exact supplied text; choose this permitted branch.
+["chrono".clarify]
+license = "MIT"
+[["chrono".clarify.files]]
+path = "LICENSE.txt"
+checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+
+# Reviewed chrono-tz 0.10.4: preserve the exact supplied text; choose this permitted branch.
+["chrono-tz".clarify]
+license = "MIT"
+[["chrono-tz".clarify.files]]
+path = "LICENSE"
+checksum = "4789210f4df8abc03fce1cddd9c2ba517f184840687f2815d741de282c1aa93a"
+
+# Reviewed constant_time_eq 0.4.2: preserve the exact supplied text; choose this permitted branch.
+["constant_time_eq".clarify]
+license = "Apache-2.0"
+[["constant_time_eq".clarify.files]]
+path = "LICENSE-APACHE"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+# Reviewed ffmpeg-sys-next 9.0.0: preserve the exact supplied text; choose this permitted branch.
+["ffmpeg-sys-next".clarify]
+license = "WTFPL"
+[["ffmpeg-sys-next".clarify.files]]
+path = "@UPSTREAM@/ffmpeg-sys-next@9.0.0/WTFPL.txt"
+checksum = "13d8825a59e5e546d41e8711405d0f335a9934362a47c04a3b4280fa7932dc4a"
+
+# Reviewed flatbuffers 25.12.19: preserve the exact supplied text; choose this permitted branch.
+["flatbuffers".clarify]
+license = "Apache-2.0"
+[["flatbuffers".clarify.files]]
+path = "@UPSTREAM@/flatbuffers@25.12.19/LICENSE"
+checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+# Reviewed heed 0.22.1: preserve the exact supplied text; choose this permitted branch.
+["heed".clarify]
+license = "MIT"
+[["heed".clarify.files]]
+path = "@UPSTREAM@/heed@0.22.1/LICENSE"
+checksum = "6d4e3db586416994db32596f0a256eaeee6c3f79e783bf6ac0fab3cc2e36759b"
+
+# Reviewed heed-traits 0.20.0: preserve the exact supplied text; choose this permitted branch.
+["heed-traits".clarify]
+license = "MIT"
+[["heed-traits".clarify.files]]
+path = "@UPSTREAM@/heed-traits@0.20.0/LICENSE"
+checksum = "c4ea684839984235efcebff570a4d253dcc456789edbd4fdf3e96ca15004e730"
+
+# Reviewed heed-types 0.21.0: preserve the exact supplied text; choose this permitted branch.
+["heed-types".clarify]
+license = "MIT"
+[["heed-types".clarify.files]]
+path = "@UPSTREAM@/heed-types@0.21.0/LICENSE"
+checksum = "c4ea684839984235efcebff570a4d253dcc456789edbd4fdf3e96ca15004e730"
+
+# Reviewed libm 0.2.16: preserve the exact supplied text; choose this permitted branch.
+["libm".clarify]
+license = "MIT"
+[["libm".clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+# Reviewed lmdb-master-sys 0.2.6: preserve the exact supplied text; choose this permitted branch.
+["lmdb-master-sys".clarify]
+license = "Apache-2.0"
+[["lmdb-master-sys".clarify.files]]
+path = "@UPSTREAM@/canonical/Apache-2.0.txt"
+checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+# Reviewed mcap 0.25.0: preserve the exact supplied text; choose this permitted branch.
+["mcap".clarify]
+license = "MIT"
+[["mcap".clarify.files]]
+path = "@UPSTREAM@/mcap@0.25.0/LICENSE"
+checksum = "da11235665c17d4c1634072dae92b8ba1b38d6fdde2ccf19a6bbede33253f58d"
+
+# Reviewed number_prefix 0.4.0: preserve the exact supplied text; choose this permitted branch.
+["number_prefix".clarify]
+license = "MIT"
+[["number_prefix".clarify.files]]
+path = "@UPSTREAM@/number_prefix@0.4.0/LICENCE"
+checksum = "df8d11b64ecce43b1229cd72745c59513b54ba39f05e3ec7c06780617b7b1fcc"
+
+# Reviewed numkong 7.7.0: preserve the exact supplied text; choose this permitted branch.
+["numkong".clarify]
+license = "Apache-2.0"
+[["numkong".clarify.files]]
+path = "@UPSTREAM@/numkong@7.7.0/LICENSE"
+checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+
+# Reviewed object_store 0.13.2: preserve the exact supplied text; choose this permitted branch.
+["object_store".clarify]
+license = "Apache-2.0"
+[["object_store".clarify.files]]
+path = "LICENSE.txt"
+checksum = "240b8a39fdfd2bd3b3539c02e34466334884fc84b056b57f06e9da35323ecd97"
+
+# Reviewed pdfium-render 0.9.3: preserve the exact supplied text; choose this permitted branch.
+["pdfium-render".clarify]
+license = "Apache-2.0"
+[["pdfium-render".clarify.files]]
+path = "@UPSTREAM@/canonical/Apache-2.0.txt"
+checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+# Reviewed pyo3-arrow 0.17.0: preserve the exact supplied text; choose this permitted branch.
+["pyo3-arrow".clarify]
+license = "MIT"
+[["pyo3-arrow".clarify.files]]
+path = "@UPSTREAM@/pyo3-arrow@0.17.0/LICENSE_MIT"
+checksum = "a429abe835dbbe9227152b9af6116337bb2609ed15947e3288221abf939b278e"
+
+# Reviewed rcgen 0.14.10: preserve the exact supplied text; choose this permitted branch.
+["rcgen".clarify]
+license = "Apache-2.0"
+[["rcgen".clarify.files]]
+path = "LICENSE"
+checksum = "debe6fed7ac143217c7f533759c54b14f18cd01d5fe195c51d83c2ae2d136cb4"
+
+# Reviewed ryu 1.0.23: preserve the exact supplied text; choose this permitted branch.
+["ryu".clarify]
+license = "Apache-2.0"
+[["ryu".clarify.files]]
+path = "LICENSE-APACHE"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+# Reviewed siphasher 1.0.3: preserve the exact supplied text; choose this permitted branch.
+["siphasher".clarify]
+license = "Apache-2.0"
+[["siphasher".clarify.files]]
+path = "@UPSTREAM@/canonical/Apache-2.0.txt"
+checksum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+# Reviewed sync_wrapper 1.0.2: preserve the exact supplied text; choose this permitted branch.
+["sync_wrapper".clarify]
+license = "Apache-2.0"
+[["sync_wrapper".clarify.files]]
+path = "LICENSE"
+checksum = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+
+# Reviewed thrift 0.17.0: preserve the exact supplied text; choose this permitted branch.
+["thrift".clarify]
+license = "Apache-2.0"
+[["thrift".clarify.files]]
+path = "@UPSTREAM@/thrift@0.17.0/LICENSE"
+checksum = "d315e6cdedc07c478de6992027bfb66f220886c6216fd7e9885ced30c3703646"
+
+# Reviewed tonic-prost 0.14.6: preserve the exact supplied text; choose this permitted branch.
+["tonic-prost".clarify]
+license = "MIT"
+[["tonic-prost".clarify.files]]
+path = "@UPSTREAM@/tonic-prost@0.14.6/LICENSE"
+checksum = "e24a56698aa6feaf3a02272b3624f9dc255d982970c5ed97ac4525a95056a5b3"
+
+# Reviewed usearch 2.25.3: preserve the exact supplied text; choose this permitted branch.
+["usearch".clarify]
+license = "Apache-2.0"
+[["usearch".clarify.files]]
+path = "@UPSTREAM@/usearch@2.25.3/LICENSE"
+checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+
+# Reviewed wide 1.5.0: preserve the exact supplied text; choose this permitted branch.
+["wide".clarify]
+license = "Zlib"
+[["wide".clarify.files]]
+path = "LICENSE-ZLIB.md"
+checksum = "c43b9a9b1387ed53d2c49263838261129a010e280e3a174a792242c3e2c98db9"
+
+# Ring bundles several licenses; preserve its complete license files, not inline code headers.
+[ring.clarify]
+license = "Apache-2.0 AND ISC"
+[[ring.clarify.files]]
+path = "LICENSE-BoringSSL"
+license = "Apache-2.0"
+checksum = "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d"
+[[ring.clarify.files]]
+path = "LICENSE-other-bits"
+license = "ISC"
+checksum = "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"

@@ -1,0 +1,141 @@
+name: Linux wheel (manylinux_2_28)
+
+# Build Chowder's Linux ABI3 wheel inside a pinned manylinux_2_28 container, then install it on
+# older and current distributions (Ubuntu 22.04, Debian 12 and Ubuntu 24.04; glibc 2.35 to 2.39)
+# and smoke-test the native readers. Run it alone by dispatch, or as part of release-wheels.yml,
+# which also runs it on pull requests that change the release build. The wheel is kept as a
+# private workflow-run artifact: this workflow does NOT publish to PyPI or anywhere else.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: wheel-manylinux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MANYLINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:2026.10.03-1@sha256:39df0042d5cc900b085aa25a0659368b42a0006c54c474299b785b44c1b4ff82
+
+jobs:
+  build:
+    name: build ABI3 wheel (manylinux_2_28)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      # The pinned reader prefix is the slow part to rebuild. Any earlier cache may be restored: the
+      # build script reuses a prefix only while its recipe fingerprint (pinned sources, build tools,
+      # compiler, OS) matches and rebuilds it otherwise, so a script-only change keeps the prefix.
+      # Cargo's registry and the Rust toolchain ride along; rustup and Cargo re-resolve as needed.
+      - name: Restore the manylinux build cache
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .manylinux-cache
+          key: manylinux-2.28-${{ hashFiles('scripts/build_reader_runtime.py', 'tools/build_manylinux_wheel.sh', 'rust-toolchain.toml', 'Cargo.lock') }}-${{ env.MANYLINUX_IMAGE }}
+          restore-keys: |
+            manylinux-2.28-
+      - name: Build and check the wheel in the manylinux container
+        run: |
+          mkdir -p .manylinux-cache
+          docker run --rm \
+            -v "$PWD:/io" -v "$PWD/.manylinux-cache:/cache" \
+            -e CHOWDER_JOBS=4 "$MANYLINUX_IMAGE" /io/tools/build_manylinux_wheel.sh
+          sudo chown -R "$(id -u):$(id -g)" .manylinux-cache dist-manylinux
+          # Cargo's build output is large and rebuilt per run; keep the cache to the prefix and tools.
+          rm -rf .manylinux-cache/uv
+      - name: Save the manylinux build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .manylinux-cache
+          key: manylinux-2.28-${{ hashFiles('scripts/build_reader_runtime.py', 'tools/build_manylinux_wheel.sh', 'rust-toolchain.toml', 'Cargo.lock') }}-${{ env.MANYLINUX_IMAGE }}
+      - name: Keep the wheel as a private run artifact (no publishing)
+        uses: actions/upload-artifact@v7
+        with:
+          name: chowder-linux-manylinux_2_28-wheel
+          path: dist-manylinux/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: verify on ${{ matrix.image }} (Python ${{ matrix.python }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "debian:12", "ubuntu:24.04"]
+        python: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install base packages
+        run: |
+          apt-get update
+          # ffmpeg only encodes the test clip; Chowder reads it with the wheel's own FFmpeg 8.
+          apt-get install -y --no-install-recommends ca-certificates curl git ffmpeg tzdata
+          ldd --version | head -1
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python ${{ matrix.python }}
+        run: uv python install "${{ matrix.python }}"
+      - name: Install dependencies (without building the project)
+        run: uv sync --locked --extra dev --no-install-project
+      - name: Verify UTC timezone data
+        run: |
+          uv run --no-sync python - <<'PY'
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+
+          utc = ZoneInfo("UTC")
+          assert datetime(2026, 1, 1, tzinfo=utc).utcoffset() == timedelta(0)
+          print("UTC timezone data available:", utc)
+          PY
+      - name: Download the manylinux wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-linux-manylinux_2_28-wheel
+          path: dist
+      - name: Install the wheel
+        run: |
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          echo "$wheel"
+          uv pip install --python .venv/bin/python --no-deps "$wheel"
+          uv run --no-sync python -c "import chowder, chowder._native; print(chowder.__file__)"
+      - name: Smoke-test the native readers
+        env:
+          # The PDF read needs the private release bucket for its layout models.
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run --no-sync python scripts/smoke_installed_wheel.py tests/data/synthetic-text-one-page.pdf
+      - name: Run reader and tabular tests against the installed wheel
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run --no-sync pytest -q \
+            tests/engine/test_read_images.py tests/engine/test_read_videos.py \
+            tests/engine/test_read_audio.py tests/engine/test_read_text.py \
+            tests/engine/test_read_csv.py tests/engine/test_read_json.py \
+            tests/engine/test_read_parquet.py tests/engine/test_native_media_capabilities.py
+      # The managed llama-server and whisper.cpp runtimes are separate catalog artifacts, not part
+      # of the wheel. Report whether they run on this host; this does not gate the wheel verdict.
+      - name: Check the managed runtimes on this host (informational)
+        if: matrix.python == '3.13'
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run --no-sync python - <<'PY'
+          import subprocess
+          from chowder.llm.managed_binary import prefetch_llama_binary
+          from chowder.whisper.managed_runtime import prefetch_whisper_runtime
+
+          llama = prefetch_llama_binary()
+          print("llama-server:", llama)
+          print(subprocess.run([str(llama), "--version"], capture_output=True, text=True, check=True).stderr.strip())
+          print("whisper.cpp runtime:", prefetch_whisper_runtime())
+          PY

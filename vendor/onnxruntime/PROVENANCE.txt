@@ -1,0 +1,19 @@
+ONNX RUNTIME CUDA PATCH PROVENANCE
+
+Upstream: https://github.com/microsoft/onnxruntime
+Version: 1.26.0
+Commit: 8c546c37b43caaca1fa25db430dab94b901cf277
+License: MIT. The distributed runtime carries upstream LICENSE and
+ThirdPartyNotices.txt; tools/build_onnxruntime_cuda_runtime.sh retains them.
+
+patches/cuda-conv-plan-cache-v1.patch adds a bounded process-wide cuDNN Conv
+plan cache keyed by complete plan inputs. It changes conv.h and conv.cc without
+changing public ABI; unsuccessful/unfused fallback plans are not cached as hits.
+ORT_CUDNN_FE_PLAN_CACHE_MB controls the memory budget (2048 MiB default, 0 off).
+The patch bytes are retained unchanged by the public-snapshot cleanup.
+
+The build script fetches the exact upstream source, verifies the commit, applies
+the patch and builds the CUDA provider. Core/runtime-bridge bytes come from the
+pinned upstream wheel. The managed resolver checks core-library identity before
+loading the provider. Update the source/wheel pins, patch, CUDA architecture list
+and release catalog together, then requalify output parity and performance.

@@ -1,0 +1,157 @@
+[package]
+name = "chowder"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Keep DataFusion default features: the SQL frontend needs them.
+datafusion = { version = "54" }
+datafusion-datasource = "54"
+datafusion-datasource-json = "54"
+arrow = "58"
+async-trait = "0.1"
+futures = "0.3"
+bytes = "1"
+# Native media consumes the shared Rust source cursor. Wheels bundle the pinned
+# FFmpeg/JPEG libraries; source builds provide the matching FFMPEG_DIR prefix
+# and its lib/pkgconfig inventory via PKG_CONFIG_LIBDIR.
+ffmpeg-next = { version = "=9.0.0", default-features = false, features = ["format", "filter", "software-resampling", "software-scaling"] }
+turbojpeg = { version = "=1.5.1", default-features = false, features = ["pkg-config"] }
+crc32fast = "1"
+# Retain the standard zstd/lz4 chunk codecs; scans drive sans_io over object-store ranges.
+mcap = "0.25"
+# Direct decompression gives Arrow BinaryView one owned chunk buffer without a reader copy.
+lz4 = "1.28"
+zstd = "0.13"
+# Match the existing prost 0.14 line for embedded MCAP descriptors.
+prost-reflect = { version = "0.16", features = ["serde"] }
+# raw_value preserves exact numeric lexemes without changing shared JSON number semantics.
+serde_json = { version = "1", features = ["raw_value"] }
+# Validate INT/BIGINT boundaries exactly, including integral decimal/exponent lexemes.
+bigdecimal = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "fs", "io-util"] }
+tokio-util = "0.7"
+# Ephemeral per-process CA and server identity for leased data endpoints.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# Match DataFusion's object_store line. Bundled CA roots also work without an OS trust store.
+object_store = { version = "0.13", features = ["aws", "gcp", "azure", "http", "tls-webpki-roots"] }
+url = "2"
+# Decode URL paths before object_store encodes them, avoiding double-escaped keys.
+percent-encoding = "2"
+globset = "0.4"
+# glob walks local paths; globset matches already-listed remote keys.
+glob = "0.3"
+# Unicode Nd matching preserves Python re parity for running-header normalization.
+regex = "1"
+# Parallelize within UDFs and media probes while keeping streaming sources single-partition.
+rayon = "1"
+# Bounded MPMC channels for the native pipeline and Python-stage bridge.
+flume = { version = "0.11", default-features = false, features = ["select"] }
+num-traits = "0.2"
+# Use the pure-Rust fancy-regex backend; leave onig and progressbar defaults disabled.
+tokenizers = { version = "0.21", default-features = false, features = ["http", "fancy-regex"] }
+# Chat templates for vLLM prompt lists, rendered as Hugging Face renders them (Jinja loop controls,
+# `tojson`, Python string methods). Pinned to the version whose renders were verified equal.
+minijinja = { version = "=2.24.0", features = ["loop_controls", "json"] }
+minijinja-contrib = { version = "=2.24.0", features = ["pycompat"] }
+# Pin and verify managed tokenizer revisions through tokenizers' existing HTTP client.
+hf-hub = { version = "0.4", default-features = false, features = ["ureq"] }
+blake3 = "1"
+heed = "0.22"
+serde = { version = "1", features = ["derive"] }
+# Confidence scoring is engine-owned and uses ordered maps without changing serde_json defaults.
+indexmap = { version = "2", features = ["serde"] }
+memchr = "2"
+# Keep the abi3 floor aligned with `requires-python` in pyproject.toml.
+# pyo3-arrow's default buffer_protocol works at our Python 3.12 abi3 floor:
+# PyO3 uses limited-API type slots here, so buffers do not require a full-API build.
+# abi3 covers GIL-enabled CPython. Pinned PyO3 0.28 drops limited-API support under
+# Py_GIL_DISABLED and cannot emit abi3t; free-threaded builds need per-version wheels.
+# Before enabling abi3, boundary benchmarks on CPython 3.12/3.13 with buffer_protocol
+# (300 one-row queries, 1k/100k-row exports, batch streams) were within ±3% of
+# non-abi3, with abi3 faster in two of four cases; remeasure if the boundary changes.
+# Enable extension-module through maturin only, so standalone Rust tests still link libpython.
+pyo3 = { version = "0.28", features = ["abi3-py312"] }
+pyo3-arrow = "0.17"
+libc = "0.2"
+usearch = "2.25.3"
+# Map carried-column spill buffers for zero-copy gathers without rematerializing the heap.
+memmap2 = "0.9"
+# Keep Arrow versions unified across DataFusion and Flight; tonic must match arrow-flight.
+arrow-flight = "58"
+# Reuse ring and OS roots by default; configured private Flight roots replace OS trust.
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+# Response bodies at the HTTP layer: observing wire statuses, and the qualification front end.
+http-body = "1"
+http-body-util = "0.1"
+# Select only the probed formats; Chowder supplies its own rayon parallelism.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp", "ico"] }
+# This API level must not exceed the Pdfium binary bundled by pypdfium2.
+# Bind to pypdfium2's runtime library; eagerly resolved symbols must exist in that binary.
+pdfium-render = { version = "0.9.3", default-features = false, features = ["image_025", "pdfium_7763", "thread_safe"] }
+# Retain the owning PdfDocument alongside its borrowed page; repeated loads can crash Pdfium.
+self_cell = "1"
+# Keep min-area rectangles and Clipper1 offsets in ocr_det.rs: integer rounding differences
+# in imageproc/Clipper2 shift crops enough to change recognized characters.
+imageproc = { version = "0.27", default-features = false }
+# Reuse the native crypto implementation already used by our TLS stack. Its
+# optimized CPU dispatch covers both ARM SHA instructions and older x86 CPUs.
+ring = "0.17"
+# Shared single-flight/weighed cache primitive; see python/chowder/_cache/_results.py.
+quick_cache = "0.7"
+base64 = "0.22"
+# Load the ONNX Runtime shipped by the Python package instead of linking a second copy.
+# The bundled static runtime measured ~2.5x slower and added ~70 MB to the extension;
+# see python/chowder/_ort.py for the historical triage CNN benchmark context.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = [
+    "std",
+    "load-dynamic",
+    # With load-dynamic this enables provider registration without build-time CUDA libraries.
+    "cuda",
+] }
+# Inspect the exact ORT_DYLIB_PATH library used by native sessions.
+libloading = "0.8"
+# Match Python str.isalpha() (Unicode L*), not Rust's broader Alphabetic property.
+unicode-general-category = "1.1.0"
+
+[dev-dependencies]
+proptest = "1"
+tokio = { version = "1", features = ["macros", "test-util"] }
+prost = "0.14"
+# A local HTTP/2 endpoint that answers like a starting server's front end (lease retry tests).
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+
+# CoreML is a macOS-only addition to the dynamically loaded ONNX Runtime.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["coreml"] }
+[features]
+# Transcription loads a managed continuation runtime; Cargo generates FFI but does not build it.
+# whisper-rs-sys 0.15 hardcoded BUILD_SHARED_LIBS=OFF, incompatible with the
+# GGML_BACKEND_DL shared runtime Chowder builds and distributes separately. See
+# vendor/whisper-cpp/PROVENANCE.txt (historical build rationale) and
+# vendor/whisper-cpp/PROVENANCE.txt (current continuation/ownership contract).
+default = ["audio"]
+audio = []
+# Maturin uses this forwarding feature; standalone Rust tests leave it disabled.
+pyo3-extension-module = ["pyo3/extension-module"]
+
+[build-dependencies]
+pkg-config = "0.3"
+# Build the Apple Silicon MNN ABI shim; the managed runtime supplies MNN itself.
+cc = "1"
+# Generate dlopen function pointers from vendored Whisper headers without linking Whisper.
+bindgen = "0.72"
+
+# DataFusion's SQL binder, vendored with Chowder's lateral column alias patch (a SELECT alias usable in
+# WHERE and in later SELECT items, resolved only after DataFusion's own lookup finds nothing). Every
+# change is marked `CHOWDER PATCH` in vendor/datafusion-sql; see vendor/datafusion-sql/PROVENANCE.txt for
+# how to re-apply it on a DataFusion upgrade.
+[patch.crates-io]
+datafusion-sql = { path = "vendor/datafusion-sql" }

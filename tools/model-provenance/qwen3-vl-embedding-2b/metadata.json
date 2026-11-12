@@ -1,0 +1,18 @@
+{
+  "general.author": "Qwen Team",
+  "general.basename": "Qwen3-VL-Embedding",
+  "general.description": "Qwen3-VL-Embedding-2B converted reproducibly for Chowder",
+  "general.license": "apache-2.0",
+  "general.license.link": "https://www.apache.org/licenses/LICENSE-2.0",
+  "general.name": "Qwen3 VL Embedding 2B",
+  "general.organization": "Qwen",
+  "general.quantized_by": "johnsonkuan",
+  "general.repo_url": "https://huggingface.co/chowderai/Qwen3-VL-Embedding-2B-GGUF",
+  "general.source.repo_url": "https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B/tree/9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
+  "general.tags": [
+    "embedding",
+    "multimodal",
+    "qwen3-vl",
+    "chowder"
+  ]
+}

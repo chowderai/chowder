@@ -1,0 +1,255 @@
+{
+  "source_catalog_sha256": "c2a0a7570a071068b2debfde380b0156e79e2f66adf9728346b0f09767c5f574",
+  "targets": {
+    "runtime.whisper-cpp": {
+      "variants": [
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.whisper.cpp",
+              "path": "artifacts/runtimes/whisper-cpp/licenses/sha256/e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d/LICENSE.whisper.cpp",
+              "role": "license",
+              "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+              "size": 1078
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-base.so.0",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/10ac54cc0901e693f1f5531f739d759f3c36b505651536abef2268b1880f0b73/libggml-base.so.0",
+              "role": "library",
+              "sha256": "10ac54cc0901e693f1f5531f739d759f3c36b505651536abef2268b1880f0b73",
+              "size": 764649
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-alderlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/6bdc1c0b0b90dca2010291eb8a3a870ae818f74acbb37f4a1be798438a656aac/libggml-cpu-alderlake.so",
+              "role": "backend",
+              "sha256": "6bdc1c0b0b90dca2010291eb8a3a870ae818f74acbb37f4a1be798438a656aac",
+              "size": 857504
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cannonlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/94f0633049154164ca9957afbbf1c3d6791c4c69771bde2fe2c86c4e5e6019cc/libggml-cpu-cannonlake.so",
+              "role": "backend",
+              "sha256": "94f0633049154164ca9957afbbf1c3d6791c4c69771bde2fe2c86c4e5e6019cc",
+              "size": 992784
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cascadelake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/2281c91fce06077d29b10f43b6207fbea4bded2d74c60aa525b911825ecbf5dd/libggml-cpu-cascadelake.so",
+              "role": "backend",
+              "sha256": "2281c91fce06077d29b10f43b6207fbea4bded2d74c60aa525b911825ecbf5dd",
+              "size": 988688
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cooperlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/4bbb2017ff0949e9c54fa6ae0ee9e6832e47f4bbb6c500e1999f071a48b84d0e/libggml-cpu-cooperlake.so",
+              "role": "backend",
+              "sha256": "4bbb2017ff0949e9c54fa6ae0ee9e6832e47f4bbb6c500e1999f071a48b84d0e",
+              "size": 988688
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-haswell.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/fcc38690c1b136673ed74bdb5a9cb308c588f4ad060a92f6347d15f2f8e5ac9f/libggml-cpu-haswell.so",
+              "role": "backend",
+              "sha256": "fcc38690c1b136673ed74bdb5a9cb308c588f4ad060a92f6347d15f2f8e5ac9f",
+              "size": 861600
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-icelake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/2dd761af0fad0eb3bd39dc743a4ef39aec3f8c7716a985ffd8ce05e9a1b98c9e/libggml-cpu-icelake.so",
+              "role": "backend",
+              "sha256": "2dd761af0fad0eb3bd39dc743a4ef39aec3f8c7716a985ffd8ce05e9a1b98c9e",
+              "size": 988688
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-ivybridge.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/f8ae318636b25e2b1d313edd58cdd63bca24d258c2422176fa4543eb04e0d7bd/libggml-cpu-ivybridge.so",
+              "role": "backend",
+              "sha256": "f8ae318636b25e2b1d313edd58cdd63bca24d258c2422176fa4543eb04e0d7bd",
+              "size": 800008
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-piledriver.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/72c2cd9d94809f85486f44db8f531a4f392505352941651426f905c64f8f04d2/libggml-cpu-piledriver.so",
+              "role": "backend",
+              "sha256": "72c2cd9d94809f85486f44db8f531a4f392505352941651426f905c64f8f04d2",
+              "size": 800008
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sandybridge.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/3ff727b3a124d5e01d6a047d7710d15b20a341e4b8de33fb7ea59050568a4d83/libggml-cpu-sandybridge.so",
+              "role": "backend",
+              "sha256": "3ff727b3a124d5e01d6a047d7710d15b20a341e4b8de33fb7ea59050568a4d83",
+              "size": 804104
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sapphirerapids.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/58f98ecef7f65b4a7ffb59c265cd434acc051be0927a210cb4376fb80ccc9d0f/libggml-cpu-sapphirerapids.so",
+              "role": "backend",
+              "sha256": "58f98ecef7f65b4a7ffb59c265cd434acc051be0927a210cb4376fb80ccc9d0f",
+              "size": 1232912
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-skylakex.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/e7e70f2b3830bff5275165c9af89b276effbf72715d6ad9dbbc1a6813f13e5d9/libggml-cpu-skylakex.so",
+              "role": "backend",
+              "sha256": "e7e70f2b3830bff5275165c9af89b276effbf72715d6ad9dbbc1a6813f13e5d9",
+              "size": 992784
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sse42.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/3196032594da4f6da2fa9f33a2ab5a3b97844fbda12f7f269ad36f4be87ca4af/libggml-cpu-sse42.so",
+              "role": "backend",
+              "sha256": "3196032594da4f6da2fa9f33a2ab5a3b97844fbda12f7f269ad36f4be87ca4af",
+              "size": 730280
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-x64.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/4255010020fb76c201a8556142c37c8833e31b01bac76827cb5d19d1dc2f58bc/libggml-cpu-x64.so",
+              "role": "backend",
+              "sha256": "4255010020fb76c201a8556142c37c8833e31b01bac76827cb5d19d1dc2f58bc",
+              "size": 730368
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-zen4.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/38a07ffb2945e872bc795402a89e50364fe11581630978f9e894490028d24b6e/libggml-cpu-zen4.so",
+              "role": "backend",
+              "sha256": "38a07ffb2945e872bc795402a89e50364fe11581630978f9e894490028d24b6e",
+              "size": 988688
+            },
+            {
+              "executable": false,
+              "install_name": "libggml.so.0",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/10e9ade9fba9f349b32e55c713380ab80d7c45d56f4c9bc6120a7a03d8251dbe/libggml.so.0",
+              "role": "library",
+              "sha256": "10e9ade9fba9f349b32e55c713380ab80d7c45d56f4c9bc6120a7a03d8251dbe",
+              "size": 55640
+            }
+          ],
+          "id": "linux-x86_64",
+          "metadata": {
+            "cmake": {
+              "BUILD_SHARED_LIBS": "ON",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CUDA_ARCHITECTURES": "75-real;80-real;86-real;89-real;90-real;90-virtual;120a-real",
+              "CMAKE_CUDA_COMPILER": "/usr/local/cuda-12.8/bin/nvcc",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_BLAS": "OFF",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "ON",
+              "GGML_METAL": "OFF",
+              "GGML_METAL_EMBED_LIBRARY": "OFF",
+              "GGML_NATIVE": "OFF",
+              "GGML_OPENMP": "OFF"
+            },
+            "whisper_cpp_version": "1.8.3"
+          },
+          "selectors": {
+            "arch": "x86_64",
+            "os": "linux"
+          }
+        },
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.whisper.cpp",
+              "path": "artifacts/runtimes/whisper-cpp/licenses/sha256/e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d/LICENSE.whisper.cpp",
+              "role": "license",
+              "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+              "size": 1078
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-base.0.dylib",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/81835755e4ca7776dd56dcf926b83992a2dcfb524166224b25e6ceb820b060ce/libggml-base.0.dylib",
+              "role": "library",
+              "sha256": "81835755e4ca7776dd56dcf926b83992a2dcfb524166224b25e6ceb820b060ce",
+              "size": 652464
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m1.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/b5d08ed40e69483d0c66a60c2c3fc2d7d76c1ceca4ce3fc55fcb8d818460e8f8/libggml-cpu-apple_m1.so",
+              "role": "backend",
+              "sha256": "b5d08ed40e69483d0c66a60c2c3fc2d7d76c1ceca4ce3fc55fcb8d818460e8f8",
+              "size": 718176
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m2_m3.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/edca87a2b06f445e39a71475ba3d580302d423043c3e78a0303dc7308da7b6b2/libggml-cpu-apple_m2_m3.so",
+              "role": "backend",
+              "sha256": "edca87a2b06f445e39a71475ba3d580302d423043c3e78a0303dc7308da7b6b2",
+              "size": 734704
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m4.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/c3afde59bbb94bade4341ca10f7b817b7691adefaaa34624acc40c746780bed9/libggml-cpu-apple_m4.so",
+              "role": "backend",
+              "sha256": "c3afde59bbb94bade4341ca10f7b817b7691adefaaa34624acc40c746780bed9",
+              "size": 734688
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-metal.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/1e1aa4c9a60f3d17fbcc3319b4b34fa55206d8a111bc75ae8ba004efe0a13a98/libggml-metal.so",
+              "role": "backend",
+              "sha256": "1e1aa4c9a60f3d17fbcc3319b4b34fa55206d8a111bc75ae8ba004efe0a13a98",
+              "size": 780240
+            },
+            {
+              "executable": false,
+              "install_name": "libggml.0.dylib",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/e87aeeaea837b1ed8669469ea138c23cce3089c3ef41470e249c65364ec5b5cb/libggml.0.dylib",
+              "role": "library",
+              "sha256": "e87aeeaea837b1ed8669469ea138c23cce3089c3ef41470e249c65364ec5b5cb",
+              "size": 77888
+            }
+          ],
+          "id": "macos-arm64",
+          "metadata": {
+            "cmake": {
+              "BUILD_SHARED_LIBS": "ON",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "CMAKE_OSX_ARCHITECTURES": "arm64",
+              "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_BLAS": "OFF",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "OFF",
+              "GGML_METAL": "ON",
+              "GGML_METAL_EMBED_LIBRARY": "ON",
+              "GGML_NATIVE": "OFF",
+              "GGML_OPENMP": "OFF"
+            },
+            "whisper_cpp_version": "1.8.3"
+          },
+          "selectors": {
+            "arch": "arm64",
+            "os": "macos"
+          }
+        }
+      ]
+    }
+  }
+}

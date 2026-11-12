@@ -1,0 +1,27 @@
+{
+ "all_caps_banner": [
+  true,
+  false,
+  false
+ ],
+ "empty": [],
+ "no_loose_bbox": [
+  false,
+  false
+ ],
+ "numbered_section": [
+  true,
+  false,
+  false
+ ],
+ "rare_larger_heading": [
+  true,
+  false,
+  false
+ ],
+ "wrapped_heading": [
+  true,
+  true,
+  false
+ ]
+}

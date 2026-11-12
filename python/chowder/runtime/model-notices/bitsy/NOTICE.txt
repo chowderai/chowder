@@ -1,0 +1,13 @@
+Bitsy 3.3B model weights
+Copyright 2026 Queryboost Inc. DBA Chowder AI.
+The Queryboost copyright applies to its modifications to the upstream model.
+
+Upstream base model: Qwen3.5-4B, Qwen Team / Alibaba Cloud.
+Copyright 2026 Alibaba Cloud
+https://huggingface.co/Qwen/Qwen3.5-4B
+
+Chowder model artifact:
+https://huggingface.co/chowderai/Bitsy-3.3B/tree/f68bb6d7687c8ba637d5c5f6118f0662071c5756
+Modifications: decoder truncation to 24 layers, fine-tuning with a three-class
+classification head, and conversion to the Chowder classifier GGUF interface
+with Q4_K_M quantization. License: Apache-2.0.

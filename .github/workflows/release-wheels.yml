@@ -1,0 +1,186 @@
+name: Release wheels (no publish)
+
+# Build and verify the wheels a PyPI release ships: the manylinux_2_28 x86_64 wheel (built and
+# installed on Ubuntu 22.04, Debian 12 and Ubuntu 24.04 by wheel-manylinux.yml) and the macOS arm64
+# wheel, then check that both carry one consistent set of package metadata and render on PyPI.
+#
+# This workflow NEVER publishes. It leaves the verified wheels as one private run artifact; the
+# owner uploads them with their own PyPI token (.github/workflows/release-wheels.yml).
+#
+# Manual dispatch, plus pull requests that change the release build. It runs a macOS job, so it is
+# deliberately not part of the per-push CI.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release-wheels.yml
+      - .github/workflows/wheel-manylinux.yml
+      - tools/build_manylinux_wheel.sh
+      - scripts/smoke_installed_wheel.py
+      - scripts/check_release_metadata.py
+      - scripts/check_package_licenses.py
+      - scripts/generate_rust_licenses.py
+      - about.toml
+      - vendor/rust-licenses/**
+      - THIRD_PARTY_LICENSES.txt
+      - NOTICE
+      - SOURCE_NOTICES.txt
+      - python/chowder/runtime/model-notices/**
+      - python/chowder/runtime/release-manifest.json
+      - python/chowder/_third_party_sources/**
+      - LICENSE
+      - Cargo.toml
+      - Cargo.lock
+      - pyproject.toml
+      - scripts/build_reader_runtime.py
+
+concurrency:
+  group: release-wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  license-notices:
+    name: verify license notices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install cargo-about 0.9.3
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Regenerate and compare reviewed notices
+        run: |
+          python3 scripts/generate_rust_licenses.py --check
+          python3 scripts/check_package_licenses.py --check-source
+
+  linux:
+    needs: license-notices
+    uses: ./.github/workflows/wheel-manylinux.yml
+    secrets: inherit
+
+  build-macos:
+    needs: license-notices
+    name: build ABI3 wheel (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install "3.12"
+      - name: Cache Rust build (chowder._native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py3.12-wheel
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Build and check the wheel
+        env:
+          MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair"
+        run: |
+          "$(uv python find 3.12)" scripts/check_package_licenses.py --check-source
+          cargo clean --release -p chowder
+          uv build --wheel --out-dir dist --clear
+          wheel_count="$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)"
+          test "$wheel_count" -eq 1
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          case "$wheel" in
+            *-cp312-abi3-macosx_*_arm64.whl) ;;
+            *) echo "::error::Expected one macOS arm64 cp312-abi3 wheel, got: $wheel"; exit 1 ;;
+          esac
+          "$(uv python find 3.12)" scripts/check_macos_wheel.py "$wheel"
+          "$(uv python find 3.12)" scripts/check_reader_sources.py "$wheel"
+          "$(uv python find 3.12)" scripts/check_package_licenses.py "$wheel"
+      - name: Keep the wheel as a private run artifact (no publishing)
+        uses: actions/upload-artifact@v7
+        with:
+          name: chowder-macos-arm64-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-macos:
+    name: verify on macOS arm64 (Python ${{ matrix.python }})
+    needs: build-macos
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python ${{ matrix.python }}
+        run: uv python install "${{ matrix.python }}"
+      - name: Install the ffmpeg CLI (encodes the test clip only)
+        run: command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Install dependencies (without building the project)
+        run: uv sync --locked --extra dev --no-install-project
+      - name: Download the macOS wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-macos-arm64-wheel
+          path: dist
+      - name: Install the wheel
+        run: |
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          echo "$wheel"
+          uv pip install --python .venv/bin/python --no-deps "$wheel"
+          uv run --no-sync python -c "import chowder, chowder._native; print(chowder.__file__)"
+      - name: Smoke-test the native readers
+        env:
+          # The PDF read needs the private release bucket for its layout models.
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run --no-sync python scripts/smoke_installed_wheel.py tests/data/synthetic-text-one-page.pdf
+      - name: Run reader and tabular tests against the installed wheel
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run --no-sync pytest -q \
+            tests/engine/test_read_images.py tests/engine/test_read_videos.py \
+            tests/engine/test_read_audio.py tests/engine/test_read_text.py \
+            tests/engine/test_read_csv.py tests/engine/test_read_json.py \
+            tests/engine/test_read_parquet.py tests/engine/test_native_media_capabilities.py
+
+  release-set:
+    name: check the release set (metadata, README rendering)
+    needs: [linux, build-macos, verify-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Download the Linux wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-linux-manylinux_2_28-wheel
+          path: release
+      - name: Download the macOS wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-macos-arm64-wheel
+          path: release
+      - name: Check metadata and PyPI rendering
+        run: |
+          ls -l release
+          uv run --no-project --python 3.12 python scripts/check_release_metadata.py release/*.whl
+          uvx --from twine==7.0.0 twine check --strict release/*.whl
+          (cd release && sha256sum *.whl | tee SHA256SUMS)
+      - name: Keep the verified release set as one private run artifact (no publishing)
+        uses: actions/upload-artifact@v7
+        with:
+          name: chowder-release-wheels
+          path: release/
+          if-no-files-found: error
+          retention-days: 14

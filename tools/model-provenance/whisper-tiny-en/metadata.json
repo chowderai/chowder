@@ -1,0 +1,12 @@
+{
+  "filename": "ggml-tiny.en.bin",
+  "language": "en",
+  "logical_id": "whisper-tiny-en",
+  "mirror_repo_id": "chowderai/chowder-whisper-weights",
+  "mirror_revision": "68ae871c241bb859bef4de9a0fabcad570c7324d",
+  "role": "runtime_main",
+  "sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+  "size_bytes": 77704715,
+  "upstream_repo_id": "ggerganov/whisper.cpp",
+  "upstream_revision": "5359861c739e955e79d9a303bcbc70fb988958b1"
+}

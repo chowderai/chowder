@@ -1,0 +1,7 @@
+Qwen3.5-2B model and vision projector
+Attribution: Qwen Team / Alibaba Cloud; GGUF conversion by Unsloth.
+Copyright 2026 Alibaba Cloud
+Original model: https://huggingface.co/Qwen/Qwen3.5-2B
+Conversion: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae
+The model uses Q4_K_M quantization and the projector is F16. Chowder mirrors
+the selected conversion bytes unchanged. License: Apache-2.0; see LICENSE.txt.

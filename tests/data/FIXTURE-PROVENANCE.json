@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "scope": "Static files in tests/data; public fixture bytes only. Historical third-party PDFs remain private and are not approved for redistribution by this record.",
+  "public_source_license": "Apache-2.0; retain the separate Bitstream Vera notice for the two glyph-derived fixtures.",
+  "fixtures": [
+    {
+      "path": "tests/data/annexb_h264_64x48.h264",
+      "sha256": "2116f38a5f4730b345564240b7086e1c3c8f8edd36858b1f7bdcc1c7a20c7210",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "dea4a1d2fdaa16f7966f141e512c5b6104fb54e6",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 64,
+          "height": 48
+        }
+      ],
+      "duration_seconds": null,
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/bframes_h264_96x64.mp4",
+      "sha256": "25064fbff1e052c7f62930ee7ba0f9c42c2cc98d832cb929fe866fe03f76c1ed",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "204eabd182ecbc5a5f67bfea5477f3b5b96bbeb8",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "6.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/confidence/chat_completions.jsonl",
+      "sha256": "8d8c359e026888d4d6fd151017d156dcc01c6209dbf3e28a410eec6e392efefa",
+      "cases": 19,
+      "origin": "Captured provider responses to authored JSON-shape prompts, not customer conversations.",
+      "notes": "Request IDs, timestamps, usage, fingerprints, moderation/service metadata and reasoning text removed. Answer content, token logprobs/bytes, refusal/tool-call fields and expected scores retained. Raw originals stay private."
+    },
+    {
+      "path": "tests/data/confidence/real_tokenizations.jsonl",
+      "sha256": "89d051dd519806bae192e290996aa006f7907c853ce6344d635e8a143f38f469",
+      "cases": 64,
+      "origin": "Authored Unicode/JSON examples tokenized with tiktoken o200k_base; invented log probabilities.",
+      "notes": "16 authored documents in four JSON styles. Real token boundaries include split UTF-8; random.Random(3) supplies artificial probabilities. No tokenizer vocabulary or model weights included."
+    },
+    {
+      "path": "tests/data/confidence/scoring_cases.jsonl",
+      "sha256": "fefd7113631c852b450aafd5e4dd5d46ff4f2364916107e386c25b7c03e55159",
+      "cases": 77,
+      "origin": "77 authored deterministic scoring-contract/error cases.",
+      "notes": "Scalar, nesting, token alignment, missing/malformed data and scorer semantics."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64.mkv",
+      "sha256": "fa3b825b04e5ac7ae685a61f04d5767e108edbc56c2f90750c2db3742a585732",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "c32f24138cea34127de77bf0241c0f5732df80c6",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64.mp4",
+      "sha256": "8de36fc8863b73747111ede2636ed2dc4b80183542e29460f9741f0ad727182c",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "c32f24138cea34127de77bf0241c0f5732df80c6",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64.ts",
+      "sha256": "9992ff049104405b084f9c46168d0fe6b0c6e7783e150b1871520c45664f9838",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "c32f24138cea34127de77bf0241c0f5732df80c6",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_2fps.mp4",
+      "sha256": "45839d3e782ac9228a644d79fa882f10f27cdfc686f4d7e4a1aba6f86863d84e",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "40.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_frag.mp4",
+      "sha256": "bd4ce491ee7970af3769dd3870b23747ba02bd03d52401780d5676f2b6971cfe",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_shortaudio.mp4",
+      "sha256": "3a49538c47f5228c977b3f910b8511ceb24f09c621418a6dd30340157159e3ac",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        },
+        {
+          "codec_name": "aac",
+          "codec_type": "audio"
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_subtitle.mp4",
+      "sha256": "351e7fcfdd1febc270b1b6eb0b660d1dd2c286ca765a981ba0c73dde4d719945",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        },
+        {
+          "codec_name": "mov_text",
+          "codec_type": "subtitle"
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_tmcd.mp4",
+      "sha256": "0d15aa895a22109e9d6fc2c2448cd7f5af72bce4d8471a63c10bbcce51ee426b",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        },
+        {
+          "codec_type": "data"
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/gops_h264_96x64_twovideo.mp4",
+      "sha256": "1f3968efbf0be81dd494ecef486337d40034e1b05f7847f4f6a6f5b4bac091c3",
+      "origin": "Small synthetic encoded media used by native reader/codec regressions.",
+      "introduced_in_source_commit": "5dd89c09f1d9d26a64fbc9c49a19bf0c318355a1",
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 96,
+          "height": 64
+        },
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 64,
+          "height": 48
+        }
+      ],
+      "duration_seconds": "12.000000",
+      "notes": "Frozen test-pattern/GOP/container variants; decoded media inspected during this audit. No human recording, remote corpus or third-party movie is included."
+    },
+    {
+      "path": "tests/data/mcap_packet_fixtures.json",
+      "sha256": "2f3db421fb000cd2b4efe49a091df60fc9d17d476d5c54ddb0a3347b7d7b335d",
+      "origin": "Generated FFmpeg testsrc2 elementary streams; no recorded or customer media.",
+      "generator": "tools/prepare_mcap_packet_fixtures.py",
+      "notes": "The JSON embeds encoding commands and packet/presentation order. Encoders are not shipped here."
+    },
+    {
+      "path": "tests/data/no-text/Bitstream-Vera-LICENSE.txt",
+      "sha256": "5b3b4d3cef4029bda987a71f4bfb6087e40c5e91a2cb853fe7f6ccb78d9d8e38",
+      "origin": "Unmodified SPDX Bitstream Vera Font License text.",
+      "source": "https://raw.githubusercontent.com/spdx/license-list-data/main/text/Bitstream-Vera.txt"
+    },
+    {
+      "path": "tests/data/no-text/triage-outlined-text.pdf",
+      "sha256": "ff43963bb7f76f50ec5689a3df1ed3832e76bb4286b4ee7f45ceb1e6bbb9cb87",
+      "origin": "Authored HELLO CHOWDER / VISIBLE TEXT fixture generated from Bitstream Vera Sans glyph paths.",
+      "source_record": "81968457; original fixture recipe retained privately.",
+      "generation": "fontTools 4.66.1 and ReportLab; raster version rendered with pypdfium2 5.9.0.",
+      "notice": "tests/data/no-text/Bitstream-Vera-LICENSE.txt",
+      "license_source": "https://spdx.org/licenses/Bitstream-Vera.html"
+    },
+    {
+      "path": "tests/data/no-text/triage-scan-with-margins.pdf",
+      "sha256": "26fe9e05c56c2c897701811927441b31e9ab4877a7180b86ceb2209b0f135215",
+      "origin": "Authored HELLO CHOWDER / VISIBLE TEXT fixture generated from Bitstream Vera Sans glyph paths.",
+      "source_record": "81968457; original fixture recipe retained privately.",
+      "generation": "fontTools 4.66.1 and ReportLab; raster version rendered with pypdfium2 5.9.0.",
+      "notice": "tests/data/no-text/Bitstream-Vera-LICENSE.txt",
+      "license_source": "https://spdx.org/licenses/Bitstream-Vera.html"
+    },
+    {
+      "path": "tests/data/synthetic-cropbox-7-pages.pdf",
+      "sha256": "e9de27bcb822f44ed382e1c749e620b4722916e6826d951360fa005e6696a4db",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "path": "tests/data/synthetic-identifiers-one-page.pdf",
+      "sha256": "a0e8f134908b64b740c366f65399c1c7098a97bd76068c446617369f3d0794d2",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "path": "tests/data/synthetic-nested-images-one-page.pdf",
+      "sha256": "287ee145f06b65433229da1b4b60eefadbf1935258687ef659c3c60378c4ff2b",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "path": "tests/data/synthetic-text-10-pages.pdf",
+      "sha256": "097f80bfaee666d578ece579caf099ba248aedc964c4aab97e76f6a554192682",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "path": "tests/data/synthetic-text-67-pages.pdf",
+      "sha256": "f2d11cf732d628594d8ed97924d50a0b5278fc5efd63863cf424157b2db1181f",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "path": "tests/data/synthetic-text-one-page.pdf",
+      "sha256": "f4e4d3e519d7a0bd15379a769a80da517cf259589aadb46921f3ad7eaf6e09e6",
+      "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
+      "generator": "tools/prepare_pdf_fixtures.py",
+      "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    }
+  ],
+  "other_fixture_groups": [
+    {
+      "paths": "tests/arrow/goldens/*.arrow and manifest.json",
+      "origin": "Frozen serialization of synthetic tests/arrow/_factory.py data; no real PDF contents.",
+      "validation": "Public Arrow serialization/golden tests retain the source builders."
+    },
+    {
+      "paths": "tests/pdf/goldens/*.json",
+      "origin": "Frozen expected results for the corresponding authored tests/pdf/*_native.py test cases, plus authored PDF geometry.",
+      "notes": "Short heading/identifier/date strings are test-case inputs; full historical reports are not included. pdfium.json now covers only synthetic-*.pdf."
+    },
+    {
+      "paths": "examples/quickstart.ipynb",
+      "origin": "Authored notebook source; zero saved outputs, execution counts, attachments or widget state.",
+      "notes": "Remote demo dataset/artifact availability and redistribution records remain a separate launch gate; no demo payloads were fetched or published."
+    }
+  ],
+  "optional_pdf_corpus": {
+    "environment_variable": "CHOWDER_TEST_PDF_CORPUS",
+    "notes": "Provide externally obtained historical PDFs to opt into exact historical quality tests. Public structural tests do not require that corpus.",
+    "model_environment_variable": "CHOWDER_TEST_PDF_MODELS"
+  }
+}

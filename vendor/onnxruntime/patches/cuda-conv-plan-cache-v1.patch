@@ -1,0 +1,392 @@
+diff --git a/onnxruntime/core/providers/cuda/nn/conv.cc b/onnxruntime/core/providers/cuda/nn/conv.cc
+index bf3aeb4..c6b5b77 100644
+--- a/onnxruntime/core/providers/cuda/nn/conv.cc
++++ b/onnxruntime/core/providers/cuda/nn/conv.cc
+@@ -4,6 +4,12 @@
+ 
+ #include <utility>
+ #include <algorithm>
++#include <functional>
++#include <iterator>
++#include <list>
++#include <mutex>
++#include <string>
++#include <unordered_map>
+ #include <vector>
+ 
+ #include "core/common/status.h"
+@@ -108,21 +114,21 @@ Status Conv<T, NHWC>::PrePack(const Tensor& tensor, int input_idx, AllocatorPtr
+ #if !defined(__CUDACC__)
+ 
+ template <typename T, bool Layout>
+-Status Conv<T, Layout>::CreateCudnnFeExecutionPlan(const onnxruntime::TensorShapeVector& x_dims,
+-                                                   const onnxruntime::TensorShapeVector& w_dims,
+-                                                   const Tensor* B,
+-                                                   const Tensor* Z,
+-                                                   const TensorShapeVector& y_dims,
+-                                                   cudnnContext* handle,
+-                                                   const cudnn_frontend::HeurMode_t heur_mode,
+-                                                   const std::vector<int64_t>& pads,
+-                                                   const std::vector<int64_t>& strides,
+-                                                   const std::vector<int64_t>& dilations,
+-                                                   const bool bias_expected,
+-                                                   const bool fuse_bias,
+-                                                   const bool fuse_act,
+-                                                   const bool w_in_nhwc,
+-                                                   const bool use_tf32) const {
++Status Conv<T, Layout>::BuildCudnnFeExecutionPlan(const onnxruntime::TensorShapeVector& x_dims,
++                                                  const onnxruntime::TensorShapeVector& w_dims,
++                                                  const Tensor* B,
++                                                  const Tensor* Z,
++                                                  const TensorShapeVector& y_dims,
++                                                  cudnnContext* handle,
++                                                  const cudnn_frontend::HeurMode_t heur_mode,
++                                                  const std::vector<int64_t>& pads,
++                                                  const std::vector<int64_t>& strides,
++                                                  const std::vector<int64_t>& dilations,
++                                                  const bool bias_expected,
++                                                  const bool fuse_bias,
++                                                  const bool fuse_act,
++                                                  const bool w_in_nhwc,
++                                                  const bool use_tf32) const {
+   s_.bias_fused = fuse_bias;
+   s_.act_fused = fuse_act;
+   s_.variant_pack.clear();  // clear variant pack, as stored pointers to tensors change
+@@ -255,14 +261,285 @@ Status Conv<T, Layout>::CreateCudnnFeExecutionPlan(const onnxruntime::TensorShap
+     }
+ 
+     // Try fallback.
+-    return CreateCudnnFeExecutionPlan(x_dims, w_dims, B, Z, y_dims, handle, heur_mode,
+-                                      pads, strides, dilations, bias_expected, false, false, w_in_nhwc, true);
++    s_.cudnn_fe_fell_back = true;
++    return BuildCudnnFeExecutionPlan(x_dims, w_dims, B, Z, y_dims, handle, heur_mode,
++                                     pads, strides, dilations, bias_expected, false, false, w_in_nhwc, true);
+   }
+ 
+   s_.workspace_bytes = s_.cudnn_fe_graph->get_workspace_size();
+   return Status::OK();
+ }
+ 
++namespace {
++
++// Process-wide cache of built cuDNN frontend convolution plans.
++//
++// A Conv kernel keeps only the plan for the shape it last ran, so a model fed varying input shapes
++// rebuilds the plan of every Conv node on each shape change: graph validation, heuristic query,
++// support check and plan finalization, tens of milliseconds per node. This cache keeps built plans
++// keyed by every input of the build. A kernel whose shape changes returns its current plan to the
++// cache and takes the plan for the new shape, building it only on a miss.
++//
++// A hit reuses a previously built plan with matching keyed inputs. Qualification results for the
++// tested backend and hardware are recorded in docs/design/onnx-cuda-conv-plan-cache.md; they do not
++// establish identical plan selection or bitwise output for every heuristic mode, device or backend
++// version. A plan is owned by exactly one kernel while
++// it is checked out, so it is never executed by two kernels at once; a key may hold several copies
++// when kernels built it concurrently. Plans are executed with the caller's cuDNN handle, as a
++// kernel's own plan already is when the session runs on another stream.
++//
++// The cache is bounded by ORT_CUDNN_FE_PLAN_CACHE_MB (default kDefaultBudgetMb, 0 disables it).
++// cuDNN does not report a plan's host footprint, so each plan is charged an estimate that grows
++// with the number of engine configurations its graph retains (see PlanChargeBytes). Least recently
++// returned plans are evicted first; an evicted plan is simply rebuilt when its shape recurs. Only a
++// plan built exactly from its key's inputs is cached; a plan from the unfused TF32 fallback is not.
++class CudnnFePlanCache {
++ public:
++  struct Plan {
++    std::unique_ptr<cudnn_frontend::graph::Graph> graph;
++    std::shared_ptr<cudnn_frontend::graph::Tensor_attributes> x, w, conv_y, z, b, y;
++    bool bias_fused = true;
++    bool act_fused = true;
++    bool z_aliases_y = false;
++    size_t workspace_bytes = 0;
++    size_t charge_bytes = 0;
++  };
++
++  // nullptr when the cache is disabled.
++  static CudnnFePlanCache* Instance() {
++    // Deliberately leaked: plans hold cuDNN descriptors, which must not be destroyed by static
++    // destructors after the CUDA context or cuDNN itself may already be gone.
++    static CudnnFePlanCache* const instance = [] {
++      const size_t budget_mb = BudgetMb();
++      return budget_mb == 0 ? nullptr : new CudnnFePlanCache(budget_mb << 20);
++    }();
++    return instance;
++  }
++
++  // Moves a cached plan for `key` into `plan`. Returns false on a miss.
++  bool CheckOut(const std::string& key, Plan& plan) {
++    Shard& shard = ShardFor(key);
++    std::lock_guard<std::mutex> lock(shard.mutex);
++    auto found = shard.index.find(key);
++    if (found == shard.index.end()) {
++      return false;
++    }
++    auto entry = found->second;
++    plan = std::move(entry->second);
++    shard.bytes -= plan.charge_bytes;
++    shard.index.erase(found);
++    shard.lru.erase(entry);
++    return true;
++  }
++
++  // Stores `plan` under `key`, evicting least recently stored plans of its shard while the shard is
++  // over budget. Evicted plans are destroyed after the shard lock is released.
++  void CheckIn(std::string key, Plan plan) {
++    plan.charge_bytes = PlanChargeBytes(*plan.graph);
++    Shard& shard = ShardFor(key);
++    std::list<Entry> evicted;
++    {
++      std::lock_guard<std::mutex> lock(shard.mutex);
++      shard.bytes += plan.charge_bytes;
++      shard.lru.emplace_front(std::move(key), std::move(plan));
++      shard.index.emplace(shard.lru.front().first, shard.lru.begin());
++      while (shard.bytes > shard_budget_bytes_ && !shard.lru.empty()) {
++        auto last = std::prev(shard.lru.end());
++        auto range = shard.index.equal_range(last->first);
++        for (auto it = range.first; it != range.second; ++it) {
++          if (it->second == last) {
++            shard.index.erase(it);
++            break;
++          }
++        }
++        shard.bytes -= last->second.charge_bytes;
++        evicted.splice(evicted.begin(), shard.lru, last);
++      }
++    }
++  }
++
++ private:
++  static constexpr const char* kBudgetEnvVar = "ORT_CUDNN_FE_PLAN_CACHE_MB";
++  static constexpr size_t kDefaultBudgetMb = 2048;
++  static constexpr size_t kShardCount = 16;
++
++  // A whole number of MiB; anything else is reported and the default used, so a malformed value
++  // never fails a Conv.
++  static size_t BudgetMb() {
++    const std::string value = GetEnvironmentVar(kBudgetEnvVar);
++    if (value.empty()) {
++      return kDefaultBudgetMb;
++    }
++    if (value.size() > 9 || value.find_first_not_of("0123456789") != std::string::npos) {
++      LOGS_DEFAULT(WARNING) << kBudgetEnvVar << "=" << value << " is not a whole number of MiB below 10^9; using "
++                            << kDefaultBudgetMb;
++      return kDefaultBudgetMb;
++    }
++    return static_cast<size_t>(std::stoull(value));
++  }
++
++  using Entry = std::pair<std::string, Plan>;
++  struct Shard {
++    std::mutex mutex;
++    std::list<Entry> lru;  // front: most recently stored
++    std::unordered_multimap<std::string, std::list<Entry>::iterator> index;
++    size_t bytes = 0;
++  };
++
++  explicit CudnnFePlanCache(size_t budget_bytes)
++      : shard_budget_bytes_(std::max<size_t>(1, budget_bytes / kShardCount)) {}
++
++  Shard& ShardFor(const std::string& key) { return shards_[std::hash<std::string>{}(key) % kShardCount]; }
++
++  // Host bytes charged for one plan. cuDNN does not report a plan's footprint, but the graph keeps
++  // every engine configuration its heuristic query returned, and those dominate: measured with
++  // ONNX Runtime 1.26.0, cuDNN frontend 1.12 and cuDNN 9.26 on sm_90, one single-threaded build
++  // retains about 24 KiB per configuration (3 to 40 per plan, 69 KiB to 1 MiB per plan).
++  static size_t PlanChargeBytes(const cudnn_frontend::graph::Graph& graph) {
++    const int64_t configs = std::max<int64_t>(graph.get_execution_plan_count(), 0);
++    return kPlanBaseBytes + kEngineConfigBytes * static_cast<size_t>(configs);
++  }
++  static constexpr size_t kPlanBaseBytes = 16 << 10;
++  static constexpr size_t kEngineConfigBytes = 24 << 10;
++
++  const size_t shard_budget_bytes_;
++  Shard shards_[kShardCount];
++};
++
++template <typename V>
++void AppendPlanKey(std::string& key, const V& values) {
++  const int64_t count = static_cast<int64_t>(values.size());
++  key.append(reinterpret_cast<const char*>(&count), sizeof(count));
++  for (const auto value : values) {
++    const int64_t v = static_cast<int64_t>(value);
++    key.append(reinterpret_cast<const char*>(&v), sizeof(v));
++  }
++}
++
++}  // namespace
++
++// Every value the build reads, so equal keys build equal plans. The activation of a fused node is
++// node-specific state, so fused-activation plans are not shared (see CreateCudnnFeExecutionPlan).
++template <typename T, bool Layout>
++Status Conv<T, Layout>::CreateCudnnFeExecutionPlan(const onnxruntime::TensorShapeVector& x_dims,
++                                                   const onnxruntime::TensorShapeVector& w_dims,
++                                                   const Tensor* B,
++                                                   const Tensor* Z,
++                                                   const TensorShapeVector& y_dims,
++                                                   cudnnContext* handle,
++                                                   const cudnn_frontend::HeurMode_t heur_mode,
++                                                   const std::vector<int64_t>& pads,
++                                                   const std::vector<int64_t>& strides,
++                                                   const std::vector<int64_t>& dilations,
++                                                   const bool bias_expected,
++                                                   const bool fuse_bias,
++                                                   const bool fuse_act,
++                                                   const bool w_in_nhwc,
++                                                   const bool use_tf32) const {
++  CudnnFePlanCache* const cache = CudnnFePlanCache::Instance();
++  if (cache != nullptr && !s_.cudnn_fe_plan_key.empty() && s_.cudnn_fe_graph) {
++    // The plan for the previous shape goes back to the cache before this kernel takes another.
++    CudnnFePlanCache::Plan previous;
++    previous.graph = std::move(s_.cudnn_fe_graph);
++    previous.x = std::move(s_.cudnn_fe_X);
++    previous.w = std::move(s_.cudnn_fe_W);
++    previous.conv_y = std::move(s_.cudnn_fe_conv_Y);
++    previous.z = std::move(s_.cudnn_fe_Z);
++    previous.b = std::move(s_.cudnn_fe_B);
++    previous.y = std::move(s_.cudnn_fe_Y);
++    previous.bias_fused = s_.bias_fused;
++    previous.act_fused = s_.act_fused;
++    previous.z_aliases_y = s_.cudnn_fe_z_aliases_y;
++    previous.workspace_bytes = s_.workspace_bytes;
++    cache->CheckIn(std::move(s_.cudnn_fe_plan_key), std::move(previous));
++  }
++  s_.cudnn_fe_plan_key.clear();
++
++  if (cache == nullptr || fuse_act) {
++    return BuildCudnnFeExecutionPlan(x_dims, w_dims, B, Z, y_dims, handle, heur_mode, pads, strides, dilations,
++                                     bias_expected, fuse_bias, fuse_act, w_in_nhwc, use_tf32);
++  }
++
++  std::string key;
++  key.reserve(512);
++  const int64_t scalars[] = {
++      static_cast<int64_t>(GetDeviceId()),
++      static_cast<int64_t>(CudnnFeTensor::GetDataType<CudaT>()),
++      static_cast<int64_t>(Layout == LAYOUT_NHWC),
++      static_cast<int64_t>(heur_mode),
++      static_cast<int64_t>(bias_expected),
++      static_cast<int64_t>(fuse_bias),
++      static_cast<int64_t>(w_in_nhwc),
++      static_cast<int64_t>(use_tf32),
++      B != nullptr ? B->Shape()[0] : int64_t{-1},
++      static_cast<int64_t>(Z != nullptr),
++  };
++  key.append(reinterpret_cast<const char*>(scalars), sizeof(scalars));
++  AppendPlanKey(key, x_dims);
++  AppendPlanKey(key, w_dims);
++  AppendPlanKey(key, y_dims);
++  AppendPlanKey(key, pads);
++  AppendPlanKey(key, strides);
++  AppendPlanKey(key, dilations);
++  if (Z != nullptr) {
++    AppendPlanKey(key, Z->Shape().AsShapeVector());
++  }
++
++  CudnnFePlanCache::Plan cached;
++  if (cache->CheckOut(key, cached)) {
++    s_.cudnn_fe_graph = std::move(cached.graph);
++    s_.cudnn_fe_X = std::move(cached.x);
++    s_.cudnn_fe_W = std::move(cached.w);
++    s_.cudnn_fe_conv_Y = std::move(cached.conv_y);
++    s_.cudnn_fe_Z = std::move(cached.z);
++    s_.cudnn_fe_B = std::move(cached.b);
++    s_.cudnn_fe_Y = std::move(cached.y);
++    s_.bias_fused = cached.bias_fused;
++    s_.act_fused = cached.act_fused;
++    s_.cudnn_fe_z_aliases_y = cached.z_aliases_y;
++    s_.workspace_bytes = cached.workspace_bytes;
++    s_.cudnn_fe_plan_key = std::move(key);
++
++    // Repeat the build's side effects on this kernel's state.
++    s_.variant_pack.clear();
++    if (s_.cudnn_fe_z_aliases_y) {
++      s_.z_data = s_.y_data;
++    }
++    if ((bias_expected || B != nullptr) && !s_.bias_fused) {
++      const cudnn_frontend::DataType_t data_type = CudnnFeTensor::GetDataType<CudaT>();
++      const auto cudnn_fe_y_tensor = CudnnFeTensor(y_dims, "y", data_type, Layout == LAYOUT_NHWC).Get();
++      const int64_t bias_size = B != nullptr ? B->Shape()[0] : w_dims[0];
++      TensorShapeVector b_dims(y_dims.size(), 1);
++      TensorShapeVector b_strides(y_dims.size(), 1);
++      b_dims[1] = bias_size;
++      b_strides[0] = bias_size;
++      if (Z) {
++        const auto& z_shape = Z->Shape().AsShapeVector();
++        const auto cudnn_fe_z_tensor = CudnnFeTensor(z_shape, "z", data_type, Layout == LAYOUT_NHWC).Get();
++        ORT_RETURN_IF_ERROR(s_.z_tensor.Set(z_shape, CudnnTensor::GetDataType<CudaT>(),
++                                            cudnn_fe_z_tensor.get_stride()));
++      }
++      ORT_RETURN_IF_ERROR(s_.b_tensor.Set(b_dims, CudnnTensor::GetDataType<CudaT>(), b_strides));
++      ORT_RETURN_IF_ERROR(s_.y_tensor.Set(y_dims, CudnnTensor::GetDataType<CudaT>(),
++                                          cudnn_fe_y_tensor.get_stride()));
++    }
++    return Status::OK();
++  }
++
++  const void* const z_before = s_.z_data;
++  s_.cudnn_fe_fell_back = false;
++  ORT_RETURN_IF_ERROR(BuildCudnnFeExecutionPlan(x_dims, w_dims, B, Z, y_dims, handle, heur_mode, pads, strides,
++                                                dilations, bias_expected, fuse_bias, fuse_act, w_in_nhwc, use_tf32));
++  s_.cudnn_fe_z_aliases_y = Z == nullptr && s_.z_data != z_before && s_.z_data == s_.y_data;
++  // A fallback plan was built from other inputs (no fusion, TF32) than the key names. Upstream
++  // retries the requested build on the next shape change, so the fallback stays with this kernel
++  // and is never cached.
++  if (!s_.cudnn_fe_fell_back) {
++    s_.cudnn_fe_plan_key = std::move(key);
++  }
++  return Status::OK();
++}
++
+ #endif
+ 
+ template <typename T, bool Layout>
+diff --git a/onnxruntime/core/providers/cuda/nn/conv.h b/onnxruntime/core/providers/cuda/nn/conv.h
+index fa9808a..ce3050b 100644
+--- a/onnxruntime/core/providers/cuda/nn/conv.h
++++ b/onnxruntime/core/providers/cuda/nn/conv.h
+@@ -6,6 +6,7 @@
+ 
+ #include <list>
+ #include <memory>
++#include <string>
+ #include <vector>
+ #include <unordered_map>
+ 
+@@ -173,6 +174,15 @@ struct CudnnConvState {
+ 
+   std::unordered_map<std::shared_ptr<cudnn_frontend::graph::Tensor_attributes>, void*> variant_pack;
+   std::unordered_map<std::shared_ptr<cudnn_frontend::graph::Tensor_attributes>, void*> variant_pack_bias;
++
++  // Process-wide plan cache bookkeeping (see CudnnFePlanCache in conv.cc). `cudnn_fe_plan_key` names
++  // the plan currently held above when that plan may be returned to the cache, and is empty
++  // otherwise. `cudnn_fe_z_aliases_y` records that the build bound Z to Y (fused bias in NCHW
++  // without a Z input), a side effect a cache hit must repeat.
++  std::string cudnn_fe_plan_key;
++  bool cudnn_fe_z_aliases_y = false;
++  // Set when the last build fell back to the unfused TF32 plan, so it does not match its request.
++  bool cudnn_fe_fell_back = false;
+ #endif
+ 
+   struct PerfResultParams {
+@@ -246,6 +256,21 @@ class Conv : public CudaKernel {
+                                     const bool fuse_act,
+                                     const bool w_in_nhwc,
+                                     const bool use_tf32) const;
++  Status BuildCudnnFeExecutionPlan(const onnxruntime::TensorShapeVector& x_dims,
++                                   const onnxruntime::TensorShapeVector& w_dims,
++                                   const Tensor* B,
++                                   const Tensor* Z,
++                                   const TensorShapeVector& y_dims,
++                                   cudnnContext* handle,
++                                   const cudnn_frontend::HeurMode_t heur_mode,
++                                   const std::vector<int64_t>& pads,
++                                   const std::vector<int64_t>& strides,
++                                   const std::vector<int64_t>& dilations,
++                                   const bool bias_expected,
++                                   const bool fuse_bias,
++                                   const bool fuse_act,
++                                   const bool w_in_nhwc,
++                                   const bool use_tf32) const;
+ #endif
+ 
+   ConvAttributes conv_attrs_;

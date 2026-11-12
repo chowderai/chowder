@@ -1,0 +1,131 @@
+name: Bench
+
+# Gate each PDF quality dimension independently; this expensive benchmark runs separately from CI.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "assets/**"]
+  workflow_dispatch:
+    inputs:
+      overall_floor:
+        description: "Override the overall_mean floor"
+        required: false
+        default: ""
+      nid_floor:
+        description: "Override the nid_mean floor"
+        required: false
+        default: ""
+      teds_floor:
+        description: "Override the teds_mean floor"
+        required: false
+        default: ""
+      mhs_floor:
+        description: "Override the mhs_mean floor"
+        required: false
+        default: ""
+
+env:
+  # Stable scores: overall .9346, NID .9576, TEDS .9404, MHS .8707. Each floor leaves about .009
+  # headroom; bump after deliberate improvements and update docs/benchmarks/opendataloader-bench.md.
+  BENCH_OVERALL_FLOOR_DEFAULT: "0.925"
+  BENCH_NID_FLOOR_DEFAULT: "0.948"
+  BENCH_TEDS_FLOOR_DEFAULT: "0.931"
+  BENCH_MHS_FLOOR_DEFAULT: "0.862"
+
+  # Pin corpus/evaluation inputs so drift cannot silently change score floors. This revision
+  # contains the tested portable adapter, strict completeness checks and engine registration.
+  # Adopt upstream changes deliberately; generated prediction artifacts do not justify a bump.
+  BENCH_REPO: "chowderai/opendataloader-bench"
+  BENCH_REF: "5cb8daf1c3b8ba406a72c49129841131343859b9"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    # Allow a cold DataFusion build (~25 minutes) plus the benchmark (~10 minutes).
+    timeout-minutes: 50
+    steps:
+      - name: Checkout chowder
+        uses: actions/checkout@v6
+        with:
+          path: chowder
+
+      - name: Checkout benchmark (private)
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.BENCH_REPO }}
+          ref: ${{ env.BENCH_REF }}
+          path: bench
+          ssh-key: ${{ secrets.BENCH_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # Hold the interpreter fixed so benchmark scores remain comparable. CI covers the Python floor.
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+        working-directory: chowder
+
+      # The crate lives in the sibling chowder checkout; cache its Cargo.lock dependency tree.
+      - name: Cache Rust build (chowder._native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chowder
+          # Keep the expensive build cache even if the subsequent benchmark or floor check fails.
+          cache-on-failure: true
+
+      # TATR graph/data/metadata resolve together from the release catalog's configured artifact source.
+
+      - name: Validate bench's portable Chowder source
+        working-directory: bench
+        run: |
+          python - <<'PY'
+          import pathlib, tomllib
+          root = pathlib.Path.cwd()
+          config = tomllib.loads((root / "pyproject.toml").read_text())
+          source = config["tool"]["uv"]["sources"]["chowder"]
+          assert source == {"path": "../chowder", "editable": True}, source
+          assert (root / source["path"] / "pyproject.toml").is_file(), "Missing sibling Chowder checkout"
+          PY
+
+      - name: Set up native reader build
+        uses: ./chowder/.github/actions/setup-reader-runtime
+
+      - name: Build bench environment with chowder
+        working-directory: bench
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv sync --extra chowder
+
+      - name: Run bench
+        working-directory: bench
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run --extra chowder src/run.py --engine chowder --force
+
+      - name: Check score floors
+        working-directory: bench
+        env:
+          BENCH_OVERALL_FLOOR: ${{ github.event.inputs.overall_floor || env.BENCH_OVERALL_FLOOR_DEFAULT }}
+          BENCH_NID_FLOOR: ${{ github.event.inputs.nid_floor || env.BENCH_NID_FLOOR_DEFAULT }}
+          BENCH_TEDS_FLOOR: ${{ github.event.inputs.teds_floor || env.BENCH_TEDS_FLOOR_DEFAULT }}
+          BENCH_MHS_FLOOR: ${{ github.event.inputs.mhs_floor || env.BENCH_MHS_FLOOR_DEFAULT }}
+        run: >-
+          python ../chowder/tools/check_bench_scores.py
+          prediction/chowder/evaluation.json
+          --overall-floor "$BENCH_OVERALL_FLOOR"
+          --nid-floor "$BENCH_NID_FLOOR"
+          --teds-floor "$BENCH_TEDS_FLOOR"
+          --mhs-floor "$BENCH_MHS_FLOOR"
+
+      - name: Upload bench output as artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-output
+          path: |
+            bench/prediction/chowder/markdown/
+            bench/prediction/chowder/evaluation.json
+            bench/prediction/chowder/failures.json
+          retention-days: 14

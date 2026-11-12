@@ -1,0 +1,43 @@
+<!---
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+
+DATAFUSION SQL SOURCE AND CHOWDER CHANGES
+
+Upstream: https://github.com/apache/datafusion
+Component: datafusion-sql 54.1.0 (see Cargo.toml and Cargo.lock).
+License and attribution: retain LICENSE.txt and NOTICE.txt alongside this file.
+
+This directory vendors the upstream crate with Chowder changes marked CHOWDER
+PATCH. Root Cargo.toml selects it through [patch.crates-io]. Changed behavior:
+- SELECT aliases can be used in WHERE and later SELECT items after normal
+  DataFusion lookup finds no input/outer/lambda binding; ambiguity still fails.
+- Nested outer-column references retain their struct-field access.
+- Dot-field access on expressions lowers through the normal field accessor.
+- Strict ANY/SOME comparisons preserve empty/all-null semantics, coercion,
+  single evaluation and nested-value handling.
+- ChowderSqlOptions declares name-resolution extensions and remote GPU counts.
+
+Name binding lives in src/expr/identifier.rs and src/select.rs; the ANY/SOME
+implementation is in src/expr/any.rs. Component regression tests live under
+tests/cases/ and root tests/engine/. Disable name-resolution extensions with
+SET chowder.sql.name_resolution_extensions = false; the ANY/SOME fix is separate.
+
+On an upstream upgrade, reapply every CHOWDER PATCH block and run the component
+suite plus Chowder name-resolution, ANY/SOME and differential SQL tests. Preserve
+upstream headers/notices and clearly identify downstream changes.

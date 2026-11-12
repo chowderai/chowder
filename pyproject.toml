@@ -1,0 +1,240 @@
+[build-system]
+requires = [
+    "maturin==1.15.0",
+]
+build-backend = "maturin"
+
+[project]
+name = "chowder"
+version = "0.0.1"
+description = "Chowder is an AI-native SQL engine for multimodal data analytics. Run SQL on documents, text, images, video, audio, and more."
+readme = "README.md"
+# Keep this in sync with PyO3's `abi3-py312` feature in Cargo.toml.
+# PEP 695 syntax sets the floor; Ruff and mypy below must target the same version.
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "SOURCE_NOTICES.txt",
+    "THIRD_PARTY_LICENSES.txt",
+    "vendor/rust-licenses/manifest.json",
+    "python/chowder/runtime/model-notices/bitsy/LICENSE.txt",
+    "python/chowder/runtime/model-notices/bitsy/NOTICE.txt",
+    "python/chowder/runtime/model-notices/docling/LICENSE.txt",
+    "python/chowder/runtime/model-notices/docling/NOTICE.txt",
+    "python/chowder/runtime/model-notices/glancelot/LICENSE.txt",
+    "python/chowder/runtime/model-notices/glancelot/NOTICE.txt",
+    "python/chowder/runtime/model-notices/qwen-embed/LICENSE.txt",
+    "python/chowder/runtime/model-notices/qwen-embed/NOTICE.txt",
+    "python/chowder/runtime/model-notices/qwen-infer/LICENSE.txt",
+    "python/chowder/runtime/model-notices/qwen-infer/NOTICE.txt",
+    "python/chowder/runtime/model-notices/rapidocr/LICENSE.txt",
+    "python/chowder/runtime/model-notices/rapidocr/NOTICE.txt",
+    "python/chowder/runtime/model-notices/whisper/LICENSE.txt",
+    "python/chowder/runtime/model-notices/whisper/NOTICE.txt",
+    "python/chowder/runtime/model-notices/tatr/LICENSE.txt",
+    "python/chowder/runtime/model-notices/tatr/NOTICE.txt",
+    "vendor/datafusion-sql/LICENSE.txt",
+    "vendor/datafusion-sql/NOTICE.txt",
+    "vendor/mnn-3.6.1/LICENSE.txt",
+    "vendor/onnxruntime/LICENSE.onnxruntime",
+    "vendor/whisper-cpp/LICENSE.whisper.cpp",
+]
+authors = [{ name = "Johnson Kuan", email = "johnson@chowder.ai" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+    # 5.7 fixes loose character boxes that can collapse tightly spaced table rows.
+    # Historical opendataloader-bench doc 188: TEDS fell from 0.98 to 0.09 on 5.6.0 vs 5.7+.
+    # Pinned exactly: the bundled PDFium changes parse output (5.9.0 -> 5.13.0 relabels blocks on
+    # 15 of the 200 benchmark documents), so every install renders with the benchmarked version.
+    # Upgrades are deliberate and re-record the parse baselines (subset hash, 554-page set,
+    # OpenDataLoader scores).
+    "pypdfium2==5.13.0",
+    # 1.6 adds the Bucket/Xet APIs and HTTP fallback used by artifact publishing.
+    "huggingface_hub>=1.6",
+    # Direct downloads need a cross-process lock independent of Hub client internals.
+    "filelock>=3.13",
+    # Direct HTTP client for artifact dispatch, HF Bucket errors and GitHub downloads;
+    # declare it explicitly even though the Hub client also depends on it.
+    "httpx>=0.27",
+    # The http extra backs Chowder's HTTPS artifact source; fsspec also supports
+    # explicitly installed third-party filesystems.
+    "fsspec[http]>=2024.2",
+    # Only one distribution may own `onnxruntime/`; Linux x86-64 uses the GPU wheel for both CPU
+    # and CUDA. The Rust `ort` binding requires the 1.22 C ABI, and <1.27 retains CUDA 12 support.
+    "onnxruntime>=1.22; sys_platform != 'linux' or platform_machine != 'x86_64'",
+    "onnxruntime-gpu>=1.26,<1.27; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "numpy>=1.26",
+    "Pillow>=10",
+    "pyarrow>=15.0",
+    "polars>=1.0",
+    "pandas>=2.0",
+    # Managed S3 artifact transfers and the standard AWS credential chain.
+    "boto3>=1.35",
+    # 4.68.4 correctly trims Chowder's bar-less progress format to the terminal width.
+    "tqdm>=4.68.4",
+    "mcp>=2.3,<3",
+    "anyio>=4.9",
+    "pydantic>=2.12,<3",
+    "rich>=14.1,<15",
+]
+
+[project.scripts]
+chowder = "chowder.cli:main"
+
+[project.optional-dependencies]
+dev = [
+    # SciPy and RapidOCR are reference implementations for native OCR parity tests.
+    "scipy>=1.13",
+    "rapidocr>=3.8.1",
+    "pytest>=8.0",
+    "pytest-cov>=7.0",
+    # Pin lint and formatting rules exactly across hooks and CI: even patch updates
+    # can change checks (0.15.16 retightened I001 import sorting). Bump deliberately.
+    "ruff==0.15.16",
+    "mypy>=1.11",
+    "pre-commit>=3.7",
+    "python-dotenv>=1.0",
+    # Native object_store bypasses boto3, so S3 tests need a real HTTP server.
+    "moto[server]>=5.0",
+    # Oracles for the differential SQL fuzzer (tests/sql_fuzz): stock DataFusion must be the
+    # release Cargo.lock links (tests/sql_fuzz/versions.py fails loudly otherwise), and DuckDB
+    # shares the lateral-alias convenience.
+    "datafusion==54.1.0",
+    "duckdb>=1.5",
+]
+cuda = [
+    # Augment the base GPU distribution with CUDA/cuDNN wheels; never install both ORT packages.
+    # Match the base CUDA 12 pin. accel._preload_cuda_libs exposes the wheels to the loader.
+    "onnxruntime-gpu[cuda,cudnn]>=1.26,<1.27; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[project.urls]
+Homepage = "https://chowder.ai"
+Documentation = "https://docs.chowder.ai"
+Source = "https://github.com/chowderai/chowder"
+Issues = "https://github.com/chowderai/chowder/issues"
+
+[tool.maturin]
+module-name = "chowder._native"
+python-source = "python"
+features = ["pyo3-extension-module"]
+# Exact corresponding sources/notices from the pinned build prefix travel with
+# the wheel. This is Cargo-owned build data, not a runtime download or cache.
+include = [
+    { path = "reader-sources/**/*", from = "out-dir", to = "chowder/" },
+    { path = "python/chowder/_third_party_sources/*.crate", format = ["wheel", "sdist"] },
+]
+# Cargo's sdist generator omits Python package data in this mixed project.
+sdist-generator = "git"
+# The git sdist includes tracked files by default; exclude development inputs and model residue.
+exclude = [
+    { path = "tests/**/*", format = "sdist" },
+    { path = "tools/**/*", format = "sdist" },
+    { path = "assets/**/*", format = ["sdist", "wheel"] },
+    # Exclude residue left by older checkouts that stored TATR artifacts in-package.
+    { path = "python/chowder/pdf/models/**", format = ["sdist", "wheel"] },
+]
+
+[tool.uv]
+# Rebuild the editable native extension when source or dependency inputs change.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "build.rs" },
+    { file = "src/**/*.rs" },
+    { file = "src/**/*.cpp" },
+    { file = "src/**/*.c" },
+    { file = "vendor/whisper-cpp/include/**/*" },
+    { file = "vendor/mnn-3.6.1/**/*" },
+    { file = "vendor/datafusion-sql/src/**/*.rs" },
+    { file = "vendor/datafusion-sql/Cargo.toml" },
+]
+
+[tool.ruff]
+line-length = 100
+# Keep this aligned with `requires-python`.
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors
+    "F",  # pyflakes
+    "I",  # isort
+    "B",  # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM",  # flake8-simplify
+    "RUF",
+]
+ignore = [
+    # Technical prose intentionally uses symbols such as the multiplication sign.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # `(l, t, r, b)` is conventional bounding-box notation.
+    "E741",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Developer utilities favor compact exploratory code over package style.
+"tools/*" = [
+    "E501",  # line-too-long
+    "E701",  # one-line if/else
+    "E702",  # inline semicolons
+    "B905",  # zip without explicit strict=
+]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+# Type-check against the oldest supported Python.
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_no_return = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = [
+    "pypdfium2._helpers.misc",
+    "pypdfium2_raw",
+    "onnxruntime",
+    "fsspec",
+    "fsspec.*",
+]
+ignore_missing_imports = true
+
+# PyArrow's inline types are incomplete despite its `py.typed` marker.
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+# Follow neither partial PyArrow stubs nor imports: these modules must be treated as Any.
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["chowder._native"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = ["-ra", "--strict-markers"]

@@ -1,0 +1,1926 @@
+{
+  "format_version": 5,
+  "chowder_version": "0.0.1",
+  "targets": {
+    "runtime.llama-server": {
+      "kind": "runtime",
+      "variants": [
+        {
+          "id": "linux-x86_64",
+          "selectors": {
+            "os": "linux",
+            "arch": "x86_64"
+          },
+          "metadata": {
+            "llama_build": 10454,
+            "llama_commit": "4df29be4f",
+            "cmake": {
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "ON",
+              "GGML_NATIVE": "OFF"
+            },
+            "excluded_cpu_variants": {
+              "sapphirerapids": "AMX mul_mat corrupts results for hybrid (Qwen3.5) models with 2+ parallel sequences in this build; AMX hosts use the next-best variant. Chowder #393."
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/runtimes/llama-server/licenses/sha256/94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d/LICENSE.llama.cpp",
+              "install_name": "LICENSE.llama.cpp",
+              "role": "license",
+              "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+              "size": 1078,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/5d452e6a767b7a66a65da95be60fb1362509521702178849b52b81d0a232a621/libggml-base.so.0",
+              "install_name": "libggml-base.so.0",
+              "role": "backend",
+              "sha256": "5d452e6a767b7a66a65da95be60fb1362509521702178849b52b81d0a232a621",
+              "size": 953424,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/a80e96afe54defdaa6d575da93c06507cd9dc1361b40dd46160b1709f1e39e4a/libggml-cpu-alderlake.so",
+              "install_name": "libggml-cpu-alderlake.so",
+              "role": "backend",
+              "sha256": "a80e96afe54defdaa6d575da93c06507cd9dc1361b40dd46160b1709f1e39e4a",
+              "size": 1141184,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/59aee654c04a4bb14fdd509c2278d8f456ad78fb19157b5bbe6476858228a699/libggml-cpu-cannonlake.so",
+              "install_name": "libggml-cpu-cannonlake.so",
+              "role": "backend",
+              "sha256": "59aee654c04a4bb14fdd509c2278d8f456ad78fb19157b5bbe6476858228a699",
+              "size": 1286176,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/03a33337d0c011b593aa3314083a28eb8a809ea5ca7c9c56f39a6c293eaeb046/libggml-cpu-cascadelake.so",
+              "install_name": "libggml-cpu-cascadelake.so",
+              "role": "backend",
+              "sha256": "03a33337d0c011b593aa3314083a28eb8a809ea5ca7c9c56f39a6c293eaeb046",
+              "size": 1282080,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/67da1e6ea45d12e964b87bbb688569db837ba738bbb06c5bdbc83baf24c0a19f/libggml-cpu-cooperlake.so",
+              "install_name": "libggml-cpu-cooperlake.so",
+              "role": "backend",
+              "sha256": "67da1e6ea45d12e964b87bbb688569db837ba738bbb06c5bdbc83baf24c0a19f",
+              "size": 1282144,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/2865a51e23d18200067be2694536284d26c111e436f2a3ba30f004fcea193e59/libggml-cpu-haswell.so",
+              "install_name": "libggml-cpu-haswell.so",
+              "role": "backend",
+              "sha256": "2865a51e23d18200067be2694536284d26c111e436f2a3ba30f004fcea193e59",
+              "size": 1141184,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/418055d3862548755411452ba210911b9cdd96b108f5a639f2000ce5f254ba20/libggml-cpu-icelake.so",
+              "install_name": "libggml-cpu-icelake.so",
+              "role": "backend",
+              "sha256": "418055d3862548755411452ba210911b9cdd96b108f5a639f2000ce5f254ba20",
+              "size": 1282080,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/26a2d55b9d2f5225536d415b28962e94919b04bbfdfeb10231b7912c6725d186/libggml-cpu-ivybridge.so",
+              "install_name": "libggml-cpu-ivybridge.so",
+              "role": "backend",
+              "sha256": "26a2d55b9d2f5225536d415b28962e94919b04bbfdfeb10231b7912c6725d186",
+              "size": 1094656,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/ee8676b2714d824a30960758395543207aaf3859e02f8124eb8db56eacc1f7af/libggml-cpu-piledriver.so",
+              "install_name": "libggml-cpu-piledriver.so",
+              "role": "backend",
+              "sha256": "ee8676b2714d824a30960758395543207aaf3859e02f8124eb8db56eacc1f7af",
+              "size": 1090560,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/7b4d18793368c9642d1c197116ee74f64c9c2d54299ab42790804445fdcd71a3/libggml-cpu-sandybridge.so",
+              "install_name": "libggml-cpu-sandybridge.so",
+              "role": "backend",
+              "sha256": "7b4d18793368c9642d1c197116ee74f64c9c2d54299ab42790804445fdcd71a3",
+              "size": 1081248,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/42f087d6de41329820c23c71bc013f6b66be0558a1747f68324507c971d8aca9/libggml-cpu-skylakex.so",
+              "install_name": "libggml-cpu-skylakex.so",
+              "role": "backend",
+              "sha256": "42f087d6de41329820c23c71bc013f6b66be0558a1747f68324507c971d8aca9",
+              "size": 1286176,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/c3e995b92479ddbec968a694814b12c5b83ca6ffd3339971674645daeb228bdd/libggml-cpu-sse42.so",
+              "install_name": "libggml-cpu-sse42.so",
+              "role": "backend",
+              "sha256": "c3e995b92479ddbec968a694814b12c5b83ca6ffd3339971674645daeb228bdd",
+              "size": 882048,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/a1b85bce8627588b21eecdbf7ae17da9bfc18438638f029da198b32a46d0aabe/libggml-cpu-x64.so",
+              "install_name": "libggml-cpu-x64.so",
+              "role": "backend",
+              "sha256": "a1b85bce8627588b21eecdbf7ae17da9bfc18438638f029da198b32a46d0aabe",
+              "size": 878128,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/436620bfdd55a917613330d0ff5652121aad43b197384388b9e80ead95d41ccf/libggml-cpu-zen4.so",
+              "install_name": "libggml-cpu-zen4.so",
+              "role": "backend",
+              "sha256": "436620bfdd55a917613330d0ff5652121aad43b197384388b9e80ead95d41ccf",
+              "size": 1282144,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/bad5b096eb82dd95c8404a808ef56abd7c531c24e9ec642df1cd800f728a6fb7/libggml.so.0",
+              "install_name": "libggml.so.0",
+              "role": "backend",
+              "sha256": "bad5b096eb82dd95c8404a808ef56abd7c531c24e9ec642df1cd800f728a6fb7",
+              "size": 54936,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/b86d660eaf451ab8266ea810a61ffba86a2b52216ced70e08e71cc384161f7c2/libllama-common.so.0",
+              "install_name": "libllama-common.so.0",
+              "role": "backend",
+              "sha256": "b86d660eaf451ab8266ea810a61ffba86a2b52216ced70e08e71cc384161f7c2",
+              "size": 6147648,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/2a93711a3dbda40fcfd0fbd9f3be14a81dc0fd949cac6bcdcd14d7ed48878660/libllama-server-impl.so",
+              "install_name": "libllama-server-impl.so",
+              "role": "backend",
+              "sha256": "2a93711a3dbda40fcfd0fbd9f3be14a81dc0fd949cac6bcdcd14d7ed48878660",
+              "size": 7419456,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/753687d1af5cdf0bc58ba8b80c28363813e398e583a7ee117bf22ae99e67b4d1/libllama.so.0",
+              "install_name": "libllama.so.0",
+              "role": "backend",
+              "sha256": "753687d1af5cdf0bc58ba8b80c28363813e398e583a7ee117bf22ae99e67b4d1",
+              "size": 4265472,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/77ce58a0c0d6f9c9aa110d7f0ccd9332ccaece273cf92f33ad2b11d53e5c5430/libmtmd.so.0",
+              "install_name": "libmtmd.so.0",
+              "role": "backend",
+              "sha256": "77ce58a0c0d6f9c9aa110d7f0ccd9332ccaece273cf92f33ad2b11d53e5c5430",
+              "size": 1801680,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/linux-x86_64/sha256/fd68c0c4717d87e78592fc6a342a527e5d1ee57b8c66e0acb44a8760435bd0d1/llama-server",
+              "install_name": "llama-server",
+              "role": "executable",
+              "sha256": "fd68c0c4717d87e78592fc6a342a527e5d1ee57b8c66e0acb44a8760435bd0d1",
+              "size": 17896,
+              "executable": true,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ]
+        },
+        {
+          "id": "macos-arm64",
+          "selectors": {
+            "os": "macos",
+            "arch": "arm64"
+          },
+          "metadata": {
+            "llama_build": 10454,
+            "llama_commit": "4df29be4f",
+            "cmake": {
+              "BUILD_SHARED_LIBS": "ON",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "CMAKE_OSX_ARCHITECTURES": "arm64",
+              "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_BLAS": "OFF",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "OFF",
+              "GGML_METAL": "ON",
+              "GGML_METAL_EMBED_LIBRARY": "ON",
+              "GGML_NATIVE": "OFF",
+              "GGML_OPENMP": "OFF",
+              "LLAMA_OPENSSL": "OFF"
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/runtimes/llama-server/licenses/sha256/94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d/LICENSE.llama.cpp",
+              "install_name": "LICENSE.llama.cpp",
+              "role": "license",
+              "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+              "size": 1078,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/3a347ab17d98a0a797199a7035f6079302cf111a52a7496c892539521eaeb3af/libggml-base.0.dylib",
+              "install_name": "libggml-base.0.dylib",
+              "role": "backend",
+              "sha256": "3a347ab17d98a0a797199a7035f6079302cf111a52a7496c892539521eaeb3af",
+              "size": 771904,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/e74b6934890295b6d6a967c8a51d6653b8acb68a52d20f9beaf17d9500ddf4cf/libggml-cpu-apple_m1.so",
+              "install_name": "libggml-cpu-apple_m1.so",
+              "role": "backend",
+              "sha256": "e74b6934890295b6d6a967c8a51d6653b8acb68a52d20f9beaf17d9500ddf4cf",
+              "size": 936256,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/5ae40bb2a8d4363e467c9ba09a7b7e289604086fb1a9705dedba964347700ac4/libggml-cpu-apple_m2_m3.so",
+              "install_name": "libggml-cpu-apple_m2_m3.so",
+              "role": "backend",
+              "sha256": "5ae40bb2a8d4363e467c9ba09a7b7e289604086fb1a9705dedba964347700ac4",
+              "size": 936272,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/113708d17e182b8c1b352a62e06a8efff462822e19eb4a8a67fed17fe52b7daa/libggml-cpu-apple_m4.so",
+              "install_name": "libggml-cpu-apple_m4.so",
+              "role": "backend",
+              "sha256": "113708d17e182b8c1b352a62e06a8efff462822e19eb4a8a67fed17fe52b7daa",
+              "size": 936256,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/0a08cdbc61d752818f8a2c0239390d4f6acc02cbe0c4160ccb47802adcf19fae/libggml-metal.so",
+              "install_name": "libggml-metal.so",
+              "role": "backend",
+              "sha256": "0a08cdbc61d752818f8a2c0239390d4f6acc02cbe0c4160ccb47802adcf19fae",
+              "size": 918992,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/1e57cb0227118d537d835b6d2632da78e323a7baa6577b195d6f5529b40c40da/libggml.0.dylib",
+              "install_name": "libggml.0.dylib",
+              "role": "backend",
+              "sha256": "1e57cb0227118d537d835b6d2632da78e323a7baa6577b195d6f5529b40c40da",
+              "size": 78384,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/4c0dfe65668179d124d6a70f5901e3ae467f02ffa8e6223d117b17eec97f1341/libllama-common.0.dylib",
+              "install_name": "libllama-common.0.dylib",
+              "role": "backend",
+              "sha256": "4c0dfe65668179d124d6a70f5901e3ae467f02ffa8e6223d117b17eec97f1341",
+              "size": 5399264,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/eca946afab05fc2e02806f0485a7dceb9ee9386cf42999c7327b6daf7d241e3a/libllama-server-impl.dylib",
+              "install_name": "libllama-server-impl.dylib",
+              "role": "backend",
+              "sha256": "eca946afab05fc2e02806f0485a7dceb9ee9386cf42999c7327b6daf7d241e3a",
+              "size": 3822048,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/2c082035e3bb317f8944fa6c9f07af8213c03304d15b3b9e4bd9bd1ecabddcf2/libllama.0.dylib",
+              "install_name": "libllama.0.dylib",
+              "role": "backend",
+              "sha256": "2c082035e3bb317f8944fa6c9f07af8213c03304d15b3b9e4bd9bd1ecabddcf2",
+              "size": 2881680,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/c101035e695027bb75016f8c619eaf20f84390320beaa35a71e48014f3aa92a4/libmtmd.0.dylib",
+              "install_name": "libmtmd.0.dylib",
+              "role": "backend",
+              "sha256": "c101035e695027bb75016f8c619eaf20f84390320beaa35a71e48014f3aa92a4",
+              "size": 1325792,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/macos-arm64/sha256/6b0c8347f4cc1832a9b849208ea30ddc9dedb04c4b4133f597a25793653fb865/llama-server",
+              "install_name": "llama-server",
+              "role": "executable",
+              "sha256": "6b0c8347f4cc1832a9b849208ea30ddc9dedb04c4b4133f597a25793653fb865",
+              "size": 51616,
+              "executable": true,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "llama-cpp-build-10454"
+    },
+    "model.transcription.whisper-tiny-en": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "ggml",
+            "language": "en"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/transcription/whisper-tiny-en/sha256/921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f/ggml-tiny.en.bin",
+              "install_name": "ggml-tiny.en.bin",
+              "role": "model",
+              "sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+              "size": 77704715,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/transcription/whisper-tiny-en/sha256/921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d",
+              "size": 1063,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/whisper/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/transcription/whisper-tiny-en/sha256/921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "5d5ad26ead5c7b75fd8a977c461b96a61748209b304d938e902c2b419ec5bca2",
+              "size": 372,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/whisper/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "model.infer.main": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "gguf",
+            "role": "runtime_main"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223/Qwen3.5-2B-Q4_K_M.gguf",
+              "install_name": "Qwen3.5-2B-Q4_K_M.gguf",
+              "role": "model",
+              "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+              "size": 1280835840,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
+              "size": 11343,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-infer/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "156117aff59418037252bba68935fc9eaae055e258ac5ed5c821a27a133cc8fe",
+              "size": 451,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-infer/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "qwen3.5-2b-runtime-v1"
+    },
+    "model.infer.projector": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "gguf",
+            "role": "runtime_mmproj"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7/mmproj-F16.gguf",
+              "install_name": "mmproj-F16.gguf",
+              "role": "projector",
+              "sha256": "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7",
+              "size": 668227264,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
+              "size": 11343,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-infer/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/structured/qwen3.5-2b/sha256/7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "156117aff59418037252bba68935fc9eaae055e258ac5ed5c821a27a133cc8fe",
+              "size": 451,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-infer/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "qwen3.5-2b-runtime-v1"
+    },
+    "model.boolean.main": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "gguf",
+            "quantization": "Q4_K_M",
+            "provenance": {
+              "provider": "huggingface",
+              "repo_type": "model",
+              "repo_id": "chowderai/Bitsy-3.3B",
+              "revision": "bf9c7d8431fd09f0e4dc17cdb81f3d2708b8819c",
+              "filename": "model.safetensors",
+              "sha256": "9ca4e0a564dfb1fb7f90694ca0af9a4e576dac90cac3e8fd6e19b07f7387ea13",
+              "converter": "tools/convert_boolean_classifier.py",
+              "llama_cpp_commit": "4df29be4f"
+            },
+            "license": "Apache-2.0"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/infer/boolean/bitsy-3.3b/sha256/cddb517d0470f32203c3887393b2ae7391f070073554a70fda1e7fb695c54935/Bitsy-3.3B-Q4_K_M.gguf",
+              "install_name": "Bitsy-3.3B-Q4_K_M.gguf",
+              "role": "model",
+              "sha256": "cddb517d0470f32203c3887393b2ae7391f070073554a70fda1e7fb695c54935",
+              "size": 2547020096,
+              "executable": false,
+              "source": {
+                "type": "hf_model",
+                "repo_id": "chowderai/Bitsy-3.3B",
+                "revision": "f68bb6d7687c8ba637d5c5f6118f0662071c5756",
+                "filename": "Bitsy-3.3B-Q4_K_M.gguf"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/boolean/bitsy-3.3b/sha256/cddb517d0470f32203c3887393b2ae7391f070073554a70fda1e7fb695c54935/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "499eb5b9698a978e8e41709d767575a53844f613fe523d53a2192b224d7b136a",
+              "size": 11408,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/bitsy/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/infer/boolean/bitsy-3.3b/sha256/cddb517d0470f32203c3887393b2ae7391f070073554a70fda1e7fb695c54935/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "a30005625f907a88ae3543edc38772654affcbe1bfc99e9f749fb4f3897f2791",
+              "size": 596,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/bitsy/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "model.embed.main": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "gguf",
+            "role": "runtime_main"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/bb7b49ab3c30685ac708986d5627d1509c262411a14e3ad209f26647bba387e9/Qwen3-VL-Embedding-2B-Q4_K_M.gguf",
+              "install_name": "Qwen3-VL-Embedding-2B-Q4_K_M.gguf",
+              "role": "model",
+              "sha256": "bb7b49ab3c30685ac708986d5627d1509c262411a14e3ad209f26647bba387e9",
+              "size": 1107411136,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/bb7b49ab3c30685ac708986d5627d1509c262411a14e3ad209f26647bba387e9/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "size": 11358,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-embed/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/bb7b49ab3c30685ac708986d5627d1509c262411a14e3ad209f26647bba387e9/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "a5d1e42d55310def241051eb4436b6744c89f65771ab9b47b7a63166a7379683",
+              "size": 389,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-embed/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "qwen3-vl-embedding-2b-runtime-v1"
+    },
+    "model.embed.projector": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "gguf",
+            "role": "runtime_mmproj"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/b786f9fbf1958a2dc19d996c4f773d685bd5642dfcefae1dcbec23a6e7cd4484/mmproj-Qwen3-VL-Embedding-2B-F16.gguf",
+              "install_name": "mmproj-Qwen3-VL-Embedding-2B-F16.gguf",
+              "role": "projector",
+              "sha256": "b786f9fbf1958a2dc19d996c4f773d685bd5642dfcefae1dcbec23a6e7cd4484",
+              "size": 819395648,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/b786f9fbf1958a2dc19d996c4f773d685bd5642dfcefae1dcbec23a6e7cd4484/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "size": 11358,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-embed/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/embed/qwen3-vl-embedding-2b/sha256/b786f9fbf1958a2dc19d996c4f773d685bd5642dfcefae1dcbec23a6e7cd4484/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "a5d1e42d55310def241051eb4436b6744c89f65771ab9b47b7a63166a7379683",
+              "size": 389,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/qwen-embed/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "qwen3-vl-embedding-2b-runtime-v1"
+    },
+    "document.triage.graph": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "onnx",
+            "provenance": {
+              "provider": "huggingface",
+              "repo_type": "model",
+              "repo_id": "chowderai/chowder-doc-page-triage",
+              "revision": "2dbe2570b02da293750a2d4cc530bc8e5dbba79a",
+              "filename": "triage_fp32.onnx"
+            },
+            "license": "Apache-2.0"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/4f7c6b27901b16abf96fd924eaa684ca9d596971978e3c5ed9b70621bd17ff77/triage_fp32.onnx",
+              "install_name": "triage_fp32.onnx",
+              "role": "graph",
+              "sha256": "4f7c6b27901b16abf96fd924eaa684ca9d596971978e3c5ed9b70621bd17ff77",
+              "size": 6421483,
+              "executable": false,
+              "source": {
+                "type": "hf_model",
+                "repo_id": "chowderai/Glancelot",
+                "revision": "2bfd26632c70bc7cb47fe8df95c7af3da8d4c558",
+                "filename": "triage_fp32.onnx"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/4f7c6b27901b16abf96fd924eaa684ca9d596971978e3c5ed9b70621bd17ff77/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "499eb5b9698a978e8e41709d767575a53844f613fe523d53a2192b224d7b136a",
+              "size": 11408,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/glancelot/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/4f7c6b27901b16abf96fd924eaa684ca9d596971978e3c5ed9b70621bd17ff77/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "f93953f411ea98a9c97dac020a8f4d30b5c151b969c744821cddbace55bee239",
+              "size": 553,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/glancelot/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "document.triage.threshold": {
+      "kind": "config",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "json",
+            "provenance": {
+              "provider": "huggingface",
+              "repo_type": "model",
+              "repo_id": "chowderai/chowder-doc-page-triage",
+              "revision": "2dbe2570b02da293750a2d4cc530bc8e5dbba79a",
+              "filename": "threshold.json"
+            },
+            "license": "Apache-2.0"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/32613d6d6cf397fa82708bf1af80c9da4f421a17dbc5da2ffe5708fec0ec30d1/config.json",
+              "install_name": "config.json",
+              "role": "config",
+              "sha256": "32613d6d6cf397fa82708bf1af80c9da4f421a17dbc5da2ffe5708fec0ec30d1",
+              "size": 1203,
+              "executable": false,
+              "source": {
+                "type": "hf_model",
+                "repo_id": "chowderai/Glancelot",
+                "revision": "2bfd26632c70bc7cb47fe8df95c7af3da8d4c558",
+                "filename": "config.json"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/32613d6d6cf397fa82708bf1af80c9da4f421a17dbc5da2ffe5708fec0ec30d1/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "499eb5b9698a978e8e41709d767575a53844f613fe523d53a2192b224d7b136a",
+              "size": 11408,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/glancelot/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/triage/page-router/sha256/32613d6d6cf397fa82708bf1af80c9da4f421a17dbc5da2ffe5708fec0ec30d1/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "f93953f411ea98a9c97dac020a8f4d30b5c151b969c744821cddbace55bee239",
+              "size": 553,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/glancelot/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "document.layout.graph": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "onnx"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a/model.onnx",
+              "install_name": "model.onnx",
+              "role": "graph",
+              "sha256": "59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a",
+              "size": 171220471,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "size": 11358,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/docling/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "2cbc3a72c92ed08851a47e90d18e26acd703c85897b267cda3a304bc0bc7686c",
+              "size": 444,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/docling/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "docling-heron-v1"
+    },
+    "document.layout.config": {
+      "kind": "config",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "json"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/c6e67b6cdf64fa245779d0409bb994aa96e8c1790e15ec07a65843628e232180/config.json",
+              "install_name": "config.json",
+              "role": "config",
+              "sha256": "c6e67b6cdf64fa245779d0409bb994aa96e8c1790e15ec07a65843628e232180",
+              "size": 878,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/c6e67b6cdf64fa245779d0409bb994aa96e8c1790e15ec07a65843628e232180/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "size": 11358,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/docling/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/layout/docling-heron/sha256/c6e67b6cdf64fa245779d0409bb994aa96e8c1790e15ec07a65843628e232180/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "2cbc3a72c92ed08851a47e90d18e26acd703c85897b267cda3a304bc0bc7686c",
+              "size": 444,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/docling/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "docling-heron-v1"
+    },
+    "document.ocr.detector": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "onnx"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae/ch_PP-OCRv5_det_mobile.onnx",
+              "install_name": "ch_PP-OCRv5_det_mobile.onnx",
+              "role": "graph",
+              "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+              "size": 4819576,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
+              "size": 11422,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "85e15e2f7ee4178af31c81f9c91f48f09b29b84e06e79896407f06ba9c15fae8",
+              "size": 575,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "ppocrv5-en-v1"
+    },
+    "document.ocr.detector-mnn": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "mnn",
+            "license": "Apache-2.0",
+            "provenance": {
+              "provider": "modelscope",
+              "repo_type": "model",
+              "repo_id": "RapidAI/RapidOCR",
+              "revision": "e4e3d906dfc197d38671d8139117d2bb5fb01cfc",
+              "release": "v3.8.0",
+              "filename": "mnn/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.mnn"
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/945745e4ee741fca2cce057c1f900132516425120b6d62e2d76a8e7fda0d8018/ch_PP-OCRv5_det_mobile.mnn",
+              "install_name": "ch_PP-OCRv5_det_mobile.mnn",
+              "role": "graph",
+              "sha256": "945745e4ee741fca2cce057c1f900132516425120b6d62e2d76a8e7fda0d8018",
+              "size": 4739056,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/945745e4ee741fca2cce057c1f900132516425120b6d62e2d76a8e7fda0d8018/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
+              "size": 11422,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/945745e4ee741fca2cce057c1f900132516425120b6d62e2d76a8e7fda0d8018/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "85e15e2f7ee4178af31c81f9c91f48f09b29b84e06e79896407f06ba9c15fae8",
+              "size": 575,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "ppocrv5-en-v1"
+    },
+    "document.ocr.recognizer": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "onnx"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8/en_PP-OCRv5_rec_mobile.onnx",
+              "install_name": "en_PP-OCRv5_rec_mobile.onnx",
+              "role": "graph",
+              "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
+              "size": 7872351,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
+              "size": 11422,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "85e15e2f7ee4178af31c81f9c91f48f09b29b84e06e79896407f06ba9c15fae8",
+              "size": 575,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "ppocrv5-en-v1"
+    },
+    "document.ocr.recognizer-mnn": {
+      "kind": "model",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "mnn",
+            "license": "Apache-2.0",
+            "provenance": {
+              "provider": "modelscope",
+              "repo_type": "model",
+              "repo_id": "RapidAI/RapidOCR",
+              "revision": "e4e3d906dfc197d38671d8139117d2bb5fb01cfc",
+              "release": "v3.8.0",
+              "filename": "mnn/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.mnn"
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/f3b9c63beee5a6c823bd350943882b7edd09aa3bc610dab230aad124a36dffb5/en_PP-OCRv5_rec_mobile.mnn",
+              "install_name": "en_PP-OCRv5_rec_mobile.mnn",
+              "role": "graph",
+              "sha256": "f3b9c63beee5a6c823bd350943882b7edd09aa3bc610dab230aad124a36dffb5",
+              "size": 7823868,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/f3b9c63beee5a6c823bd350943882b7edd09aa3bc610dab230aad124a36dffb5/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
+              "size": 11422,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/f3b9c63beee5a6c823bd350943882b7edd09aa3bc610dab230aad124a36dffb5/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "85e15e2f7ee4178af31c81f9c91f48f09b29b84e06e79896407f06ba9c15fae8",
+              "size": 575,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "ppocrv5-en-v1"
+    },
+    "document.ocr.dictionary": {
+      "kind": "config",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "text"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6/ppocrv5_en_dict.txt",
+              "install_name": "ppocrv5_en_dict.txt",
+              "role": "dictionary",
+              "sha256": "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6",
+              "size": 1416,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6/LICENSE.txt",
+              "install_name": "LICENSE.txt",
+              "role": "license",
+              "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333",
+              "size": 11422,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/ocr/ppocrv5/sha256/e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "85e15e2f7ee4178af31c81f9c91f48f09b29b84e06e79896407f06ba9c15fae8",
+              "size": 575,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/rapidocr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "ppocrv5-en-v1"
+    },
+    "runtime.mnn": {
+      "kind": "runtime",
+      "variants": [
+        {
+          "id": "macos-arm64",
+          "selectors": {
+            "os": "macos",
+            "arch": "arm64"
+          },
+          "metadata": {
+            "mnn_version": "3.6.1",
+            "mnn_commit": "d407447ed56c4121a11ccbd266dc184ca1ead0c2",
+            "abi": "cxx11",
+            "license": "Apache-2.0",
+            "provenance": {
+              "provider": "pypi",
+              "distribution": "mnn",
+              "version": "3.6.1",
+              "wheel": "mnn-3.6.1-cp313-cp313-macosx_11_0_arm64.whl",
+              "wheel_sha256": "2352bccc0a994f267c20389784b201e9a52a1b748e6e57001f01ab401820fd8f"
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/runtimes/mnn/licenses/sha256/8319bd8f60796a5c143928e087a483d5f403db1b2ad3cc7f84aa71fb39f31bdd/LICENSE.MNN",
+              "install_name": "LICENSE.MNN",
+              "role": "license",
+              "sha256": "8319bd8f60796a5c143928e087a483d5f403db1b2ad3cc7f84aa71fb39f31bdd",
+              "size": 11347,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/mnn/3.6.1/macos-arm64/sha256/82e31294310fd8bb057f88ddc9b352076472dc39252946b5f24d6dbd6acbecc9/libMNN.dylib",
+              "install_name": "libMNN.dylib",
+              "role": "runtime",
+              "sha256": "82e31294310fd8bb057f88ddc9b352076472dc39252946b5f24d6dbd6acbecc9",
+              "size": 6695568,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "mnn-3.6.1-cxx11-v1"
+    },
+    "tokenizer.default": {
+      "kind": "tokenizer",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "tokenizers-json"
+          },
+          "files": [
+            {
+              "path": "artifacts/tokenizers/qwen3.5-0.8b/sha256/5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42/tokenizer.json",
+              "install_name": "tokenizer.json",
+              "role": "tokenizer",
+              "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+              "size": 12807982,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/tokenizers/qwen3.5-0.8b/sha256/bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a/LICENSE",
+              "install_name": "LICENSE",
+              "role": "license",
+              "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
+              "size": 11544,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "document.table.tatr": {
+      "kind": "model",
+      "compatibility_group": "tatr-v1.1-all",
+      "variants": [
+        {
+          "id": "default",
+          "selectors": {},
+          "metadata": {
+            "format": "onnx-external-data"
+          },
+          "files": [
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/tatr_structure_v1_1_all.onnx",
+              "install_name": "tatr_structure_v1_1_all.onnx",
+              "role": "graph",
+              "sha256": "3b583f1bba107653173c8b3c69160393d9a9cf5dada2453c13bfc3a26d8938c7",
+              "size": 2952020,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/tatr_structure_v1_1_all.onnx.data",
+              "install_name": "tatr_structure_v1_1_all.onnx.data",
+              "role": "external-data",
+              "sha256": "7e2fb1842132484a9d20d37743c4e5d873422c12cafc84aa84b814d1d3789d71",
+              "size": 115408896,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/tatr_structure_v1_1_all.meta.json",
+              "install_name": "tatr_structure_v1_1_all.meta.json",
+              "role": "metadata",
+              "sha256": "51975636641ce41761ae482223785bac9ba72e5b6df9a975bf5f7ba8160bcd8d",
+              "size": 812,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/LICENSE",
+              "install_name": "LICENSE",
+              "role": "license",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "size": 1141,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/tatr/LICENSE.txt"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/PROVENANCE.md",
+              "install_name": "PROVENANCE.md",
+              "role": "provenance",
+              "sha256": "7944c30d0d0b7aa4bcdb2441358dadfe1134e5c202e2f773b05cdbd64effe446",
+              "size": 2373,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/models/documents/table/tatr-v1.1-all/sha256/4e52e958a6eb44e09320c2c6b9a3888a902855736b47aeec56f77b54579149fc/NOTICE.txt",
+              "install_name": "NOTICE.txt",
+              "role": "notice",
+              "sha256": "03e1c3aa5d37936ecfda54cea6b9c2644fe2cc6b2a8b796f2d1924115f10fac3",
+              "size": 448,
+              "executable": false,
+              "source": {
+                "type": "package",
+                "resource": "model-notices/tatr/NOTICE.txt"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "runtime.llama-cuda-backend": {
+      "kind": "runtime",
+      "variants": [
+        {
+          "id": "linux-x86_64",
+          "selectors": {
+            "os": "linux",
+            "arch": "x86_64"
+          },
+          "metadata": {
+            "llama_build": 10454,
+            "llama_commit": "4df29be4f",
+            "cuda_toolkit": "12.8",
+            "cmake": {
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CUDA_ARCHITECTURES": "75-real;80-real;86-real;89-real;90-real;90-virtual;120a-real",
+              "CMAKE_CUDA_COMPILER": "/usr/local/cuda-12.8/bin/nvcc",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "ON",
+              "GGML_NATIVE": "OFF"
+            }
+          },
+          "files": [
+            {
+              "path": "artifacts/runtimes/llama-server/licenses/sha256/94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d/LICENSE.llama.cpp",
+              "install_name": "LICENSE.llama.cpp",
+              "role": "license",
+              "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+              "size": 1078,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "path": "artifacts/runtimes/llama-server/build-10454/cuda12-linux-x86_64/sha256/f4f952852a811e6d450920eed05cf310b9e1963cb0a59611a4c54c316d61fb50/libggml-cuda.so",
+              "install_name": "libggml-cuda.so",
+              "role": "backend",
+              "sha256": "f4f952852a811e6d450920eed05cf310b9e1963cb0a59611a4c54c316d61fb50",
+              "size": 145044080,
+              "executable": false,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ]
+        }
+      ],
+      "compatibility_group": "llama-cpp-build-10454"
+    },
+    "runtime.whisper-cpp": {
+      "kind": "runtime",
+      "variants": [
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.whisper.cpp",
+              "path": "artifacts/runtimes/whisper-cpp/licenses/sha256/e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d/LICENSE.whisper.cpp",
+              "role": "license",
+              "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+              "size": 1078,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-base.so.0",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/10ac54cc0901e693f1f5531f739d759f3c36b505651536abef2268b1880f0b73/libggml-base.so.0",
+              "role": "library",
+              "sha256": "10ac54cc0901e693f1f5531f739d759f3c36b505651536abef2268b1880f0b73",
+              "size": 764649,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-alderlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/6bdc1c0b0b90dca2010291eb8a3a870ae818f74acbb37f4a1be798438a656aac/libggml-cpu-alderlake.so",
+              "role": "backend",
+              "sha256": "6bdc1c0b0b90dca2010291eb8a3a870ae818f74acbb37f4a1be798438a656aac",
+              "size": 857504,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cannonlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/94f0633049154164ca9957afbbf1c3d6791c4c69771bde2fe2c86c4e5e6019cc/libggml-cpu-cannonlake.so",
+              "role": "backend",
+              "sha256": "94f0633049154164ca9957afbbf1c3d6791c4c69771bde2fe2c86c4e5e6019cc",
+              "size": 992784,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cascadelake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/2281c91fce06077d29b10f43b6207fbea4bded2d74c60aa525b911825ecbf5dd/libggml-cpu-cascadelake.so",
+              "role": "backend",
+              "sha256": "2281c91fce06077d29b10f43b6207fbea4bded2d74c60aa525b911825ecbf5dd",
+              "size": 988688,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-cooperlake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/4bbb2017ff0949e9c54fa6ae0ee9e6832e47f4bbb6c500e1999f071a48b84d0e/libggml-cpu-cooperlake.so",
+              "role": "backend",
+              "sha256": "4bbb2017ff0949e9c54fa6ae0ee9e6832e47f4bbb6c500e1999f071a48b84d0e",
+              "size": 988688,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-haswell.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/fcc38690c1b136673ed74bdb5a9cb308c588f4ad060a92f6347d15f2f8e5ac9f/libggml-cpu-haswell.so",
+              "role": "backend",
+              "sha256": "fcc38690c1b136673ed74bdb5a9cb308c588f4ad060a92f6347d15f2f8e5ac9f",
+              "size": 861600,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-icelake.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/2dd761af0fad0eb3bd39dc743a4ef39aec3f8c7716a985ffd8ce05e9a1b98c9e/libggml-cpu-icelake.so",
+              "role": "backend",
+              "sha256": "2dd761af0fad0eb3bd39dc743a4ef39aec3f8c7716a985ffd8ce05e9a1b98c9e",
+              "size": 988688,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-ivybridge.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/f8ae318636b25e2b1d313edd58cdd63bca24d258c2422176fa4543eb04e0d7bd/libggml-cpu-ivybridge.so",
+              "role": "backend",
+              "sha256": "f8ae318636b25e2b1d313edd58cdd63bca24d258c2422176fa4543eb04e0d7bd",
+              "size": 800008,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-piledriver.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/72c2cd9d94809f85486f44db8f531a4f392505352941651426f905c64f8f04d2/libggml-cpu-piledriver.so",
+              "role": "backend",
+              "sha256": "72c2cd9d94809f85486f44db8f531a4f392505352941651426f905c64f8f04d2",
+              "size": 800008,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sandybridge.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/3ff727b3a124d5e01d6a047d7710d15b20a341e4b8de33fb7ea59050568a4d83/libggml-cpu-sandybridge.so",
+              "role": "backend",
+              "sha256": "3ff727b3a124d5e01d6a047d7710d15b20a341e4b8de33fb7ea59050568a4d83",
+              "size": 804104,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sapphirerapids.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/58f98ecef7f65b4a7ffb59c265cd434acc051be0927a210cb4376fb80ccc9d0f/libggml-cpu-sapphirerapids.so",
+              "role": "backend",
+              "sha256": "58f98ecef7f65b4a7ffb59c265cd434acc051be0927a210cb4376fb80ccc9d0f",
+              "size": 1232912,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-skylakex.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/e7e70f2b3830bff5275165c9af89b276effbf72715d6ad9dbbc1a6813f13e5d9/libggml-cpu-skylakex.so",
+              "role": "backend",
+              "sha256": "e7e70f2b3830bff5275165c9af89b276effbf72715d6ad9dbbc1a6813f13e5d9",
+              "size": 992784,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-sse42.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/3196032594da4f6da2fa9f33a2ab5a3b97844fbda12f7f269ad36f4be87ca4af/libggml-cpu-sse42.so",
+              "role": "backend",
+              "sha256": "3196032594da4f6da2fa9f33a2ab5a3b97844fbda12f7f269ad36f4be87ca4af",
+              "size": 730280,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-x64.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/4255010020fb76c201a8556142c37c8833e31b01bac76827cb5d19d1dc2f58bc/libggml-cpu-x64.so",
+              "role": "backend",
+              "sha256": "4255010020fb76c201a8556142c37c8833e31b01bac76827cb5d19d1dc2f58bc",
+              "size": 730368,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-zen4.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/38a07ffb2945e872bc795402a89e50364fe11581630978f9e894490028d24b6e/libggml-cpu-zen4.so",
+              "role": "backend",
+              "sha256": "38a07ffb2945e872bc795402a89e50364fe11581630978f9e894490028d24b6e",
+              "size": 988688,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml.so.0",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/10e9ade9fba9f349b32e55c713380ab80d7c45d56f4c9bc6120a7a03d8251dbe/libggml.so.0",
+              "role": "library",
+              "sha256": "10e9ade9fba9f349b32e55c713380ab80d7c45d56f4c9bc6120a7a03d8251dbe",
+              "size": 55640,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libwhisper.so.1",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/linux-x86_64/sha256/c25e472dfb6e154e9810dc1ac68163a7a0a142875cf9ba80d7c5bcebe3c0880a/libwhisper.so.1",
+              "role": "library",
+              "sha256": "c25e472dfb6e154e9810dc1ac68163a7a0a142875cf9ba80d7c5bcebe3c0880a",
+              "size": 626592,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ],
+          "id": "linux-x86_64",
+          "metadata": {
+            "cmake": {},
+            "compiler": "c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+            "input_catalog_sha256": "c2a0a7570a071068b2debfde380b0156e79e2f66adf9728346b0f09767c5f574",
+            "media_window_abi": 1,
+            "patch_sha256": "7b7d54adcd8b63ad3f18ee65f20c66139cb792557982d032e8c1642279982721",
+            "upstream_revision": "2eeeba56e9edd762b4b38467bab96c2517163158",
+            "whisper_cpp_version": "1.8.3"
+          },
+          "selectors": {
+            "arch": "x86_64",
+            "os": "linux"
+          }
+        },
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.whisper.cpp",
+              "path": "artifacts/runtimes/whisper-cpp/licenses/sha256/e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d/LICENSE.whisper.cpp",
+              "role": "license",
+              "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+              "size": 1078,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-base.0.dylib",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/81835755e4ca7776dd56dcf926b83992a2dcfb524166224b25e6ceb820b060ce/libggml-base.0.dylib",
+              "role": "library",
+              "sha256": "81835755e4ca7776dd56dcf926b83992a2dcfb524166224b25e6ceb820b060ce",
+              "size": 652464,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m1.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/b5d08ed40e69483d0c66a60c2c3fc2d7d76c1ceca4ce3fc55fcb8d818460e8f8/libggml-cpu-apple_m1.so",
+              "role": "backend",
+              "sha256": "b5d08ed40e69483d0c66a60c2c3fc2d7d76c1ceca4ce3fc55fcb8d818460e8f8",
+              "size": 718176,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m2_m3.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/edca87a2b06f445e39a71475ba3d580302d423043c3e78a0303dc7308da7b6b2/libggml-cpu-apple_m2_m3.so",
+              "role": "backend",
+              "sha256": "edca87a2b06f445e39a71475ba3d580302d423043c3e78a0303dc7308da7b6b2",
+              "size": 734704,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cpu-apple_m4.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/c3afde59bbb94bade4341ca10f7b817b7691adefaaa34624acc40c746780bed9/libggml-cpu-apple_m4.so",
+              "role": "backend",
+              "sha256": "c3afde59bbb94bade4341ca10f7b817b7691adefaaa34624acc40c746780bed9",
+              "size": 734688,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-metal.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/1e1aa4c9a60f3d17fbcc3319b4b34fa55206d8a111bc75ae8ba004efe0a13a98/libggml-metal.so",
+              "role": "backend",
+              "sha256": "1e1aa4c9a60f3d17fbcc3319b4b34fa55206d8a111bc75ae8ba004efe0a13a98",
+              "size": 780240,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml.0.dylib",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/e87aeeaea837b1ed8669469ea138c23cce3089c3ef41470e249c65364ec5b5cb/libggml.0.dylib",
+              "role": "library",
+              "sha256": "e87aeeaea837b1ed8669469ea138c23cce3089c3ef41470e249c65364ec5b5cb",
+              "size": 77888,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libwhisper.1.dylib",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/macos-arm64/sha256/1355200bad7135e5fbf9f533e231059721c91895f60c2ca0dda957ea4de9d101/libwhisper.1.dylib",
+              "role": "library",
+              "sha256": "1355200bad7135e5fbf9f533e231059721c91895f60c2ca0dda957ea4de9d101",
+              "size": 409616,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ],
+          "id": "macos-arm64",
+          "metadata": {
+            "cmake": {},
+            "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+            "input_catalog_sha256": "c2a0a7570a071068b2debfde380b0156e79e2f66adf9728346b0f09767c5f574",
+            "media_window_abi": 1,
+            "patch_sha256": "7b7d54adcd8b63ad3f18ee65f20c66139cb792557982d032e8c1642279982721",
+            "upstream_revision": "2eeeba56e9edd762b4b38467bab96c2517163158",
+            "whisper_cpp_version": "1.8.3"
+          },
+          "selectors": {
+            "arch": "arm64",
+            "os": "macos"
+          }
+        }
+      ],
+      "compatibility_group": "whisper-cpp-1.8.3"
+    },
+    "runtime.whisper-cuda-backend": {
+      "kind": "runtime",
+      "variants": [
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.whisper.cpp",
+              "path": "artifacts/runtimes/whisper-cpp/licenses/sha256/e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d/LICENSE.whisper.cpp",
+              "role": "license",
+              "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+              "size": 1078,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libggml-cuda.so",
+              "path": "artifacts/runtimes/whisper-cpp/1.8.3/cuda12-linux-x86_64/sha256/e40467e5452f50601880927a2cab9dba91a886ed62d644fcd86631465903ab30/libggml-cuda.so",
+              "role": "backend",
+              "sha256": "e40467e5452f50601880927a2cab9dba91a886ed62d644fcd86631465903ab30",
+              "size": 141730816,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ],
+          "id": "linux-x86_64",
+          "metadata": {
+            "cmake": {
+              "BUILD_SHARED_LIBS": "ON",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CUDA_ARCHITECTURES": "75-real;80-real;86-real;89-real;90-real;90-virtual;120a-real",
+              "CMAKE_CUDA_COMPILER": "/usr/local/cuda-12.8/bin/nvcc",
+              "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+              "GGML_BACKEND_DL": "ON",
+              "GGML_BLAS": "OFF",
+              "GGML_CPU_ALL_VARIANTS": "ON",
+              "GGML_CUDA": "ON",
+              "GGML_METAL": "OFF",
+              "GGML_METAL_EMBED_LIBRARY": "OFF",
+              "GGML_NATIVE": "OFF",
+              "GGML_OPENMP": "OFF"
+            },
+            "cuda_toolkit": "12.8.93",
+            "whisper_cpp_version": "1.8.3"
+          },
+          "selectors": {
+            "arch": "x86_64",
+            "os": "linux"
+          }
+        }
+      ],
+      "compatibility_group": "whisper-cpp-1.8.3"
+    },
+    "runtime.onnxruntime-cuda": {
+      "kind": "runtime",
+      "compatibility_group": "onnxruntime-1.26.0",
+      "variants": [
+        {
+          "files": [
+            {
+              "executable": false,
+              "install_name": "LICENSE.onnxruntime",
+              "path": "artifacts/runtimes/onnxruntime/licenses/sha256/2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c/LICENSE.onnxruntime",
+              "role": "license",
+              "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+              "size": 1073,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "ThirdPartyNotices.onnxruntime.txt",
+              "path": "artifacts/runtimes/onnxruntime/licenses/sha256/0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2/ThirdPartyNotices.onnxruntime.txt",
+              "role": "license",
+              "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+              "size": 325054,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libonnxruntime.so.1.26.0",
+              "path": "artifacts/runtimes/onnxruntime/1.26.0-cuda-conv-plan-cache-v1/cuda12-linux-x86_64/sha256/7fe6f3306ea455b3d1493ea8b95bf442b48a216e459c47564152e5f7d5ded2c6/libonnxruntime.so.1.26.0",
+              "role": "runtime",
+              "sha256": "7fe6f3306ea455b3d1493ea8b95bf442b48a216e459c47564152e5f7d5ded2c6",
+              "size": 23101400,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libonnxruntime_providers_cuda.so",
+              "path": "artifacts/runtimes/onnxruntime/1.26.0-cuda-conv-plan-cache-v1/cuda12-linux-x86_64/sha256/4d3a4f83cbbcf188e127d0c35ba4730a1ec4e212a762a61292bd4cbf88393f32/libonnxruntime_providers_cuda.so",
+              "role": "backend",
+              "sha256": "4d3a4f83cbbcf188e127d0c35ba4730a1ec4e212a762a61292bd4cbf88393f32",
+              "size": 400876704,
+              "source": {
+                "type": "bucket"
+              }
+            },
+            {
+              "executable": false,
+              "install_name": "libonnxruntime_providers_shared.so",
+              "path": "artifacts/runtimes/onnxruntime/1.26.0-cuda-conv-plan-cache-v1/cuda12-linux-x86_64/sha256/086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d/libonnxruntime_providers_shared.so",
+              "role": "library",
+              "sha256": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d",
+              "size": 14632,
+              "source": {
+                "type": "bucket"
+              }
+            }
+          ],
+          "id": "linux-x86_64",
+          "metadata": {
+            "cmake": {
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CUDA_ARCHITECTURES": "60-real;70-real;75-real;80-real;86-real;90a-real;90-virtual",
+              "onnxruntime_ENABLE_LTO": "ON",
+              "onnxruntime_USE_FPA_INTB_GEMM": "OFF"
+            },
+            "compiler": "gcc (GCC) 14.2.1 20250110 (Red Hat 14.2.1-11)",
+            "cuda_toolkit": "12.8",
+            "cudnn_headers": "9.8.0",
+            "onnxruntime_commit": "8c546c37b43caaca1fa25db430dab94b901cf277",
+            "onnxruntime_version": "1.26.0",
+            "patch": "cuda-conv-plan-cache-v1.patch",
+            "patch_sha256": "4c2685af5b0db8c868aaf330cf19094cdc68ecff5ab9a9991fcf1d616c492b51",
+            "wheel": "onnxruntime_gpu-1.26.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+            "wheel_sha256": "3c01119ed4d9449d60367fa8ccffcd02bd3fe736754284e4b198d131f54edad6"
+          },
+          "selectors": {
+            "arch": "x86_64",
+            "os": "linux"
+          }
+        }
+      ]
+    }
+  }
+}

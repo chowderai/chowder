@@ -1,0 +1,7 @@
+Whisper tiny.en model weights
+Copyright (c) 2022 OpenAI
+Source: https://github.com/openai/whisper
+GGML conversion distributed by https://huggingface.co/ggerganov/whisper.cpp
+Upstream artifact revision: 5359861c739e955e79d9a303bcbc70fb988958b1
+Chowder mirrors the converted English-only weights without changing their bytes.
+License: MIT; see the accompanying LICENSE.txt.

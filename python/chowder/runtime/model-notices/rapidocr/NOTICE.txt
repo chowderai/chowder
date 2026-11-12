@@ -1,0 +1,8 @@
+RapidOCR PP-OCRv5 models and English dictionary
+Attribution: PaddlePaddle / PaddleOCR contributors and RapidAI / RapidOCR contributors.
+Copyright (c) 2016 PaddlePaddle Authors. All Rights Reserved.
+Source: https://modelscope.cn/models/RapidAI/RapidOCR
+Source revision: e4e3d906dfc197d38671d8139117d2bb5fb01cfc (RapidOCR v3.8.0).
+Upstream exports: PP-OCRv5 mobile detector and English recognizer in ONNX
+and MNN formats, plus ppocrv5_en_dict.txt. Chowder mirrors the selected upstream
+exports and dictionary without changing their bytes. License: Apache-2.0; see LICENSE.txt.

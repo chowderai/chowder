@@ -1,0 +1,26 @@
+# Local hooks use uv's locked Ruff, matching CI. Auto-fixes require re-staging changed files.
+# Install: uv run pre-commit install
+# Check all files: uv run pre-commit run --all-files
+# Whole-package type checks stay in CI; run locally with uv run mypy python/chowder.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      # Validate manifest/lock changes without rewriting; on failure, run uv lock and re-stage.
+      - id: uv-lock-check
+        name: uv lock --check (lock in sync with pyproject)
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false

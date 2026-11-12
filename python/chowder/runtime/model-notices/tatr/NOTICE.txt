@@ -1,0 +1,7 @@
+Table Transformer structure-recognition model, v1.1-all
+Copyright (c) Microsoft Corporation.
+Original model: https://huggingface.co/microsoft/table-transformer-structure-recognition-v1.1-all
+Upstream project: https://github.com/microsoft/table-transformer
+Chowder conversion: ONNX opset 17, dynamic batch/height/width axes, with
+external tensor data. The deployed graph, tensor data and metadata are mirrored
+without further changes. License: MIT.

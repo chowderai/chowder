@@ -1,0 +1,476 @@
+name: CI
+
+on:
+  # Linux runs after pushes to main; macOS is manual-only to control hosted runner costs.
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "assets/**"]
+  # Manual dispatch can validate both platforms or select one platform.
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Validation suite to run
+        required: true
+        default: full
+        type: choice
+        options:
+          - full
+          - linux-e2e
+          - macos-e2e
+      artifact_access:
+        description: Artifact access (anonymous requires published public artifacts)
+        required: true
+        default: private-staging
+        type: choice
+        options:
+          - private-staging
+          - anonymous
+
+concurrency:
+  # Keep targeted dispatches separate from automatic runs so they cannot cancel each other.
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'automatic' }}
+  cancel-in-progress: true
+
+jobs:
+  # Build one optimized ABI3 wheel for all Linux Python jobs. Run beside quality checks:
+  # release and clippy/test profiles cannot share their final crate artifact.
+  build-wheel-linux:
+    name: build ABI3 wheel (ubuntu-24.04)
+    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'macos-e2e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Build at the Python floor; the downstream matrix tests ABI3 compatibility on newer Python.
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install "3.12"
+      # Retain the populated cache namespace. Only main saves durable native caches; branch
+      # dispatches restore them without consuming another branch-sized share of the cache budget.
+      # Do not layer GitHub sccache here: RUSTC_WRAPPER changes Cargo fingerprints and duplicates storage.
+      - name: Cache Rust build (chowder._native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py3.12
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set up native reader build
+        # Setup is shared with the Rust quality jobs; no system FFmpeg fallback.
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Package shared ABI3 test wheel
+        env:
+          # Use the optimized native build for both Python rows, matching release behavior.
+          # PEP 517 defaults compatibility to off even with auditwheel=repair.
+          # Use the already-qualified Ubuntu 24.04 floor and require bundled libs.
+          MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair --compatibility manylinux_2_39"
+        run: |
+          # Maturin repair can patch a hard-linked Cargo output. Retain dependency
+          # caches, but relink this package so a cached repaired .so is never reused.
+          cargo clean --release -p chowder
+          uv build --sdist --out-dir dist --clear
+          sdist_count="$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)"
+          test "$sdist_count" -eq 1
+          sdist="$(find dist -maxdepth 1 -type f -name '*.tar.gz')"
+          sdist_catalog="$(tar -tzf "$sdist" | sed -n '\|/python/chowder/runtime/release-manifest.json$|p')"
+          test -n "$sdist_catalog"
+          tar -xOf "$sdist" "$sdist_catalog" | cmp - python/chowder/runtime/release-manifest.json
+
+          uv build --wheel --out-dir dist
+          wheel_count="$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)"
+          test "$wheel_count" -eq 1
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          unzip -p "$wheel" chowder/runtime/release-manifest.json \
+            | cmp - python/chowder/runtime/release-manifest.json
+          case "$wheel" in
+            *-cp312-abi3-*.whl) ;;
+            *) echo "::error::Expected one cp312-abi3 wheel, got: $wheel"; exit 1 ;;
+          esac
+          "$(uv python find 3.12)" scripts/check_linux_wheel.py "$wheel" --runtime-prefix "$FFMPEG_DIR"
+          "$(uv python find 3.12)" scripts/check_reader_sources.py "$wheel"
+          "$(uv python find 3.12)" scripts/check_package_licenses.py "$sdist" "$wheel"
+      - name: Upload shared ABI3 test wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: chowder-linux-abi3-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  build-wheel-macos:
+    # Build at the ABI3 floor, then test that wheel on newer Python in normal and gated suites.
+    name: build ABI3 wheel (macos-latest)
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'linux-e2e'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install "3.12"
+      - name: Cache Rust build (chowder._native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py3.12-wheel
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Package shared ABI3 test wheel
+        env:
+          MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair"
+        run: |
+          cargo clean --release -p chowder
+          uv build --wheel --out-dir dist --clear
+          wheel_count="$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)"
+          test "$wheel_count" -eq 1
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          case "$wheel" in
+            *-cp312-abi3-macosx_*.whl) ;;
+            *) echo "::error::Expected one macOS cp312-abi3 wheel, got: $wheel"; exit 1 ;;
+          esac
+          "$(uv python find 3.12)" scripts/check_macos_wheel.py "$wheel"
+          "$(uv python find 3.12)" scripts/check_reader_sources.py "$wheel"
+          "$(uv python find 3.12)" scripts/check_package_licenses.py "$wheel"
+      - name: Upload shared ABI3 test wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: chowder-macos-abi3-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  quality-linux:
+    # Keep the clippy/test cache separate from release builds so concurrent jobs cannot overwrite it.
+    name: Static checks + Rust tests (ubuntu-24.04)
+    if: github.event_name != 'workflow_dispatch' || inputs.suite != 'macos-e2e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      UV_PYTHON: "3.12"
+      # Full dependency debuginfo exhausted the hosted runner during the lib-test
+      # link. These CI-only profiles retain debug assertions and all tests while
+      # avoiding DWARF and incremental artifacts; release wheels are unchanged.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install "3.12"
+      - name: Cache Rust quality build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py3.12-quality-nodebug
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install dependencies
+        # Install the locked environment for static tools and PyO3 linking without building the extension.
+        run: uv sync --locked --extra dev --no-install-project
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Install cargo-about 0.9.3
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Verify Rust dependency notices
+        run: |
+          uv run --no-sync python scripts/generate_rust_licenses.py --check
+          uv run --no-sync python scripts/check_package_licenses.py --check-source
+      - name: Lint
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+      - name: Type check
+        run: uv run --no-sync mypy python/chowder
+      - name: Rust lint (rustfmt + clippy)
+        run: |
+          cargo fmt --check
+          uv run --no-sync cargo clippy --lib -- -D warnings
+      - name: Rust unit tests
+        run: |
+          export LD_LIBRARY_PATH="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          uv run --no-sync cargo test --lib
+
+  quality-macos:
+    # Rust checks repeat on macOS for target-specific behavior; Python static checks run once.
+    name: Static checks + Rust tests (macos-latest)
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'linux-e2e'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install "3.12"
+      - name: Cache Rust quality build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py3.12-quality
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install dependencies
+        run: uv sync --locked --extra dev --no-install-project
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Rust lint (rustfmt + clippy)
+        run: |
+          cargo fmt --check
+          uv run --no-sync cargo clippy --lib -- -D warnings
+      - name: Rust unit tests
+        run: |
+          # A standalone Rust test executable gives embedded CPython no Python-shaped argv[0]
+          # from which to discover the uv-managed standard library on macOS.
+          export PYTHONHOME="$(uv run --no-sync python -c 'import sys; print(sys.base_prefix)')"
+          uv run --no-sync cargo test --lib
+
+  test:
+    # Test the same ABI3 wheel at the Python floor and development version. The 3.13 rows also
+    # run live-Hub, real-model, and Whisper gates to avoid duplicate jobs.
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    needs: [build-wheel-linux, build-wheel-macos, quality-linux, quality-macos]
+    # always() distinguishes deliberately skipped platform prerequisites from selected-job failures.
+    if: >-
+      always() &&
+      (
+        (
+          github.event_name != 'workflow_dispatch' &&
+          needs.build-wheel-linux.result == 'success' &&
+          needs.quality-linux.result == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.suite == 'linux-e2e' &&
+          needs.build-wheel-linux.result == 'success' &&
+          needs.quality-linux.result == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.suite == 'macos-e2e' &&
+          needs.build-wheel-macos.result == 'success' &&
+          needs.quality-macos.result == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.suite == 'full' &&
+          needs.build-wheel-linux.result == 'success' &&
+          needs.build-wheel-macos.result == 'success' &&
+          needs.quality-linux.result == 'success' &&
+          needs.quality-macos.result == 'success'
+        )
+      )
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.suite == 'linux-e2e') && '["ubuntu-24.04"]' || inputs.suite == 'macos-e2e' && '["macos-latest"]' || '["ubuntu-24.04", "macos-latest"]') }}
+        python: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure artifact access
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >-
+          python3 scripts/ci_artifact_access.py
+          --mode "${{ inputs.artifact_access || 'private-staging' }}"
+          --cache-root "$RUNNER_TEMP/chowder-anonymous-${{ matrix.python }}"
+          --output "$GITHUB_ENV" --append
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      # Key by manifest content: version/build pins move artifact paths. A frozen key would
+      # restore stale paths and suppress cache saves, forcing cold downloads on every run.
+      - name: Restore complete E2E artifact cache
+        if: matrix.python == '3.13' && inputs.artifact_access != 'anonymous'
+        id: e2e-model-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/chowder/models
+            ~/.cache/chowder/llama-bin
+            ~/.cache/chowder/artifacts
+            ~/.cache/huggingface
+          key: chowder-e2e-artifacts-${{ runner.os }}-${{ hashFiles('python/chowder/runtime/release-manifest.json') }}
+      - name: Set up Python ${{ matrix.python }}
+        run: uv python install "${{ matrix.python }}"
+      - name: Install dependencies
+        run: uv sync --locked --extra dev --no-install-project
+      - name: Install media fixture encoder
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          else
+            command -v ffmpeg >/dev/null || brew install ffmpeg
+          fi
+          ffmpeg -version
+      - name: Download shared Linux ABI3 test wheel
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-linux-abi3-wheel
+          path: dist
+      - name: Download shared macOS ABI3 test wheel
+        if: runner.os == 'macOS'
+        uses: actions/download-artifact@v8
+        with:
+          name: chowder-macos-abi3-wheel
+          path: dist
+      - name: Install shared ABI3 test wheel
+        run: |
+          wheel_count="$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)"
+          test "$wheel_count" -eq 1
+          wheel="$(find dist -maxdepth 1 -type f -name '*.whl')"
+          uv pip install --python .venv/bin/python --no-deps "$wheel"
+          uv run --no-sync python -c "import chowder, chowder._native"
+      # Prefetch the shipped runtime to exercise catalog selection, verification, install, and receipt
+      # creation. Acquisition failures must fail this step instead of falling back to a host binary.
+      - name: Prefetch the managed llama-server runtime
+        if: matrix.python == '3.13'
+        run: |
+          uv run --no-sync python - <<'PY'
+          from chowder.llm.managed_binary import prefetch_llama_binary
+
+          print("managed llama-server:", prefetch_llama_binary())
+          PY
+      # Prefetch managed Whisper on every Python row: the plain suite exercises it too.
+      # Unlike model-gated llama tests, restricting this to 3.13 would leave 3.12 fetching or skipping.
+      - name: Prefetch the managed whisper.cpp runtime
+        run: |
+          uv run --no-sync python - <<'PY'
+          from chowder.whisper.managed_runtime import prefetch_whisper_runtime
+
+          print("managed whisper.cpp runtime:", prefetch_whisper_runtime())
+          PY
+      - name: Resolve Whisper test model
+        if: matrix.python == '3.13'
+        id: whisper-model
+        run: |
+          whisper_model="$(uv run --no-sync python -c 'import os; from chowder.whisper.artifacts import resolve_default_whisper_model; print(resolve_default_whisper_model(token=os.environ.get("HF_TOKEN") or False))')"
+          test -f "$whisper_model"
+          echo "path=$whisper_model" >> "$GITHUB_OUTPUT"
+      - name: Run full suite
+        env:
+          # Artifact credentials/mode come from the explicit access setup; live Hub stays opt-in.
+          # Opt back into managed Whisper so the native-logging test exercises the prefetched runtime.
+          CHOWDER_MANAGED_WHISPER_RUNTIME: "1"
+        run: uv run --no-sync pytest
+      - name: Run authenticated network integration tests
+        if: matrix.python == '3.13' && inputs.artifact_access != 'anonymous'
+        env:
+          CHOWDER_TEST_MCAP_HF_E2E: "1"
+          CHOWDER_TEST_HF_NETWORK: "1"
+          CHOWDER_TEST_TOKENIZER: "1"
+        run: |
+          uv run --no-sync pytest \
+            tests/engine/test_read_mcap.py::test_read_mcap_hugging_face_real_world_e2e \
+            tests/engine/test_read_mcap.py::test_read_mcap_hugging_face_ros2_real_world_e2e \
+            tests/engine/test_read_mcap.py::test_read_mcap_hugging_face_ros1_official_e2e \
+            tests/engine/test_read_videos.py::test_read_videos_private_hf_range_e2e \
+            tests/engine/test_engine_df.py::test_hf_tabular_real_public \
+            tests/engine/test_engine_df.py::test_hf_tabular_real_private_bearer_auth \
+            tests/engine/test_engine_df.py::test_read_json_native_streaming \
+            tests/engine/test_engine_df.py::test_read_text_native_streaming \
+            tests/engine/test_tokenize.py::test_default_tokenizer_fetches_from_release_catalog \
+            tests/llm/test_managed_binary.py::test_real_fetch_verifies_installs_and_runs \
+            tests/pdf/test_cuda_status_truth.py::test_masked_device_records_cpu_fallback_not_cuda
+      - name: Run anonymous public network integration tests
+        if: matrix.python == '3.13' && inputs.artifact_access == 'anonymous'
+        env:
+          CHOWDER_TEST_HF_NETWORK: "1"
+          CHOWDER_TEST_TOKENIZER: "1"
+        run: |
+          uv run --no-sync pytest \
+            tests/engine/test_engine_df.py::test_hf_tabular_real_public \
+            tests/engine/test_engine_df.py::test_read_json_native_streaming \
+            tests/engine/test_engine_df.py::test_read_text_native_streaming \
+            tests/engine/test_tokenize.py::test_default_tokenizer_fetches_from_release_catalog \
+            tests/llm/test_managed_binary.py::test_real_fetch_verifies_installs_and_runs \
+            tests/pdf/test_cuda_status_truth.py::test_masked_device_records_cpu_fallback_not_cuda
+      # Real inference below runs llama-server on the runner's CPU, which loads the ggml CPU backend
+      # variant matching the host ISA (haswell, icelake, zen4, ...). Hosted runners differ in CPU:
+      # these tests' "intermittent" wrong answers were AMX runners loading the sapphirerapids
+      # variant, whose batched matmul corrupts results; the managed runtime no longer ships it
+      # (#393). Record the CPU each run had.
+      - name: Describe the runner CPU
+        if: matrix.python == '3.13' && runner.os == 'Linux'
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx2|avx512.*|amx.*)$' | sort | tr '\n' ' '
+          echo
+      # Hosted macOS Metal crashes this workload; run real inference on CPU here. Metal coverage
+      # needs a GPU-capable runner. Scope overrides to this invocation: GITHUB_ENV would change
+      # hermetic tests that deliberately exercise automatic/GPU policy.
+      - name: Run model-gated integration tests
+        if: matrix.python == '3.13'
+        env:
+          # Opt back into managed resolution for real-server tests; the suite defaults to hermetic opt-out.
+          # The prefetch above makes this a receipted cache hit without a host binary or network fallback.
+          CHOWDER_MANAGED_LLAMA_BIN: "1"
+          CHOWDER_TEST_QWEN3_VL_EMBED: "1"
+          CHOWDER_TEST_INFER_BOOLEAN_MODEL: "1"
+          CHOWDER_TEST_INFER_MODEL: "1"
+        run: |
+          inference_tests=(
+            tests/llm/test_rust_transport.py
+            tests/llm/test_rust_embed_transport.py
+            tests/llm/test_gguf_meta.py::test_real_default_model_dim
+            tests/engine/test_rust_infer_e2e.py
+            tests/engine/test_rust_conveyor_e2e.py
+            tests/engine/test_qwen3_vl_embed_real_e2e.py
+            tests/engine/test_rust_exotic_filter_e2e.py
+            tests/engine/test_rust_embed_project_e2e.py
+            tests/engine/test_rust_project_e2e.py
+            tests/engine/test_rust_per_row_question_e2e.py
+          )
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            CHOWDER_ACCEL=cpu CHOWDER_LLAMA_GPU=0 \
+              uv run --no-sync pytest "${inference_tests[@]}"
+          else
+            uv run --no-sync pytest "${inference_tests[@]}"
+          fi
+      - name: Run Whisper-gated integration tests
+        if: matrix.python == '3.13'
+        env:
+          # Real transcription must opt back into the managed runtime disabled by the hermetic suite.
+          CHOWDER_MANAGED_WHISPER_RUNTIME: "1"
+          CHOWDER_TEST_EXPECT_AUDIO: "1"
+          CHOWDER_TEST_MANAGED_WHISPER_DEFAULT: "1"
+          CHOWDER_TEST_WHISPER_MODEL: ${{ steps.whisper-model.outputs.path }}
+        run: |
+          whisper_tests=(
+            tests/pipeline/test_flume_rt.py::test_process_exit_finishes_native_cleanup_after_worker_join
+            tests/whisper/test_artifacts.py::test_expected_audio_gate_cannot_skip_green
+            tests/engine/test_flight.py::test_engine_remote_read_audio_offloads_transcription
+            tests/engine/test_read_audio.py::test_read_audio_transcribes_speech
+            tests/engine/test_read_audio.py::test_read_audio_managed_default_transcribes_speech
+            tests/engine/test_read_audio.py::test_transcribe_concurrency_is_deterministic
+            tests/engine/test_read_audio.py::test_transcribe_concurrency_respects_limit
+            tests/engine/test_read_videos.py::test_read_videos_transcribes_speech
+          )
+          uv run --no-sync pytest "${whisper_tests[@]}"
+      # Only successful, complete E2E runs on main save this immutable model cache. Other jobs
+      # restore it, avoiding concurrent partial writes and redundant branch copies.
+      - name: Save complete E2E artifact cache
+        if: matrix.python == '3.13' && inputs.artifact_access != 'anonymous' && success() && steps.e2e-model-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cache/chowder/models
+            ~/.cache/chowder/llama-bin
+            ~/.cache/chowder/artifacts
+            ~/.cache/huggingface
+          key: chowder-e2e-artifacts-${{ runner.os }}-${{ hashFiles('python/chowder/runtime/release-manifest.json') }}

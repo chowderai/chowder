@@ -1,0 +1,6 @@
+Docling Layout Heron model and configuration
+Attribution: Docling / IBM Research Deep Search team and model contributors.
+Source: https://huggingface.co/docling-project/docling-layout-heron-onnx/tree/40bde044036bb181c130ddf6c51792187268748f
+Original model: https://huggingface.co/docling-project/docling-layout-heron
+Chowder mirrors the upstream ONNX export and configuration without changing
+their bytes. License: Apache-2.0; see LICENSE.txt.

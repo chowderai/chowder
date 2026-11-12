@@ -1,0 +1,272 @@
+[
+ [
+  [
+   0,
+   "page_header",
+   "Annual Report Page 0",
+   true
+  ],
+  [
+   0,
+   "text",
+   "Unique 0",
+   false
+  ],
+  [
+   1,
+   "page_header",
+   "Annual Report Page 1",
+   true
+  ],
+  [
+   1,
+   "text",
+   "Unique 1",
+   false
+  ],
+  [
+   2,
+   "page_header",
+   "Annual Report Page 2",
+   true
+  ],
+  [
+   2,
+   "text",
+   "Unique 2",
+   false
+  ],
+  [
+   3,
+   "page_header",
+   "Annual Report Page 3",
+   true
+  ],
+  [
+   3,
+   "text",
+   "Unique 3",
+   false
+  ],
+  [
+   4,
+   "page_header",
+   "Annual Report Page 4",
+   true
+  ],
+  [
+   4,
+   "text",
+   "Unique 4",
+   false
+  ],
+  [
+   5,
+   "page_header",
+   "Annual Report Page 5",
+   true
+  ],
+  [
+   5,
+   "text",
+   "Unique 5",
+   false
+  ]
+ ],
+ [
+  [
+   0,
+   "text",
+   "Body 0",
+   false
+  ],
+  [
+   0,
+   "page_footer",
+   "Confidential 0",
+   true
+  ],
+  [
+   1,
+   "text",
+   "Body 1",
+   false
+  ],
+  [
+   1,
+   "page_footer",
+   "Confidential 1",
+   true
+  ],
+  [
+   2,
+   "text",
+   "Body 2",
+   false
+  ],
+  [
+   2,
+   "page_footer",
+   "Confidential 2",
+   true
+  ],
+  [
+   3,
+   "text",
+   "Body 3",
+   false
+  ],
+  [
+   3,
+   "page_footer",
+   "Confidential 3",
+   true
+  ],
+  [
+   4,
+   "text",
+   "Body 4",
+   false
+  ],
+  [
+   4,
+   "page_footer",
+   "Confidential 4",
+   true
+  ],
+  [
+   5,
+   "text",
+   "Body 5",
+   false
+  ],
+  [
+   5,
+   "page_footer",
+   "Confidential 5",
+   true
+  ]
+ ],
+ [
+  [
+   0,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ],
+  [
+   1,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ],
+  [
+   2,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ],
+  [
+   3,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ],
+  [
+   4,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ],
+  [
+   5,
+   "page_header",
+   "The Company Name Continued Unaudited Statements Notes Section",
+   true
+  ]
+ ],
+ [
+  [
+   0,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ],
+  [
+   1,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ],
+  [
+   2,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ],
+  [
+   3,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ],
+  [
+   4,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ],
+  [
+   5,
+   "title",
+   "Repeated Title Across Every Page",
+   false
+  ]
+ ],
+ [
+  [
+   0,
+   "text",
+   "no geometry here",
+   false
+  ],
+  [
+   1,
+   "text",
+   "no geometry here",
+   false
+  ],
+  [
+   2,
+   "text",
+   "no geometry here",
+   false
+  ],
+  [
+   3,
+   "text",
+   "no geometry here",
+   false
+  ],
+  [
+   4,
+   "text",
+   "no geometry here",
+   false
+  ]
+ ],
+ [
+  [
+   0,
+   "text",
+   "x",
+   false
+  ],
+  [
+   1,
+   "text",
+   "x",
+   false
+  ]
+ ]
+]

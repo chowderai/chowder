@@ -1,0 +1,137 @@
+diff --git a/include/whisper.h b/include/whisper.h
+index f4cc6bf..cd2b0d7 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -636,6 +636,14 @@ extern "C" {
+     // Language id associated with the provided state
+     WHISPER_API int whisper_full_lang_id_from_state(struct whisper_state * state);
+ 
++    // Optional Chowder window extension; version-check before use. Not an upstream ABI guarantee.
++    WHISPER_API int whisper_chowder_window_abi_version(void);
++    WHISPER_API int whisper_chowder_next_seek_from_state(struct whisper_state * state);
++    struct whisper_chowder_checkpoint;
++    WHISPER_API struct whisper_chowder_checkpoint * whisper_chowder_checkpoint_save(struct whisper_context * ctx, struct whisper_state * state);
++    WHISPER_API bool whisper_chowder_checkpoint_restore(struct whisper_context * ctx, struct whisper_state * state, const struct whisper_chowder_checkpoint * checkpoint);
++    WHISPER_API void whisper_chowder_checkpoint_free(struct whisper_chowder_checkpoint * checkpoint);
++
+     // Get the start and end time of the specified segment
+     WHISPER_API int64_t whisper_full_get_segment_t0           (struct whisper_context * ctx, int i_segment);
+     WHISPER_API int64_t whisper_full_get_segment_t0_from_state(struct whisper_state * state, int i_segment);
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 5b6e4b4..ce008cf 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -839,6 +839,11 @@ struct whisper_state {
+     int64_t t_prompt_us = 0;
+     int64_t t_mel_us = 0;
+ 
++    // Optional Chowder runtime continuation ABI: exact next seek, including silent windows.
++    // Relative to this call's PCM, in 10 ms mel frames; -1 before decoding.
++    int32_t chowder_next_seek = -1;
++    bool chowder_continuation = false;
++    double chowder_mel_max = -1e20;
+     int32_t n_sample = 0; // number of tokens sampled
+     int32_t n_encode = 0; // number of encoder calls
+     int32_t n_decode = 0; // number of decoder calls with n_tokens == 1  (text-generation)
+@@ -3233,6 +3238,13 @@ static bool log_mel_spectrogram(
+         }
+     }
+ 
++    // An incremental source must not renormalize a quiet tail independently
++    // of preceding speech. Carry only the peak seen so far, never future PCM.
++    // Ordinary full() calls still use this call's peak exactly as upstream.
++    if (wstate.chowder_continuation) {
++        mmax = std::max(mmax, wstate.chowder_mel_max);
++    }
++    wstate.chowder_mel_max = mmax;
+     mmax -= 8.0;
+ 
+     for (int i = 0; i < mel.n_mel*mel.n_len; i++) {
+@@ -6796,6 +6808,7 @@ int whisper_full_with_state(
+                    const float * samples,
+                            int   n_samples) {
+     // clear old results
++    state->chowder_next_seek = -1;
+     auto & result_all = state->result_all;
+ 
+     result_all.clear();
+@@ -6817,6 +6830,10 @@ int whisper_full_with_state(
+             WHISPER_LOG_ERROR("%s: failed to auto-detect language\n", __func__);
+             return -3;
+         }
++        if (state->chowder_continuation && state->lang_id != lang_id) {
++            state->prompt_past0.clear();
++            state->prompt_past1.clear();
++        }
+         state->lang_id = lang_id;
+         params.language = whisper_lang_str(lang_id);
+ 
+@@ -6997,6 +7014,7 @@ int whisper_full_with_state(
+ 
+     // main loop
+     while (true) {
++        state->chowder_next_seek = seek;
+         if (params.progress_callback) {
+             const int progress_cur = (100*(seek - seek_start))/(seek_end - seek_start);
+ 
+@@ -7011,7 +7029,9 @@ int whisper_full_with_state(
+ 
+         if (params.encoder_begin_callback) {
+             if (params.encoder_begin_callback(ctx, state, params.encoder_begin_callback_user_data) == false) {
+-                WHISPER_LOG_ERROR("%s: encoder_begin_callback returned false - aborting\n", __func__);
++                // This callback is an application-requested stop and returns
++                // success below. Actual encoder/abort failures remain errors.
++                WHISPER_LOG_DEBUG("%s: encoder_begin_callback requested stop\n", __func__);
+                 break;
+             }
+         }
+@@ -7901,6 +7921,49 @@ int whisper_full_n_segments(struct whisper_context * ctx) {
+     return ctx->state->result_all.size();
+ }
+ 
++int whisper_chowder_next_seek_from_state(struct whisper_state * state) {
++    return state->chowder_next_seek;
++}
++
++int whisper_chowder_window_abi_version(void) { return 1; }
++
++// Diagnostic continuation for repeated full() calls with the same context and
++// decoding parameters, without token-level timestamps/VAD/initial prompts.
++// No tensors or PCM survive here. Secondary RNGs reset at every full() entry;
++// preserve decoder zero exactly as retaining a WhisperState would do.
++struct whisper_chowder_checkpoint {
++    const whisper_context * context;
++    std::vector<whisper_token> prompt0, prompt1;
++    std::mt19937 rng0;
++    int lang_id;
++    double mel_max;
++};
++
++whisper_chowder_checkpoint * whisper_chowder_checkpoint_save(whisper_context * ctx, whisper_state * state) {
++    const auto limit = static_cast<size_t>(2 * whisper_n_text_ctx(ctx));
++    if (state->prompt_past0.size() + state->prompt_past1.size() > limit) return nullptr;
++    try {
++        return new whisper_chowder_checkpoint{ctx, state->prompt_past0, state->prompt_past1, state->decoders[0].rng, state->lang_id, state->chowder_mel_max};
++    } catch (...) { return nullptr; }
++}
++
++bool whisper_chowder_checkpoint_restore(whisper_context * ctx, whisper_state * state, const whisper_chowder_checkpoint * checkpoint) {
++    if (!checkpoint || checkpoint->context != ctx) return false;
++    try {
++        state->prompt_past0 = checkpoint->prompt0;
++        state->prompt_past1 = checkpoint->prompt1;
++        state->decoders[0].rng = checkpoint->rng0;
++        state->lang_id = checkpoint->lang_id;
++        state->chowder_mel_max = checkpoint->mel_max;
++        state->chowder_continuation = true;
++    } catch (...) { return false; }
++    return true;
++}
++
++void whisper_chowder_checkpoint_free(whisper_chowder_checkpoint * checkpoint) {
++    delete checkpoint;
++}
++
+ int whisper_full_lang_id_from_state(struct whisper_state * state) {
+     return state->lang_id;
+ }

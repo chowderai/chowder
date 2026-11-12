@@ -1,0 +1,13 @@
+MNN HEADER PROVENANCE
+
+Upstream: https://github.com/alibaba/MNN
+Version: 3.6.1
+Commit: d407447ed56c4121a11ccbd266dc184ca1ead0c2
+License: Apache-2.0; retain LICENSE.txt and header copyright notices.
+Changes: format-only whitespace normalization of the public headers.
+
+These headers are build inputs to src/pdf/models/mnn_bridge.cpp on Apple
+Silicon. The matching MNN dylib is a hash-pinned managed release artifact in
+python/chowder/runtime/release-manifest.json. Chowder does not install/import
+MNN's Python inference extension. The bridge verifies runtime version before
+creating sessions; keep headers and managed runtime compatible.
