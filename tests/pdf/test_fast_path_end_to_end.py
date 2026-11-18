@@ -32,8 +32,8 @@ pytestmark = pytest.mark.skipif(
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-FORM_11K = DATA_DIR / "synthetic-text-10-pages.pdf"
-RECSYS = DATA_DIR / "synthetic-cropbox-7-pages.pdf"
+MICROSOFT = DATA_DIR / "microsoft-stock-purchase-plan-2025.pdf"
+BOOLQ = DATA_DIR / "boolq-natural-yes-no-questions.pdf"
 
 
 def _build_pipeline() -> Pipeline:
@@ -97,20 +97,20 @@ def _split(
     return fast_results, hybrid_passthroughs, errors
 
 
-def test_recsys_pipeline_emits_one_item_per_page() -> None:
+@pytest.mark.parametrize("pdf_path,page_count", [(MICROSOFT, 10), (BOOLQ, 13)])
+def test_pipeline_emits_one_item_per_page(pdf_path: Path, page_count: int) -> None:
     """Every input page produces exactly one downstream item (either a
     FastParseStage PageResult or a passthrough Page on the HYBRID
     channel). No silent drops."""
-    out = _run(RECSYS.read_bytes(), parent_id=RECSYS.stem)
+    out = _run(pdf_path.read_bytes(), parent_id=pdf_path.stem)
     fast, hybrid, errors = _split(out)
 
     assert errors == [], f"unexpected errors: {errors}"
-    assert len(fast) + len(hybrid) == 7, (
-        f"Recsys has 7 pages; got {len(fast)} fast + {len(hybrid)} hybrid"
-    )
+    assert len(fast) + len(hybrid) == page_count
+    assert sorted(unit.sequence for unit in fast + hybrid) == list(range(page_count))
 
 
-@pytest.mark.parametrize("pdf_path", [FORM_11K, RECSYS])
+@pytest.mark.parametrize("pdf_path", [MICROSOFT, BOOLQ])
 def test_pipeline_produces_some_fast_results_on_each_pdf(pdf_path: Path) -> None:
     """These fixtures are expected to yield at least one FAST PageResult; an empty
     result indicates an upstream regression for the fixture."""
@@ -124,8 +124,10 @@ def test_pipeline_produces_some_fast_results_on_each_pdf(pdf_path: Path) -> None
 
 
 def test_fast_results_have_non_empty_content() -> None:
-    out = _run(RECSYS.read_bytes(), parent_id=RECSYS.stem)
-    fast, _, _ = _split(out)
+    out = _run(BOOLQ.read_bytes(), parent_id=BOOLQ.stem)
+    fast, _, errors = _split(out)
+    assert errors == []
+    assert fast, "expected FAST results to exercise the assertions below"
 
     for unit in fast:
         result = unit.payload
@@ -139,8 +141,9 @@ def test_fast_results_share_parent_id_for_grouping() -> None:
     """Every emitted page in this unsharded fixture must share the parent document
     unit ID so ReducerStage can collect the pages. The WorkUnit receives its
     unit_id before DecomposeStage; children inherit it as their parent_id."""
-    out = _run(RECSYS.read_bytes(), parent_id=RECSYS.stem)
-    fast, hybrid, _ = _split(out)
+    out = _run(BOOLQ.read_bytes(), parent_id=BOOLQ.stem)
+    fast, hybrid, errors = _split(out)
+    assert errors == []
 
     all_units = fast + hybrid
     assert all_units, "expected some pages from the pipeline"
@@ -150,13 +153,45 @@ def test_fast_results_share_parent_id_for_grouping() -> None:
 
 def test_fast_results_record_worker_metadata() -> None:
     """Each PageResult carries a worker_id + elapsed_s for observability."""
-    out = _run(RECSYS.read_bytes(), parent_id=RECSYS.stem)
-    fast, _, _ = _split(out)
+    out = _run(BOOLQ.read_bytes(), parent_id=BOOLQ.stem)
+    fast, _, errors = _split(out)
+    assert errors == []
+    assert fast, "expected FAST results to exercise the assertions below"
 
     for unit in fast:
         result = unit.payload
         assert result.worker_id.startswith("fast-")
         assert result.elapsed_s > 0.0
+
+
+@pytest.mark.parametrize(
+    "page_number,anchors",
+    [
+        (2, ("non-factoid information", "2 Related Work", "Yes/No questions make up a subset")),
+        (
+            3,
+            (
+                "studied area of research",
+                "3 The BoolQ Dataset",
+                "An example in our dataset",
+                "or “no”. We include the article title",
+                "3.1 Data Collection",
+                "We gather data",
+            ),
+        ),
+    ],
+)
+def test_boolq_fast_reading_order(page_number: int, anchors: tuple[str, ...]) -> None:
+    """Read the left column before the right, including page 3's continued sentence."""
+    fast, _, errors = _split(_run(BOOLQ.read_bytes(), parent_id=BOOLQ.stem))
+    assert errors == []
+    pages = {unit.sequence + 1: unit.payload for unit in fast}
+    assert page_number in pages, f"BoolQ page {page_number} must exercise the FAST route"
+    text = " ".join(" ".join(block.text.split()) for block in pages[page_number].content)
+    for anchor in anchors:
+        assert text.count(anchor) == 1, f"missing or ambiguous reading-order anchor: {anchor}"
+    positions = [text.index(anchor) for anchor in anchors]
+    assert positions == sorted(positions), "text crossed columns or reordered section headings"
 
 
 def test_pipeline_handles_malformed_pdf_without_crashing() -> None:
