@@ -334,8 +334,8 @@
     },
     {
       "paths": "tests/pdf/goldens/*.json",
-      "origin": "Frozen expected results for the corresponding authored tests/pdf/*_native.py test cases, plus authored PDF geometry.",
-      "notes": "Short heading/identifier/date strings are test-case inputs; full historical reports are not included. pdfium.json now covers only synthetic-*.pdf."
+      "origin": "Frozen expected results for authored tests and page geometry for the recorded PDF fixtures.",
+      "notes": "Short heading/identifier/date strings are test-case inputs; full historical reports are not included. pdfium.json covers synthetic PDFs and the individually recorded Microsoft and BoolQ PDFs."
     },
     {
       "paths": "examples/quickstart.ipynb",
