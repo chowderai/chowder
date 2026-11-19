@@ -1,4 +1,34 @@
 {
+  "boolq-natural-yes-no-questions": {
+    "bitmap_rects": {
+      "page_height_px": 1684,
+      "page_width_px": 1191,
+      "rects": [],
+      "render_dpi": 144.0
+    },
+    "render": {
+      "shape": [
+        1684,
+        1191,
+        3
+      ]
+    }
+  },
+  "microsoft-stock-purchase-plan-2025": {
+    "bitmap_rects": {
+      "page_height_px": 1684,
+      "page_width_px": 1190,
+      "rects": [],
+      "render_dpi": 144.0
+    },
+    "render": {
+      "shape": [
+        1684,
+        1190,
+        3
+      ]
+    }
+  },
   "synthetic-cropbox-7-pages": {
     "bitmap_rects": {
       "page_height_px": 1548,
