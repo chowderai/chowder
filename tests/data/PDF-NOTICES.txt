@@ -1,0 +1,24 @@
+PDF test fixture attribution and reuse notices
+=============================================
+
+These PDFs retain the terms below; Chowder's Apache-2.0 license does not relicense them. Files are excluded from wheel and source-archive packages with the rest of tests/.
+
+microsoft-stock-purchase-plan-2025.pdf
+--------------------------------------
+Microsoft Corporation Employee Stock Purchase Plan Form 11-K - year ended December 31, 2025. SEC EDGAR accession 0001193125-26-120090, filed 2026-03-24. Source: https://www.sec.gov/Archives/edgar/data/789019/000119312526120090/msft-20251231.htm. Reuse basis: https://www.sec.gov/about/webmaster-frequently-asked-questions. Retain source attribution; no CC or public-domain status asserted; no endorsement implied.
+
+Reuse evidence: Reviewed all 10 PDF pages against SEC EDGAR accession 0001193125-26-120090, filed 2026-03-24 for period ended 2025-12-31. Narrative and financial disclosures correspond; presentation, extraction differences and blank pages documented privately. Accepted under the SEC EDGAR content reuse/dissemination policy; not a CC license or public-domain claim. Auditor consent on PDF page 9 also verified against separately filed Exhibit 23.1: https://www.sec.gov/Archives/edgar/data/789019/000119312526120090/msft-ex23_1.htm. Original final blank page retained.
+
+Modifications: Renamed to microsoft-stock-purchase-plan-2025.pdf; PDF bytes unchanged, including the original final blank page.
+SHA-256: 7b17f88211549c7ca46d6d29a9e06179e28de8200e8579b8ec629fd73ae0e709
+
+boolq-natural-yes-no-questions.pdf
+----------------------------------
+Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom Kwiatkowski, Michael Collins, and Kristina Toutanova. 2019. BoolQ: Exploring the Surprising Difficulty of Natural Yes/No Questions. Proceedings of NAACL-HLT 2019, Volume 1, pages 2924–2936. Association for Computational Linguistics. https://doi.org/10.18653/v1/N19-1300. Copyright © 2019 Association for Computational Linguistics. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Publisher PDF renamed only; bytes unchanged.
+
+Reuse evidence: ACL Anthology identifies this as NAACL-HLT 2019 paper N19-1300, published by ACL. Its copyright FAQ, checked 2026-10-29, explicitly licenses ACL materials published in or after 2016 under CC BY 4.0, including commercial use: https://aclanthology.org/faq/copyright/. The imported bytes are the ACL-hosted publication. The candidate arXiv v1 uses an arXiv-only non-exclusive distribution grant; that grant and the separate BoolQ dataset license are not used as this paper copy’s reuse basis.
+
+Modifications: Renamed to boolq-natural-yes-no-questions.pdf; ACL publisher PDF bytes, page content, figures, and copyright notice unchanged.
+SHA-256: efc839292bc64dd886d76b41873f483c534c8b332eddaedffc52d623f4a5a602
+
+The CC BY 4.0 legal text is included in CC-BY-4.0.txt. The Microsoft filing has a separately reviewed SEC reuse basis; no CC license or public-domain status is asserted for it.

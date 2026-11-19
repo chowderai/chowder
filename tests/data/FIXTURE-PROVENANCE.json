@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "scope": "Static files in tests/data; public fixture bytes only. Historical third-party PDFs remain private and are not approved for redistribution by this record.",
-  "public_source_license": "Apache-2.0; retain the separate Bitstream Vera notice for the two glyph-derived fixtures.",
+  "scope": "Static files in tests/data. Only the individually recorded third-party PDFs are included; other historical PDFs remain private.",
+  "public_source_license": "Chowder-authored synthetic fixtures are Apache-2.0 unless noted. Third-party fixtures retain their recorded terms; see PDF-NOTICES.txt and the separate Bitstream Vera notice.",
   "fixtures": [
     {
       "path": "tests/data/annexb_h264_64x48.h264",
@@ -289,6 +289,41 @@
       "origin": "Authored synthetic PDF text, rectangles, RGB pixels and PDF objects.",
       "generator": "tools/prepare_pdf_fixtures.py",
       "notes": "Deterministic standard-library generator; no third-party documents or embedded fonts. Public structural fixture, not a substitute for historical document-quality measurements."
+    },
+    {
+      "sha256": "7b17f88211549c7ca46d6d29a9e06179e28de8200e8579b8ec629fd73ae0e709",
+      "source_title": "Microsoft Corporation Employee Stock Purchase Plan Form 11-K - year ended December 31, 2025",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526120090/msft-20251231.htm",
+      "creator": "Microsoft Corporation; Deloitte & Touche LLP (audit report and consent)",
+      "license_id": "LicenseRef-SEC-EDGAR-Reuse",
+      "license_url": "https://www.sec.gov/about/webmaster-frequently-asked-questions",
+      "license_evidence": "Reviewed all 10 PDF pages against SEC EDGAR accession 0001193125-26-120090, filed 2026-03-24 for period ended 2025-12-31. Narrative and financial disclosures correspond; presentation, extraction differences and blank pages documented privately. Accepted under the SEC EDGAR content reuse/dissemination policy; not a CC license or public-domain claim. Auditor consent on PDF page 9 also verified against separately filed Exhibit 23.1: https://www.sec.gov/Archives/edgar/data/789019/000119312526120090/msft-ex23_1.htm. Original final blank page retained.",
+      "attribution": "Microsoft Corporation Employee Stock Purchase Plan Form 11-K - year ended December 31, 2025. SEC EDGAR accession 0001193125-26-120090, filed 2026-03-24. Source: https://www.sec.gov/Archives/edgar/data/789019/000119312526120090/msft-20251231.htm. Reuse basis: https://www.sec.gov/about/webmaster-frequently-asked-questions. Retain source attribution; no CC or public-domain status asserted; no endorsement implied.",
+      "modifications": [
+        "Renamed to microsoft-stock-purchase-plan-2025.pdf; PDF bytes unchanged, including the original final blank page."
+      ],
+      "path": "tests/data/microsoft-stock-purchase-plan-2025.pdf",
+      "origin": "Reviewed Chowder demo PDF; publisher bytes unchanged.",
+      "page_count": 10,
+      "notice": "tests/data/PDF-NOTICES.txt"
+    },
+    {
+      "sha256": "efc839292bc64dd886d76b41873f483c534c8b332eddaedffc52d623f4a5a602",
+      "source_title": "BoolQ: Exploring the Surprising Difficulty of Natural Yes/No Questions",
+      "source_url": "https://aclanthology.org/N19-1300.pdf",
+      "creator": "Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom Kwiatkowski, Michael Collins, and Kristina Toutanova",
+      "license_id": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "license_evidence": "ACL Anthology identifies this as NAACL-HLT 2019 paper N19-1300, published by ACL. Its copyright FAQ, checked 2026-10-29, explicitly licenses ACL materials published in or after 2016 under CC BY 4.0, including commercial use: https://aclanthology.org/faq/copyright/. The imported bytes are the ACL-hosted publication. The candidate arXiv v1 uses an arXiv-only non-exclusive distribution grant; that grant and the separate BoolQ dataset license are not used as this paper copy’s reuse basis.",
+      "attribution": "Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom Kwiatkowski, Michael Collins, and Kristina Toutanova. 2019. BoolQ: Exploring the Surprising Difficulty of Natural Yes/No Questions. Proceedings of NAACL-HLT 2019, Volume 1, pages 2924–2936. Association for Computational Linguistics. https://doi.org/10.18653/v1/N19-1300. Copyright © 2019 Association for Computational Linguistics. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Publisher PDF renamed only; bytes unchanged.",
+      "modifications": [
+        "Renamed to boolq-natural-yes-no-questions.pdf; ACL publisher PDF bytes, page content, figures, and copyright notice unchanged."
+      ],
+      "path": "tests/data/boolq-natural-yes-no-questions.pdf",
+      "origin": "Reviewed Chowder demo PDF; publisher bytes unchanged.",
+      "page_count": 13,
+      "notice": "tests/data/PDF-NOTICES.txt",
+      "license_text": "tests/data/CC-BY-4.0.txt"
     }
   ],
   "other_fixture_groups": [
@@ -299,8 +334,8 @@
     },
     {
       "paths": "tests/pdf/goldens/*.json",
-      "origin": "Frozen expected results for the corresponding authored tests/pdf/*_native.py test cases, plus authored PDF geometry.",
-      "notes": "Short heading/identifier/date strings are test-case inputs; full historical reports are not included. pdfium.json now covers only synthetic-*.pdf."
+      "origin": "Frozen expected results for authored tests and page geometry for the recorded PDF fixtures.",
+      "notes": "Short heading/identifier/date strings are test-case inputs; full historical reports are not included. pdfium.json covers synthetic PDFs and the individually recorded Microsoft and BoolQ PDFs."
     },
     {
       "paths": "examples/quickstart.ipynb",

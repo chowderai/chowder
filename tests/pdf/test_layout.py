@@ -148,7 +148,7 @@ def test_layout_reports_effective_acceleration(layout_stage: LayoutStage) -> Non
     """
     from chowder.pdf.acceleration import acceleration_status
 
-    unit = _image_work_unit(_PDFS[0], page_no_0idx=0)
+    unit = _image_work_unit(_DATA_DIR / "synthetic-cropbox-7-pages.pdf", page_no_0idx=0)
     [result] = list(layout_stage.run(iter([unit])))
     assert isinstance(result, WorkUnit)
 
