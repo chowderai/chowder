@@ -151,7 +151,7 @@ The Chowder MCP `query` tool lets your AI agent run SQL using your local filesys
 
 ## Query data where it lives
 
-Read files directly from local disk or remote storage using your existing credentials and permissions.
+Read data directly from local disk or remote storage using your existing credentials and permissions.
 
 Supported remote sources include:
 
