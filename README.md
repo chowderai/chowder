@@ -159,6 +159,7 @@ Supported remote sources include:
 - Amazon S3
 - Google Cloud Storage
 - Azure Blob Storage
+- Direct HTTPS URLs
 
 See the [sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
