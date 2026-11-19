@@ -27,7 +27,7 @@ def check_source_notices(source_root: Path = ROOT) -> list[str]:
         "about.toml",
         "vendor/rust-licenses/reviewed.json",
         "vendor/rust-licenses/native-reviewed.json",
-        "SOURCE_NOTICES.txt",
+        "vendor/rust-licenses/source-notices.txt",
         "pyproject.toml",
         "scripts/generate_rust_licenses.py",
     }
@@ -36,7 +36,7 @@ def check_source_notices(source_root: Path = ROOT) -> list[str]:
         or not required <= manifest.get("source_inputs", {}).keys()
     ):
         return ["unsupported or incomplete Rust notice manifest"]
-    expected = {**manifest["source_inputs"], "THIRD_PARTY_LICENSES.txt": manifest["bundle_sha256"]}
+    expected = {**manifest["source_inputs"], "THIRD_PARTY_NOTICES.txt": manifest["bundle_sha256"]}
     errors = []
     for item in manifest.get("source_bundles", []):
         if manifest["source_inputs"].get(item["path"]) != item["sha256"]:

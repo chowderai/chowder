@@ -210,6 +210,6 @@ See the [contribution guidelines](CONTRIBUTING.md) for source development instru
 Copyright 2026 Queryboost Inc. DBA Chowder AI. Chowder is licensed under the
 [Apache License 2.0](LICENSE). Redistributed copies must preserve the applicable
 license and attribution notices; see [NOTICE](NOTICE) and
-[third-party licenses and notices](THIRD_PARTY_LICENSES.txt). Third-party
+[third-party licenses and notices](THIRD_PARTY_NOTICES.txt). Third-party
 components retain their own copyrights and license terms. Accompanying MPL-covered
-source is described in [source availability notices](SOURCE_NOTICES.txt).
+source is described in [source availability notices](THIRD_PARTY_NOTICES.txt).

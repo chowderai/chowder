@@ -12,9 +12,9 @@
     "about.toml": "bc609cffa5558e46fe88238db9a13dbcf0d432453cd848970835831d1854a682",
     "vendor/rust-licenses/reviewed.json": "1411080470552ee2ba5746df472c2b0b2cc7a4e53f03c79f622eb50b58b27759",
     "vendor/rust-licenses/native-reviewed.json": "2f5c1877930c304b8823d624eba5ce26d3520018dfce1c96e60f83ab1405fe3c",
-    "SOURCE_NOTICES.txt": "20b7487152ee4ee600fddc18f95a021690c568d5dfc4fc06fd3ddad9f8025a09",
-    "pyproject.toml": "5cb4b835ba02d42931db5f6c28ed3c024cc45ceb2d67b2e03ca35de343f3ba49",
-    "scripts/generate_rust_licenses.py": "78501d3fd46037013bb9bca06d4d666cf8cfa20655ef4c6612863f01c984dd13",
+    "vendor/rust-licenses/source-notices.txt": "10bbeba20559bf1f68822f98b50e75f77ce186e8e9b5e2775c57d5331ea0d6dc",
+    "pyproject.toml": "b1d2f5d757686a32a56e27ca7f0cd0e5d2ede3919af21ba78b646e9141c47565",
+    "scripts/generate_rust_licenses.py": "23ca2a7387dd53b73c37357c7a5d76a5a83acf1a5efbb4c4ae36c00c22f3d741",
     "vendor/datafusion-sql/LICENSE.txt": "232588dc9ad2096eb589a4f46bd58aafc3b57a38b146196c3d38dec884359888",
     "vendor/datafusion-sql/NOTICE.txt": "1d565f880154f087f88751669045db560b759fd04b0ef02ffab7cb34cf093d24",
     "vendor/datafusion-sql/Cargo.toml": "5e74a835d948467e42438c760bba747f593ab8f2506b72ba1950da516ae02b5b",
@@ -38,7 +38,7 @@
       ]
     }
   ],
-  "bundle_sha256": "172e041576fa34c2f091c6a9f5b604f821a712c0c2c8137d90511540e16415cc",
+  "bundle_sha256": "1cb51416926c0667e9fa0036b29a1f818f4b86443522e3883a628583ccb9882f",
   "packages": [
     {
       "name": "adler2",

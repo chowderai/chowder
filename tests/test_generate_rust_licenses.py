@@ -8,6 +8,8 @@ import pytest
 
 from scripts.generate_rust_licenses import render
 
+SOURCE_NOTICE = b"Reviewed source availability instructions\n"
+
 
 def dependency() -> dict:
     package = {
@@ -39,19 +41,38 @@ def reviews() -> dict:
 
 def test_preserves_all_resolved_and_texts_deterministically(tmp_path: Path):
     data = dependency()
-    bundle, packages = render(data, reviews(), tmp_path)
+    bundle, packages = render(data, reviews(), tmp_path, SOURCE_NOTICE)
     assert b"Original MIT copyright\r\n" in bundle and b"Apache terms\n" in bundle
     assert {x["id"] for x in packages[0]["selected_licenses"]} == {"MIT", "Apache-2.0"}
     assert b"/cache" not in bundle
     data["licenses"].reverse()
-    assert render(data, reviews(), tmp_path) == (bundle, packages)
+    assert render(data, reviews(), tmp_path, SOURCE_NOTICE) == (bundle, packages)
+
+
+def test_preserves_source_availability_notice_verbatim(tmp_path: Path):
+    notice = (
+        b"MPL-2.0 covered source availability\r\n"
+        b"Source: chowder/_third_party_sources/option-ext-0.2.0.crate\r\n"
+        b"Extract with: tar -xzf option-ext-0.2.0.crate\n"
+    )
+    bundle, _ = render(dependency(), reviews(), tmp_path, notice)
+    assert bundle.endswith(notice)
+    assert bundle.count(notice) == 1
+    assert b"Original MIT copyright\r\n" in bundle
+    assert b"Apache terms\n" in bundle
+
+
+@pytest.mark.parametrize("notice", [b"", b" \r\n"])
+def test_rejects_empty_source_availability_notice(tmp_path: Path, notice: bytes):
+    with pytest.raises(ValueError, match="Source availability notice is empty"):
+        render(dependency(), reviews(), tmp_path, notice)
 
 
 def test_rejects_generic_fallback_for_missing_required_license(tmp_path: Path):
     data = dependency()
     data["licenses"][1]["source_path"] = None
     with pytest.raises(ValueError, match=r"Unreviewed canonical fallback for Apache-2\.0"):
-        render(data, reviews(), tmp_path)
+        render(data, reviews(), tmp_path, SOURCE_NOTICE)
 
 
 def test_notice_hash_and_clarified_version_are_enforced(tmp_path: Path):
@@ -71,14 +92,14 @@ def test_notice_hash_and_clarified_version_are_enforced(tmp_path: Path):
             "sha256": hashlib.sha256(raw).hexdigest(),
         }
     ]
-    assert raw in render(data, reviewed, tmp_path)[0]
+    assert raw in render(data, reviewed, tmp_path, SOURCE_NOTICE)[0]
     upgraded = copy.deepcopy(data)
     upgraded["crates"][0]["package"]["version"] = "2.0"
     with pytest.raises(ValueError, match="review clarification"):
-        render(upgraded, reviewed, tmp_path)
+        render(upgraded, reviewed, tmp_path, SOURCE_NOTICE)
     (tmp_path / "NOTICE").write_bytes(b"Removed attribution")
     with pytest.raises(ValueError, match="supplemental notice hash mismatch"):
-        render(data, reviewed, tmp_path)
+        render(data, reviewed, tmp_path, SOURCE_NOTICE)
 
 
 def test_new_upstream_attribution_requires_review(tmp_path: Path):
@@ -86,7 +107,7 @@ def test_new_upstream_attribution_requires_review(tmp_path: Path):
     data["crates"][0]["package"]["manifest_path"] = str(tmp_path / "Cargo.toml")
     (tmp_path / "NOTICE.txt").write_text("New upstream attribution")
     with pytest.raises(ValueError, match="unreviewed upstream attribution"):
-        render(data, reviews(), tmp_path)
+        render(data, reviews(), tmp_path, SOURCE_NOTICE)
 
 
 @pytest.mark.parametrize("signal", ["links", "build", "sys"])
