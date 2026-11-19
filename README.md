@@ -153,7 +153,7 @@ The Chowder MCP `query` tool lets your AI agent run SQL using your local filesys
 
 Read data directly from local disk or remote storage using your existing credentials and permissions.
 
-Supported remote sources include:
+Supported remote data sources include:
 
 - Hugging Face datasets and buckets
 - Amazon S3
@@ -161,7 +161,7 @@ Supported remote sources include:
 - Azure Blob Storage
 - Direct HTTPS URLs
 
-See the [sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
+See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
 ## Why Chowder?
 
