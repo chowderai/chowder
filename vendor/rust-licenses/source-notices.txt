@@ -3,8 +3,8 @@ MPL-2.0 covered source availability
 Chowder distributions include unmodified option-ext 0.2.0, licensed under the
 Mozilla Public License 2.0. Its complete published Source Code Form, including
 LICENSE.txt, accompanies this distribution as option-ext-0.2.0.crate (a gzip
-compressed tar archive). The MPL license text also appears in
-THIRD_PARTY_NOTICES.txt. This component retains its upstream license.
+compressed tar archive). The MPL license text appears above in this file.
+This component retains its upstream license.
 
 In an installed wheel, the source archive is located relative to site-packages:
     chowder/_third_party_sources/option-ext-0.2.0.crate

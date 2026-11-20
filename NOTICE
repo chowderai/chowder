@@ -10,5 +10,6 @@ Their original copyright and attribution notices, together with other Rust
 dependency licenses and notices, are preserved in THIRD_PARTY_NOTICES.txt.
 
 Additional component licenses and source notices accompany the distribution.
-See its source availability section for the accompanying MPL-covered option-ext source.
+See THIRD_PARTY_NOTICES.txt for source availability of the accompanying
+MPL-covered option-ext component.
 Third-party components retain their respective copyrights and licenses.

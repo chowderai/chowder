@@ -166,6 +166,8 @@ def render(
     """Format cargo-about's decisions; never infer license coverage from filenames."""
     if not source_notices.strip():
         raise ValueError("Source availability notice is empty")
+    if not source_notices.endswith(b"\n"):
+        raise ValueError("Source availability notice must end with a newline")
     packages = {
         (item["package"]["name"], item["package"]["version"]): item["package"]
         for item in data["crates"]

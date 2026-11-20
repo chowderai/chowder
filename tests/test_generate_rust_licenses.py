@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.generate_rust_licenses import render
+from scripts.generate_rust_licenses import OUTPUT, render
 
 SOURCE_NOTICE = b"Reviewed source availability instructions\n"
 
@@ -66,6 +66,12 @@ def test_preserves_source_availability_notice_verbatim(tmp_path: Path):
 @pytest.mark.parametrize("notice", [b"", b" \r\n"])
 def test_rejects_empty_source_availability_notice(tmp_path: Path, notice: bytes):
     with pytest.raises(ValueError, match="Source availability notice is empty"):
+        render(dependency(), reviews(), tmp_path, notice)
+
+
+@pytest.mark.parametrize("notice", [b"Source availability", b"Source availability\r"])
+def test_rejects_source_notice_without_final_newline(tmp_path: Path, notice: bytes):
+    with pytest.raises(ValueError, match="must end with a newline"):
         render(dependency(), reviews(), tmp_path, notice)
 
 
@@ -300,18 +306,25 @@ def test_reusable_review_can_cover_multiple_versions(tmp_path: Path):
 
 
 @pytest.mark.parametrize("autocrlf", ["true", "input"])
-def test_generated_bundle_preserves_git_bytes(tmp_path: Path, autocrlf: str):
-    from scripts.generate_rust_licenses import OUTPUT, ROOT
+@pytest.mark.parametrize("notice_path", [OUTPUT, "vendor/rust-licenses/source-notices.txt"])
+def test_notice_payload_preserves_git_bytes(tmp_path: Path, autocrlf: str, notice_path: str):
+    from scripts.generate_rust_licenses import ROOT
 
-    payload = b"Upstream license\r\nOriginal attribution\r\n\n"
-    (tmp_path / OUTPUT).write_bytes(payload)
+    payload = (
+        b"Upstream license\r\nOriginal attribution\r\n\n"
+        if notice_path == OUTPUT
+        else b"Reviewed source availability instructions\n"
+    )
+    path = tmp_path / notice_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
     (tmp_path / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
     git = ["git", "-c", f"core.autocrlf={autocrlf}"]
     subprocess.run(
-        [*git, "add", ".gitattributes", OUTPUT], cwd=tmp_path, check=True, capture_output=True
+        [*git, "add", ".gitattributes", notice_path], cwd=tmp_path, check=True, capture_output=True
     )
-    assert subprocess.check_output([*git, "show", f":{OUTPUT}"], cwd=tmp_path) == payload
-    (tmp_path / OUTPUT).unlink()
-    subprocess.run([*git, "checkout-index", "-f", "--", OUTPUT], cwd=tmp_path, check=True)
-    assert (tmp_path / OUTPUT).read_bytes() == payload
+    assert subprocess.check_output([*git, "show", f":{notice_path}"], cwd=tmp_path) == payload
+    path.unlink()
+    subprocess.run([*git, "checkout-index", "-f", "--", notice_path], cwd=tmp_path, check=True)
+    assert path.read_bytes() == payload
