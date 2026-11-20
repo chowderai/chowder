@@ -103,9 +103,8 @@ dev = [
     "python-dotenv>=1.0",
     # Native object_store bypasses boto3, so S3 tests need a real HTTP server.
     "moto[server]>=5.0",
-    # Oracles for the differential SQL fuzzer (tests/sql_fuzz): stock DataFusion must be the
-    # release Cargo.lock links (tests/sql_fuzz/versions.py fails loudly otherwise), and DuckDB
-    # shares the lateral-alias convenience.
+    # Reference engines for differential SQL correctness tests.
+    # DataFusion must match Cargo.lock; DuckDB provides additional alias-resolution comparisons.
     "datafusion==54.1.0",
     "duckdb>=1.5",
 ]
