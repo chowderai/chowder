@@ -1,5 +1,5 @@
 # Unified diffs legitimately contain a single-space prefix on blank context lines.
 vendor/whisper-cpp/patches/*.patch -whitespace
 # Generated license payloads retain upstream bytes, including CRLF and whitespace.
-THIRD_PARTY_LICENSES.txt -text -whitespace linguist-generated=true
+THIRD_PARTY_NOTICES.txt -text -whitespace linguist-generated=true
 vendor/rust-licenses/manifest.json linguist-generated=true

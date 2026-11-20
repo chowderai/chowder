@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -296,3 +297,21 @@ def test_reusable_review_can_cover_multiple_versions(tmp_path: Path):
             for p in [package, second]
         ],
     )
+
+
+@pytest.mark.parametrize("autocrlf", ["true", "input"])
+def test_generated_bundle_preserves_git_bytes(tmp_path: Path, autocrlf: str):
+    from scripts.generate_rust_licenses import OUTPUT, ROOT
+
+    payload = b"Upstream license\r\nOriginal attribution\r\n\n"
+    (tmp_path / OUTPUT).write_bytes(payload)
+    (tmp_path / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    git = ["git", "-c", f"core.autocrlf={autocrlf}"]
+    subprocess.run(
+        [*git, "add", ".gitattributes", OUTPUT], cwd=tmp_path, check=True, capture_output=True
+    )
+    assert subprocess.check_output([*git, "show", f":{OUTPUT}"], cwd=tmp_path) == payload
+    (tmp_path / OUTPUT).unlink()
+    subprocess.run([*git, "checkout-index", "-f", "--", OUTPUT], cwd=tmp_path, check=True)
+    assert (tmp_path / OUTPUT).read_bytes() == payload
