@@ -151,8 +151,17 @@ The Chowder MCP `query` tool lets your AI agent run SQL using your local filesys
 
 ## Query data where it lives
 
-Read files from local disk or remote locations such as Hugging Face, Amazon S3, Google Cloud Storage, and Azure Blob Storage using your existing credentials and permissions.
-[Supported data sources](https://docs.chowder.ai/guides/data-sources).
+Read data directly from local disk or remote storage using your existing credentials and permissions.
+
+Supported remote data sources include:
+
+- Hugging Face datasets and buckets
+- Amazon S3
+- Google Cloud Storage
+- Azure Blob Storage
+- Direct HTTPS URLs
+
+See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
 ## Why Chowder?
 
@@ -169,9 +178,9 @@ Introducing AI-native OLAP for multimodal data. [Explore the architecture](https
 
 Chowder’s core engine is written in Rust and built on [Apache Arrow](https://arrow.apache.org/) and [Apache DataFusion](https://datafusion.apache.org/).
 
-[![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](assets/chowder-architecture.svg)](assets/chowder-architecture.svg)
+[![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](assets/chowder-architecture.svg)](assets/chowder-architecture.png)
 
-## SQL functions
+## Chowder SQL functions
 
 ### Multimodal table functions
 
@@ -195,6 +204,8 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`neighbors()`](https://docs.chowder.ai/reference/functions/neighbors) | Find each record's nearest neighbors |
 | [`clusterize()`](https://docs.chowder.ai/reference/functions/clusterize) | Group similar records into clusters |
 
+See the [models documentation](https://docs.chowder.ai/concepts/models) for the models used in Chowder.
+
 ## Chowder Cloud
 
 Offload AI compute to managed GPUs for fast and cost-efficient analytical inference at
@@ -207,8 +218,10 @@ See the [contribution guidelines](CONTRIBUTING.md) for source development instru
 
 ## License and attribution
 
-Copyright 2026 Queryboost Inc. DBA Chowder AI. Chowder is licensed under the
+Chowder is licensed under the
 [Apache License 2.0](LICENSE). Redistributed copies must preserve the applicable
 license and attribution notices; see [NOTICE](NOTICE) and
-[third-party licenses, notices, and source availability](THIRD_PARTY_NOTICES.txt).
+[third-party notices](THIRD_PARTY_NOTICES.txt).
 Third-party components retain their own copyrights and license terms.
+
+Copyright 2026 Queryboost Inc. DBA Chowder AI
