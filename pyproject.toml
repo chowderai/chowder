@@ -104,7 +104,8 @@ dev = [
     # Native object_store bypasses boto3, so S3 tests need a real HTTP server.
     "moto[server]>=5.0",
     # Reference engines for differential SQL correctness tests.
-    # DataFusion must match Cargo.lock; DuckDB provides additional alias-resolution comparisons.
+    # DataFusion must match Cargo.lock (enforced by tests/sql_fuzz/versions.py).
+    # DuckDB is the reference for the lateral-alias convenience.
     "datafusion==54.1.0",
     "duckdb>=1.5",
 ]
