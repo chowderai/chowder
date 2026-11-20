@@ -1,4 +1,4 @@
-Chowder: third-party Rust licenses and notices
+Chowder: third-party licenses and notices
 
 Generated with cargo-about 0.9.3 for the Linux x86-64/macOS arm64 normal/build dependency union. Accepted OR branches are selected by about.toml; AND obligations remain. Reviewed upstream NOTICE/copyright and bundled C-library notices follow the selected license texts. Not every dependency is linked into every wheel. Native reader sources and separately acquired runtimes carry additional component-specific notices.
 
@@ -12514,3 +12514,29 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
+========================================================================
+MPL-2.0 covered source availability
+
+Chowder distributions include unmodified option-ext 0.2.0, licensed under the
+Mozilla Public License 2.0. Its complete published Source Code Form, including
+LICENSE.txt, accompanies this distribution as option-ext-0.2.0.crate (a gzip
+compressed tar archive). The MPL license text appears above in this file.
+This component retains its upstream license.
+
+In an installed wheel, the source archive is located relative to site-packages:
+    chowder/_third_party_sources/option-ext-0.2.0.crate
+In a Chowder source archive, it is located at:
+    python/chowder/_third_party_sources/option-ext-0.2.0.crate
+
+Extract with: tar -xzf option-ext-0.2.0.crate
+
+The archive is byte-for-byte the crates.io release, verified against the
+Cargo.lock checksum:
+    04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d
+Published source: https://crates.io/api/v1/crates/option-ext/0.2.0/download
+Upstream repository: https://github.com/soc/option-ext
+Upstream revision: https://github.com/soc/option-ext/tree/272f22fc9ea1ac6b08f01704af52c4ac338df4e2
+
+The MPL applies to the covered component; Chowder's own code remains licensed
+under Apache-2.0. Redistributors must preserve the applicable component notices
+and source availability when distributing covered executable code.

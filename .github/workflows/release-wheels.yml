@@ -22,9 +22,8 @@ on:
       - scripts/generate_rust_licenses.py
       - about.toml
       - vendor/rust-licenses/**
-      - THIRD_PARTY_LICENSES.txt
+      - THIRD_PARTY_NOTICES.txt
       - NOTICE
-      - SOURCE_NOTICES.txt
       - python/chowder/runtime/model-notices/**
       - python/chowder/runtime/release-manifest.json
       - python/chowder/_third_party_sources/**

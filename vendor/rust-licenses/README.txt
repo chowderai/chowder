@@ -79,8 +79,9 @@ is unchanged: regenerate notices after updates even when approval is reused.
 
 MPL-2.0 selections require exact source bundles recorded in reviewed.json.
 The unmodified option-ext crate archive is checked against Cargo.lock's registry
-checksum and ships in both wheels and source archives. SOURCE_NOTICES.txt tells
-recipients where to find and extract it. The generated manifest records source
+checksum and ships in both wheels and source archives. The reviewed text in
+source-notices.txt is included verbatim in the generated THIRD_PARTY_NOTICES.txt,
+which tells recipients where to find and extract the source archive. The generated manifest records source
 provenance and package repository URLs; artifact checks verify source bytes as
 well as license payloads. Full-file hashing remains intentional, including
 Cargo.toml comments/profiles, packaging configuration and the source notice.

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -263,3 +264,11 @@ print(json.dumps({"token_found": value is not None,
         "authorization": False,
         "production_endpoint": True,
     }
+
+
+def test_release_checks_cover_notice_bundle_and_reviewed_input():
+    from scripts.generate_rust_licenses import OUTPUT
+
+    paths = workflow("release-wheels")["on"]["pull_request"]["paths"]
+    for path in [OUTPUT, "vendor/rust-licenses/source-notices.txt"]:
+        assert any(fnmatchcase(path, pattern) for pattern in paths), path

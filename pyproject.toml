@@ -16,8 +16,7 @@ license = "Apache-2.0"
 license-files = [
     "LICENSE",
     "NOTICE",
-    "SOURCE_NOTICES.txt",
-    "THIRD_PARTY_LICENSES.txt",
+    "THIRD_PARTY_NOTICES.txt",
     "vendor/rust-licenses/manifest.json",
     "python/chowder/runtime/model-notices/bitsy/LICENSE.txt",
     "python/chowder/runtime/model-notices/bitsy/NOTICE.txt",

@@ -27,14 +27,14 @@ INPUTS = (
     "about.toml",
     "vendor/rust-licenses/reviewed.json",
     "vendor/rust-licenses/native-reviewed.json",
-    "SOURCE_NOTICES.txt",
+    "vendor/rust-licenses/source-notices.txt",
     "pyproject.toml",
     "scripts/generate_rust_licenses.py",
     "vendor/datafusion-sql/LICENSE.txt",
     "vendor/datafusion-sql/NOTICE.txt",
     "vendor/datafusion-sql/Cargo.toml",
 )
-OUTPUT = "THIRD_PARTY_LICENSES.txt"
+OUTPUT = "THIRD_PARTY_NOTICES.txt"
 MANIFEST = "vendor/rust-licenses/manifest.json"
 
 
@@ -160,8 +160,14 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def render(data: dict, reviewed: dict, upstream: Path) -> tuple[bytes, list[dict]]:
+def render(
+    data: dict, reviewed: dict, upstream: Path, source_notices: bytes
+) -> tuple[bytes, list[dict]]:
     """Format cargo-about's decisions; never infer license coverage from filenames."""
+    if not source_notices.strip():
+        raise ValueError("Source availability notice is empty")
+    if not source_notices.endswith(b"\n"):
+        raise ValueError("Source availability notice must end with a newline")
     packages = {
         (item["package"]["name"], item["package"]["version"]): item["package"]
         for item in data["crates"]
@@ -236,7 +242,7 @@ def render(data: dict, reviewed: dict, upstream: Path) -> tuple[bytes, list[dict
             }
         )
     chunks = [
-        b"Chowder: third-party Rust licenses and notices\n\n"
+        b"Chowder: third-party licenses and notices\n\n"
         b"Generated with cargo-about 0.9.3 for the Linux x86-64/macOS arm64 normal/build "
         b"dependency "
         b"union. Accepted OR branches are selected by about.toml; AND obligations remain. "
@@ -253,6 +259,7 @@ def render(data: dict, reviewed: dict, upstream: Path) -> tuple[bytes, list[dict
             (f"{'=' * 72}\nSHA-256 {key}\n" + "\n".join(sorted(labels[key])) + "\n\n").encode()
         )
         chunks.extend([texts[key], b"\n\n"])
+    chunks.extend([b"=" * 72 + b"\n", source_notices])
     return b"".join(chunks), records
 
 
@@ -290,7 +297,12 @@ def generate(tool: str, offline: bool = False) -> tuple[bytes, bytes]:
             command.append("--offline")
         data = json.loads(subprocess.check_output(command, cwd=ROOT))
         native = json.loads((ROOT / "vendor/rust-licenses/native-reviewed.json").read_text())
-        bundle, packages = render(data, reviewed, upstream)
+        bundle, packages = render(
+            data,
+            reviewed,
+            upstream,
+            (ROOT / "vendor/rust-licenses/source-notices.txt").read_bytes(),
+        )
         check_native_reviews(
             {(x["package"]["name"], x["package"]["version"]): x["package"] for x in data["crates"]},
             native["packages"],

@@ -15,22 +15,31 @@ def source(tmp_path: Path) -> Path:
     root = tmp_path / "source"
     (root / "vendor/component").mkdir(parents=True)
     (root / "pyproject.toml").write_text(
-        '[project]\nlicense-files = ["LICENSE", "NOTICE", "vendor/component/NOTICE.txt"]\n'
+        '[project]\nlicense-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", '
+        '"vendor/component/NOTICE.txt"]\n'
     )
     (root / "LICENSE").write_text("Company copyright and license\n")
     (root / "NOTICE").write_text("Chowder attribution\n")
+    (root / "THIRD_PARTY_NOTICES.txt").write_text(
+        "Upstream license\nMPL source availability: sources/component.crate\n"
+    )
     (root / "vendor/component/NOTICE.txt").write_text("Upstream attribution\n")
     return root
 
 
 def artifact(source: Path, kind: str, defect: str = "") -> Path:
     files = {
-        p: (source / p).read_bytes() for p in ["LICENSE", "NOTICE", "vendor/component/NOTICE.txt"]
+        p: (source / p).read_bytes()
+        for p in ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "vendor/component/NOTICE.txt"]
     }
     metadata = "Metadata-Version: 2.4\nName: chowder\nVersion: 0.0.1\n" + "".join(
         f"License-File: {p}\n" for p in files if defect != "metadata" or p != "NOTICE"
     )
-    if defect == "missing":
+    if defect == "missing-third-party":
+        del files["THIRD_PARTY_NOTICES.txt"]
+    elif defect == "source-notice":
+        files["THIRD_PARTY_NOTICES.txt"] = b"Upstream license\n"
+    elif defect == "missing":
         del files["NOTICE"]
     elif defect == "changed":
         files["vendor/component/NOTICE.txt"] = b"Removed upstream attribution\n"
@@ -60,6 +69,8 @@ def test_declared_licenses_ship_unchanged(source: Path, kind: str):
     ("defect", "message"),
     [
         ("missing", "missing license/notice"),
+        ("missing-third-party", "missing license/notice"),
+        ("source-notice", "bytes differ"),
         ("changed", "bytes differ"),
         ("metadata", "License-File"),
     ],
@@ -74,9 +85,9 @@ def test_missing_or_altered_notices_fail(source: Path, kind: str, defect: str, m
         "Cargo.toml",
         "Cargo.lock",
         "about.toml",
-        "THIRD_PARTY_LICENSES.txt",
+        "THIRD_PARTY_NOTICES.txt",
         "vendor/rust-licenses/native-reviewed.json",
-        "SOURCE_NOTICES.txt",
+        "vendor/rust-licenses/source-notices.txt",
         "pyproject.toml",
     ],
 )
@@ -92,11 +103,11 @@ def test_offline_source_check_rejects_stale_notices(tmp_path: Path, changed: str
         "about.toml",
         "vendor/rust-licenses/reviewed.json",
         "vendor/rust-licenses/native-reviewed.json",
-        "SOURCE_NOTICES.txt",
+        "vendor/rust-licenses/source-notices.txt",
         "pyproject.toml",
         "scripts/generate_rust_licenses.py",
     ]
-    for name in [*names, "THIRD_PARTY_LICENSES.txt"]:
+    for name in [*names, "THIRD_PARTY_NOTICES.txt"]:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"reviewed contents\n")
