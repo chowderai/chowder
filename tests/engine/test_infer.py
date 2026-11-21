@@ -510,13 +510,11 @@ def test_image_boolean_routes_to_vision_model_with_constrained_decoding() -> Non
     assert [row["output"] for row in out.column("out").to_pylist()] == [False, False]
     assert (server.boolean_calls, server.constrained_calls) == (0, 2)
 
-    # Routing is what makes the two BOOL arms differ in confidence derivation while sharing one
-    # public envelope type. This constrained generation is scored by the engine; the text specialist
-    # uses emitted-token probability. The twin of a root BOOL is a plain float32 in both cases.
+    # Image BOOL retains the envelope type but intentionally has no confidence.
     assert out.schema.field("out").type.field("confidence").type == pa.float32()
     for env in out.column("out").to_pylist():
         assert env["error"] is None, env
-        assert 0.0 < env["confidence"] <= 1.0, env
+        assert env["confidence"] is None, env
 
 
 def test_image_boolean_composes_as_an_ai_filter_predicate() -> None:
@@ -977,7 +975,7 @@ def test_constrained_roots_decode_without_a_wrapping_struct(
     envs = out.column("out").to_pylist()
     assert [e["output"] for e in envs] == [value] * 3
     assert all(e["error"] is None for e in envs)
-    if schema_sql.startswith("STRUCT"):
+    if isinstance(value, (dict, list)):
         assert all(e["confidence"] is not None for e in envs)
     else:
         assert all(e["confidence"] is None for e in envs)
@@ -1298,7 +1296,7 @@ def test_trimmed_token_confidence_round_trips_through_cache(
     assert row["output"] == expected
     assert row["error"] is None
     confidences = row["confidence"]
-    if not schema.startswith("STRUCT"):
+    if schema.startswith("ENUM"):
         assert confidences is None
         return
     if isinstance(confidences, dict):

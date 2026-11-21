@@ -126,8 +126,8 @@ pub(crate) enum InferSchema {
     /// forces the model to emit a JSON-ESCAPED string (quote-wrapped, `\n` for every newline), which
     /// spends the token budget on escaping and cannot hold raw multi-paragraph prose.
     Text,
-    /// Other supported root types use constrained JSON decoding. Confidence is requested only
-    /// for STRUCT roots; enum, numeric and array roots retain typed output without confidence.
+    /// Other supported root types use constrained JSON decoding. STRUCT and ARRAY roots request
+    /// confidence; enum and numeric roots retain typed output without confidence.
     Constrained(CompiledConstraint),
 }
 

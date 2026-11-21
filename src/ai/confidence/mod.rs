@@ -29,13 +29,14 @@ pub(crate) enum ConfidenceMode {
 }
 
 impl ConfidenceMode {
+    /// Text BOOL uses its classifier; a Boolean JSON schema follows the unscored generative route.
     pub(crate) fn for_schema(schema: Option<&Value>) -> Self {
         match schema {
             None => Self::Text,
             Some(schema)
                 if matches!(
                     schema.get("type").and_then(Value::as_str),
-                    Some("object" | "boolean")
+                    Some("object" | "array")
                 ) =>
             {
                 Self::Structured
@@ -58,7 +59,7 @@ static SCORER: LazyLock<ConfidenceScorer> = LazyLock::new(ConfidenceScorer::new)
 /// miss instead of old scores replayed under new semantics.
 static CONFIDENCE_METHOD: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "field-confidence:{}:struct-bool-text-v1",
+        "field-confidence:{}:struct-array-text-v1",
         SCORER.algorithm()
     )
 });
@@ -163,13 +164,13 @@ mod integration_tests {
         assert_eq!(
             confidence_method(),
             format!(
-                "field-confidence:{}:struct-bool-text-v1",
+                "field-confidence:{}:struct-array-text-v1",
                 ConfidenceScorer::new().algorithm()
             )
         );
         assert_eq!(
             confidence_method(),
-            "field-confidence:geometric-mean:v1:struct-bool-text-v1"
+            "field-confidence:geometric-mean:v1:struct-array-text-v1"
         );
     }
 

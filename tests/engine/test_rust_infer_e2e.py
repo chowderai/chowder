@@ -177,6 +177,7 @@ def test_vlm_infer_reads_a_real_image() -> None:
     assert "Failed to load image or audio file" in invalid["error"], invalid
     assert env["error"] is None, f"per-row error on the VLM path: {env['error']}"
     assert env["output"] is not None and "color" in env["output"], env
+    assert env["confidence"] is not None and 0.0 < env["confidence"]["color"] <= 1.0, env
     color = (env["output"]["color"] or "").lower()
     assert "red" in color, f"the model did not see the red circle (got {color!r}) — env={env}"
 
@@ -185,5 +186,5 @@ def test_vlm_infer_reads_a_real_image() -> None:
     assert red["error"] is None and elephant["error"] is None, bools
     for answer in (red, elephant):
         assert isinstance(answer["output"], bool), answer
-        assert answer["confidence"] is not None, answer
+        assert answer["confidence"] is None, answer
         assert answer["error"] is None, answer
