@@ -145,6 +145,11 @@ impl ConfidenceScorer {
         offsets: &[usize],
         logprobs: &[f64],
     ) -> Result<Confidence> {
+        self.validate_logprobs(logprobs)?;
+        scan::Scan::new(json_str, offsets, logprobs, self.scorer).document()
+    }
+
+    fn validate_logprobs(&self, logprobs: &[f64]) -> Result<()> {
         // NaN compares false to every bound. Without an explicit rejection it
         // would slip past the positivity check and could become positive
         // infinity under the minimum scorer.
@@ -173,7 +178,18 @@ impl ConfidenceScorer {
             });
         }
 
-        scan::Scan::new(json_str, offsets, logprobs, self.scorer).document()
+        Ok(())
+    }
+
+    pub(crate) fn score_text_completion(
+        &self,
+        response: &ChatCompletion,
+    ) -> Result<super::tree::Confidence> {
+        let aligned = response.aligned_tokens(0)?;
+        self.validate_logprobs(&aligned.logprobs)?;
+        Ok(super::tree::Confidence::Score(
+            self.scorer.score(&aligned.logprobs),
+        ))
     }
 
     /// Probabilities for the JSON a chat completion returned, shaped like it.

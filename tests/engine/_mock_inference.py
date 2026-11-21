@@ -320,11 +320,11 @@ def _embedding_input_key(req: dict[str, Any]) -> str:
 def _completion_transport(req: dict[str, Any]) -> str:
     """Which `infer` decoding mode a `/v1/chat/completions` request is, read off the REQUEST BODY —
     the same three-way split the Rust transport creates. `response_format` is sent only for
-    constrained decoding (which also requests emitted-token logprobs for confidence scoring).
-    The boolean specialist is the logprobs-only shape, and free-form sends neither."""
+    constrained decoding. The Boolean fallback requests one token; free-form TEXT requests
+    answer-token logprobs without a grammar."""
     if "response_format" in req:
         return "constrained"
-    if "logprobs" in req:
+    if req.get("max_tokens") == 1 and "logprobs" in req:
         return "boolean"
     return "free"
 
@@ -436,6 +436,7 @@ class _StubBackedServer:
         #: Report ``finish_reason="length"`` on free-form replies — the ONLY completeness signal a
         #: free-form generation has (unlike cut-off JSON, a truncated answer still parses fine).
         self.truncate_free = False
+        self.free_logprob: float | None = -0.2
         #: Report ``finish_reason="length"`` on a still-complete constrained JSON value. This models
         #: a generation that reaches the budget on its final valid token: usable and scoreable, but
         #: conservatively excluded from the persistent cache.
@@ -545,6 +546,7 @@ class _StubBackedServer:
                         content = _message_content(req)
                         payload = _chat_response(
                             outer.free_text(content),
+                            logprob=outer.free_logprob if req.get("logprobs") else None,
                             finish_reason="length" if outer.truncate_free else None,
                             timings=outer.completion_timings,
                         )

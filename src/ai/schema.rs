@@ -126,11 +126,8 @@ pub(crate) enum InferSchema {
     /// forces the model to emit a JSON-ESCAPED string (quote-wrapped, `\n` for every newline), which
     /// spends the token budget on escaping and cannot hold raw multi-paragraph prose.
     Text,
-    /// Every other root type (`ENUM`, numeric, array, and `STRUCT<...>`) — constrained decoding
-    /// against a JSON Schema. The root is NOT restricted to `STRUCT`: llama.cpp compiles a
-    /// root-level enum/scalar/array schema to a grammar just as it does an object, and the envelope
-    /// decoder wraps every root uniformly (see `decode_infer_row`), so privileging `STRUCT` would be
-    /// a special case with nothing behind it.
+    /// Other supported root types use constrained JSON decoding. Confidence is requested only
+    /// for STRUCT roots; enum, numeric and array roots retain typed output without confidence.
     Constrained(CompiledConstraint),
 }
 
@@ -287,6 +284,12 @@ impl GenerativeSchema {
                 schema_pretty: &schema.schema_pretty,
             }),
         }
+    }
+
+    pub(crate) fn confidence_mode(&self) -> super::confidence::ConfidenceMode {
+        super::confidence::ConfidenceMode::for_schema(
+            self.constraint().map(|c| c.canonical_json_schema),
+        )
     }
 
     /// The results-cache discriminant — see [`TEXT_SCHEMA_HASH`].

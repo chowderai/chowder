@@ -561,10 +561,10 @@ pub(crate) fn build_infer_envelope_with_decoded_confidence(
     // contract: malformed model JSON remains an output error, while missing or misaligned logprobs
     // never erase a valid output.
     let confidence_type = confidence_type(&output_type);
-    let (confidence, merged_errors): (ArrayRef, StringArray) = if matches!(
-        schema,
-        GenerativeSchema::Text
-    ) {
+    let (confidence, merged_errors): (ArrayRef, StringArray) = if !schema
+        .confidence_mode()
+        .required()
+    {
         (new_null_array(&confidence_type, n), output_errors)
     } else {
         let confidence_wrapper: SchemaRef = Arc::new(Schema::new(vec![Field::new(
@@ -671,7 +671,10 @@ pub(crate) fn validate_infer_confidence(
     rows: &mut [InferRow],
     schema: &GenerativeSchema,
 ) -> DFResult<Vec<Option<ArrayRef>>> {
-    if matches!(schema, GenerativeSchema::Text) {
+    if !schema.confidence_mode().required() {
+        for parsed in rows.iter_mut().filter_map(|row| row.as_mut().ok()) {
+            parsed.confidence = InferConfidence::NotRequested;
+        }
         return Ok(vec![None; rows.len()]);
     }
 

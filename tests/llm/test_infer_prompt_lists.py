@@ -344,7 +344,9 @@ def test_free_form_rows_send_no_schema_and_keep_output_token_counts(model_files)
     assert sent and all("structured_outputs" not in body for body in sent)
     assert listed["output_json"] == ["true", "false"]
     assert listed["predicted_n"] == [1, 1]
-    assert listed["confidence_json"] == [None, None]
+    assert all(value is not None for value in listed["confidence_json"])
+    assert listed["confidence_error"] == [None, None]
+    assert all("logprobs" in body for body in sent)
 
 
 def test_a_rejected_row_errors_alone(model_files) -> None:

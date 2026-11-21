@@ -1,7 +1,7 @@
-//! Field-level confidence for constrained `infer` output.
+//! Field-level and whole-text confidence for `infer` output.
 //!
 //! Scoring runs on the Rust completion thread without Python or retained activity guards.
-//! Raw tokens/logprobs stay inside [`score_completion`]; they are not stored on
+//! Raw tokens/logprobs stay inside [`score_completion_mode`]; they are not stored on
 //! `InferParsed`, serialized into the result cache, or sent over Flight.
 
 mod chat_completion;
@@ -21,6 +21,34 @@ use serde_json::Value;
 
 use super::parse::InferConfidence;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfidenceMode {
+    None,
+    Structured,
+    Text,
+}
+
+impl ConfidenceMode {
+    pub(crate) fn for_schema(schema: Option<&Value>) -> Self {
+        match schema {
+            None => Self::Text,
+            Some(schema)
+                if matches!(
+                    schema.get("type").and_then(Value::as_str),
+                    Some("object" | "boolean")
+                ) =>
+            {
+                Self::Structured
+            }
+            Some(_) => Self::None,
+        }
+    }
+
+    pub(crate) fn required(self) -> bool {
+        self != Self::None
+    }
+}
+
 /// One process-wide scorer. `ConfidenceScorer` is immutable configuration, so one instance
 /// serves every runtime and column.
 static SCORER: LazyLock<ConfidenceScorer> = LazyLock::new(ConfidenceScorer::new);
@@ -28,8 +56,12 @@ static SCORER: LazyLock<ConfidenceScorer> = LazyLock::new(ConfidenceScorer::new)
 /// The versioned scoring identity, read from the scorer rather than mirrored as a literal here. It
 /// rides internal wire metadata and the persistent cache key, so an algorithm change is a clean
 /// miss instead of old scores replayed under new semantics.
-static CONFIDENCE_METHOD: LazyLock<String> =
-    LazyLock::new(|| format!("field-confidence:{}", SCORER.algorithm()));
+static CONFIDENCE_METHOD: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "field-confidence:{}:struct-bool-text-v1",
+        SCORER.algorithm()
+    )
+});
 
 pub(crate) fn confidence_method() -> &'static str {
     &CONFIDENCE_METHOD
@@ -44,14 +76,25 @@ pub(crate) fn confidence_method() -> &'static str {
 /// logprobs, tokens that do not reconstruct the content) leave a perfectly good model output intact
 /// and become a partial-success diagnostic in the public envelope's `error`. Only
 /// [`InferConfidence::Scored`] is cacheable, so a transient provider failure cannot poison the key.
+#[cfg(test)]
 pub(crate) fn score_completion(body: &Value) -> InferConfidence {
+    score_completion_mode(body, ConfidenceMode::Structured)
+}
+
+pub(crate) fn score_completion_mode(body: &Value, mode: ConfidenceMode) -> InferConfidence {
+    if mode == ConfidenceMode::None {
+        return InferConfidence::NotRequested;
+    }
     let method = confidence_method().to_string();
     let scored = ChatCompletion::deserialize(body)
         .map_err(|error| format!("field confidence: malformed chat completion: {error}"))
         .and_then(|completion| {
-            SCORER
-                .score_chat_completion(&completion)
-                .map_err(|error| format!("field confidence: {error}"))
+            (match mode {
+                ConfidenceMode::Text => SCORER.score_text_completion(&completion),
+                ConfidenceMode::Structured => SCORER.score_chat_completion(&completion),
+                ConfidenceMode::None => unreachable!("unrequested confidence must not be scored"),
+            })
+            .map_err(|error| format!("field confidence: {error}"))
         })
         .and_then(|confidence| {
             // The twin is serialized rather than built into Arrow directly because this same string
@@ -87,12 +130,47 @@ mod integration_tests {
     }
 
     #[test]
+    fn text_scores_only_aligned_answer_tokens_without_json_parsing() {
+        let body = completion(
+            "Hello é!",
+            &[
+                ("<think>reason</think>", -9.0),
+                ("Hello ", -0.2),
+                ("é!", -0.6),
+                ("<|eot_id|>", 0.5),
+            ],
+        );
+        let InferConfidence::Scored { json, .. } =
+            score_completion_mode(&body, ConfidenceMode::Text)
+        else {
+            panic!("valid TEXT must score")
+        };
+        let score: f64 = serde_json::from_str(&json).unwrap();
+        assert!((score - (-0.4_f64).exp()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn text_rejects_positive_logprobs() {
+        let body = completion("answer", &[("answer", 0.0000001)]);
+        assert!(matches!(
+            score_completion_mode(&body, ConfidenceMode::Text),
+            InferConfidence::Failed { .. }
+        ));
+    }
+
+    #[test]
     fn method_is_read_from_the_scorer_not_a_local_literal() {
         assert_eq!(
             confidence_method(),
-            format!("field-confidence:{}", ConfidenceScorer::new().algorithm())
+            format!(
+                "field-confidence:{}:struct-bool-text-v1",
+                ConfidenceScorer::new().algorithm()
+            )
         );
-        assert_eq!(confidence_method(), "field-confidence:geometric-mean:v1");
+        assert_eq!(
+            confidence_method(),
+            "field-confidence:geometric-mean:v1:struct-bool-text-v1"
+        );
     }
 
     #[test]
@@ -141,8 +219,7 @@ mod integration_tests {
 
     #[test]
     fn non_json_content_is_confidence_only_failure() {
-        // Free-form prose never reaches here (it requests no logprobs), but a provider that ignored
-        // `response_format` would land exactly here, and must not fail the row.
+        // A provider that ignores the structured response format must not erase the output.
         let body = completion("just prose", &[("just prose", -0.1)]);
         assert!(matches!(
             score_completion(&body),

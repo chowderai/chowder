@@ -376,13 +376,7 @@ impl PyScalarUdf {
                 self.name
             )
         })?;
-        let confidence_required = matches!(
-            &kind,
-            InvokeKind::Infer {
-                schema: GenerativeSchema::Constrained { .. },
-                ..
-            }
-        );
+        let confidence_required = matches!(&kind, InvokeKind::Infer { schema, .. } if schema.confidence_mode().required());
         let embed_prompt_contract = match &kind {
             InvokeKind::Embed { .. } => Some(crate::ai::transport::EMBED_PROMPT_QWEN3_VL_V1),
             _ => None,

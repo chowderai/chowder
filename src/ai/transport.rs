@@ -940,6 +940,11 @@ pub(crate) async fn call_infer(
         "max_tokens": INFER_N_PREDICT,
         "temperature": 0.0,
     });
+    let confidence_mode =
+        super::confidence::ConfidenceMode::for_schema(constraint.map(|c| c.canonical_json_schema));
+    if confidence_mode.required() {
+        payload["logprobs"] = json!(true);
+    }
     // Free-form decoding omits `response_format` ENTIRELY — not an empty or permissive schema. A
     // root `{"type":"string"}` grammar would still force a JSON-escaped, quote-wrapped string, which
     // is the shape this mode exists to avoid.
@@ -952,10 +957,6 @@ pub(crate) async fn call_infer(
                 "schema": c.llama_cpp_json_schema
             }
         });
-        // Confidence scoring needs only each EMITTED token's logprob. `top_logprobs` would enlarge every
-        // response without contributing to field-level scoring (the generative Boolean fallback needs
-        // runner-up mass; the classifier instead reads its full three-class contract).
-        payload["logprobs"] = json!(true);
     }
     let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
     let resp = send_when_available(|| client.post(&url).json(&payload))
@@ -977,19 +978,19 @@ pub(crate) async fn call_infer(
     if !status.is_success() {
         return Err(provider_row_error(status, &body));
     }
-    Ok(scored_infer(&body, constraint.is_some()))
+    Ok(scored_infer(&body, confidence_mode))
 }
 
-/// Parse one chat-shaped `infer` response and, for a constrained call, score its confidence.
+/// Parse one chat-shaped `infer` response and score confidence when its root type requests it.
 /// Scoring happens here, while the completion is in hand and this thread owns it: `parse_infer` has
 /// already taken the content and timings off the same `Value`, and scoring is one more walk of it.
 /// A response that lands exactly on the token limit may still contain complete JSON, so truncation
 /// does not suppress scoring; it only prevents cache admission. Empty responses have nothing to
 /// align and remain `NotRequested`.
-fn scored_infer(body: &Value, constrained: bool) -> InferParsed {
+fn scored_infer(body: &Value, mode: super::confidence::ConfidenceMode) -> InferParsed {
     let mut parsed = parse_infer(body);
-    if constrained && parsed.should_score_confidence() {
-        parsed.confidence = super::confidence::score_completion(body);
+    if mode.required() && parsed.should_score_confidence() {
+        parsed.confidence = super::confidence::score_completion_mode(body, mode);
     }
     parsed
 }
@@ -1062,10 +1063,15 @@ fn boolean_list_params() -> serde_json::Map<String, Value> {
 }
 
 fn infer_list_params(constraint: Option<InferConstraint<'_>>) -> serde_json::Map<String, Value> {
-    let mut params = json!({"max_tokens": INFER_N_PREDICT, "temperature": 0.0, "logprobs": 0})
+    let mode =
+        super::confidence::ConfidenceMode::for_schema(constraint.map(|c| c.canonical_json_schema));
+    let mut params = json!({"max_tokens": INFER_N_PREDICT, "temperature": 0.0})
         .as_object()
         .expect("object")
         .clone();
+    if mode.required() {
+        params.insert("logprobs".to_string(), json!(0));
+    }
     if let Some(c) = constraint {
         params.insert(
             "structured_outputs".to_string(),
@@ -1182,7 +1188,14 @@ pub(crate) fn infer_batch(
                         );
                         listed_completion(batcher, template, &content, params)
                             .await
-                            .map(|completion| scored_infer(&completion, constraint.is_some()))
+                            .map(|completion| {
+                                scored_infer(
+                                    &completion,
+                                    super::confidence::ConfidenceMode::for_schema(
+                                        constraint.map(|c| c.canonical_json_schema),
+                                    ),
+                                )
+                            })
                     }
                     (Some(question), Some(document), _) => {
                         let _permit = context.permit().await;

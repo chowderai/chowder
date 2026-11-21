@@ -364,9 +364,8 @@ impl InferParsed {
         }
     }
 
-    /// Whether this result is safe to persist. Output failures are never cacheable; constrained
-    /// calls additionally require a completed confidence score so a transient scoring/provider
-    /// failure cannot poison the key forever. Free-form calls request no confidence by design.
+    /// Output failures are never cacheable. When confidence is requested, it must succeed too;
+    /// an intentionally unscored output remains cacheable without a score.
     pub(crate) fn is_cacheable(&self, confidence_required: bool) -> bool {
         !self.truncated
             && self.output_json.is_some()
