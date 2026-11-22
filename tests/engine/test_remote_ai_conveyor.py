@@ -23,6 +23,7 @@ from chowder.serving import SecurityConfig
 
 from tests.engine._mock_inference import (
     YesAsk,
+    _completion_transport,
     _embedding_input_key,
     _extract_document,
     _message_content,
@@ -588,11 +589,11 @@ def test_nested_ai_pipeline_replenishes_before_upstream_eof(tmp_path, monkeypatc
 
     def gate(kind, request):
         document = _extract_document(_message_content(request))
-        if request.get("logprobs") and document == "row-11":
+        if _completion_transport(request) == "boolean" and document == "row-11":
             upstream_tail.set()
             if not release.wait(5):
                 raise TimeoutError("test did not release upstream tail")
-        elif not request.get("logprobs") and document == "row-2":
+        elif _completion_transport(request) == "free" and document == "row-2":
             downstream_row.set()
 
     mock = _StubBackedServer(ask=YesAsk(), reject_request=gate, delay=0.02)
