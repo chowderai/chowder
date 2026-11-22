@@ -542,6 +542,9 @@ class Engine:
         # Map object-store authority to credential fingerprint. Re-register on rotation;
         # unchanged credentials skip the rebuild.
         self._native_stores_registered: dict[str, str] = {}
+        from chowder.engine._s3 import S3Access
+
+        self._s3_access = S3Access()
         # Temp-registration leases: name -> (live-result count, captured-object identity).
         # Results sharing one in-scope name share ONE registration (refcounted);
         # see _lease_input. Ordinary inputs are held strongly so identity comparison remains sound;
@@ -749,7 +752,7 @@ class Engine:
         # RowBudget used when WHERE blocks LIMIT pushdown; it also captures only leaf values.
         budget_factory = partial(RowBudget, 0, growable=True)
         self._session: Any = ChowderSession(
-            source_registry=SourceRegistry(backend),
+            source_registry=SourceRegistry(backend, self._s3_access),
             ai_functions=ai_functions,
             budget_factory=budget_factory,
             result_cache=self._result_cache,
@@ -941,10 +944,18 @@ class Engine:
             stores_by_authority.setdefault(authority, store_uri)
 
         for authority, store_uri in sorted(stores_by_authority.items()):
-            # Resolve creds PER QUERY (the same freshness the blob path pays per provider build)
-            # and once per authority, then re-register only when they actually changed — rotation
-            # propagates, an unchanged chain skips the store rebuild.
-            config = _resolve_remote_config(store_uri)
+            # Check credentials per query and authority, then re-register on changes. Only a
+            # missing-credential result is briefly cached; resolved credentials stay fresh.
+            if store_uri.startswith("s3://"):
+                readers = [
+                    READ_FN_BY_KIND[kind]
+                    for kind in sorted(NATIVE_KINDS)
+                    if store_uri in _native_source_uris(query, frozenset({kind}))
+                ]
+                with self._s3_access.scope(" / ".join(readers) or "S3 source"):
+                    config = _resolve_remote_config(store_uri)
+            else:
+                config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
             if self._native_stores_registered.get(authority) == fp:
                 continue

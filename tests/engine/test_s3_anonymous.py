@@ -1,0 +1,392 @@
+"""S3 signing policy and client-owned unsigned reads, without AWS or model downloads."""
+
+from __future__ import annotations
+
+import io
+import logging
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import chowder
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from chowder.engine import _backends, _s3
+from PIL import Image
+
+from tests.arrow.test_media_stream import wav_bytes
+from tests.test_display_documents import _ONE_PAGE_PDF
+
+
+@pytest.fixture
+def clean_aws(monkeypatch, tmp_path):
+    for key in list(os.environ):
+        if key.startswith("AWS_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+
+def test_forced_anonymous_never_resolves_credentials(clean_aws, monkeypatch):
+    monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "a-partial-credential")
+    monkeypatch.setattr(
+        _backends, "_aws_creds_from_botocore", lambda: pytest.fail("credential discovery")
+    )
+    assert _backends._aws_config() == {
+        "aws_skip_signature": "true",
+        "chowder_s3_anonymous": "forced",
+    }
+
+
+@pytest.mark.parametrize("failure", ["sso", "profile", "partial"])
+def test_provider_failures_never_become_anonymous(clean_aws, monkeypatch, failure):
+    from botocore.exceptions import (
+        PartialCredentialsError,
+        ProfileNotFound,
+        UnauthorizedSSOTokenError,
+    )
+
+    error = {
+        "sso": UnauthorizedSSOTokenError(),
+        "profile": ProfileNotFound(profile="missing"),
+        "partial": PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
+    }[failure]
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", fail)
+    with _s3.S3Access().scope("read_images"), pytest.raises(type(error)) as caught:
+        _backends._resolve_remote_config("s3://bucket/key.jpg")
+    assert caught.value is error
+    assert caught.value.__notes__ == ["S3 reader: read_images"]
+
+
+def test_negative_lookup_expires_and_environment_changes_are_immediate(clean_aws, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(_s3, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    calls = []
+    result = [None]
+
+    def lookup():
+        calls.append(True)
+        return result[0]
+
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", lookup)
+    access = _s3.S3Access()
+    with access.scope("read_images"):
+        assert _backends._aws_config()["aws_skip_signature"] == "true"
+        assert _backends._aws_config()["aws_skip_signature"] == "true"
+        assert len(calls) == 1
+        result[0] = {"aws_access_key_id": "profile", "aws_secret_access_key": "secret"}
+        clock[0] = 61
+        assert _backends._aws_config() == result[0]
+        result[0] = None
+        assert _backends._aws_config()["aws_skip_signature"] == "true"
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "env")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+        assert _backends._aws_config() == {}
+
+
+def test_new_profile_file_invalidates_negative_lookup(clean_aws, monkeypatch, tmp_path):
+    calls = []
+
+    def lookup():
+        calls.append(True)
+        return None
+
+    access = _s3.S3Access()
+    access.credentials(lookup)
+    (tmp_path / "credentials").write_text("[default]\n")
+    access.credentials(lookup)
+    assert len(calls) == 2
+
+
+def test_anonymous_logs_once_per_engine_bucket_and_mode(clean_aws, monkeypatch, caplog):
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", lambda: None)
+    access = _s3.S3Access()
+    with caplog.at_level(logging.INFO, logger="chowder.engine._s3"), access.scope("read_images"):
+        for _ in range(3):
+            _backends._resolve_remote_config("s3://bucket/private-key.jpg")
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+        _backends._resolve_remote_config("s3://bucket/other-key.jpg")
+    assert len(caplog.records) == 2
+    assert "No AWS credentials found" in caplog.records[0].message
+    assert "AWS_SKIP_SIGNATURE=true" in caplog.records[1].message
+    assert "private-key" not in caplog.text
+    assert "other-key" not in caplog.text
+
+
+def test_unavailable_imds_total_lookup_is_bounded(clean_aws, monkeypatch):
+    """Exercise botocore's real default token + role timeouts, not a mocked None."""
+    release = threading.Event()
+    calls = []
+
+    class IMDS(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path)
+            release.wait(5)
+            self.close_connection = True
+
+        do_PUT = do_GET
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), IMDS)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "false")
+    monkeypatch.setenv(
+        "AWS_EC2_METADATA_SERVICE_ENDPOINT", f"http://127.0.0.1:{server.server_port}"
+    )
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    start = time.monotonic()
+    try:
+        assert _backends._aws_creds_from_botocore() is None
+        assert time.monotonic() - start < 4.5
+        assert 1 <= len(calls) <= 3
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_explicit_imds_configuration_is_preserved(clean_aws, monkeypatch):
+    import botocore.session
+
+    monkeypatch.setenv("AWS_METADATA_SERVICE_TIMEOUT", "7")
+    monkeypatch.setenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "4")
+    session = botocore.session.Session()
+    monkeypatch.setattr(botocore.session, "Session", lambda: session)
+    assert _backends._aws_creds_from_botocore() is None
+    assert session.get_config_variable("metadata_service_timeout") == 7
+    assert session.get_config_variable("metadata_service_num_attempts") == 4
+
+
+@pytest.fixture
+def s3_peer(clean_aws, monkeypatch):
+    """A public-object S3 endpoint: no ListBucket permission, with real range responses."""
+    image = io.BytesIO()
+    Image.new("RGB", (16, 12), "red").save(image, format="JPEG")
+    parquet = io.BytesIO()
+    pq.write_table(pa.table({"v": [1, 2]}), parquet)
+    objects = {
+        "/bucket/image.jpg": image.getvalue(),
+        "/bucket/data.parquet": parquet.getvalue(),
+        "/bucket/doc.pdf": _ONE_PAGE_PDF.read_bytes(),
+        "/bucket/audio.wav": wav_bytes(10),
+    }
+    requests = []
+
+    class S3(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(
+                (self.command, self.path, {k.lower(): v for k, v in self.headers.items()})
+            )
+            payload = objects.get(self.path)
+            if self.path.startswith("/bucket?list-type=2&prefix=listable-prefix%2F"):
+                payload = b"""<?xml version="1.0" encoding="UTF-8"?>
+                <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                  <Name>bucket</Name><IsTruncated>false</IsTruncated>
+                  <Contents><Key>listable-prefix/image.jpg</Key>
+                  <LastModified>2026-11-22T00:00:00.000Z</LastModified>
+                  <ETag>"fixture"</ETag><Size>100</Size></Contents>
+                </ListBucketResult>"""
+            if payload is None:
+                self.send_response(404 if "missing" in self.path else 403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            size = len(payload)
+            start, end = 0, size - 1
+            range_header = self.headers.get("Range")
+            if range_header:
+                first, last = range_header.removeprefix("bytes=").split("-")
+                if first:
+                    start, end = int(first), min(int(last), end) if last else end
+                else:
+                    start = max(0, size - int(last))
+                payload = payload[start : end + 1]
+            self.send_response(206 if range_header else 200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Last-Modified", "Sun, 22 Nov 2026 00:00:00 GMT")
+            self.send_header("ETag", '"fixture"')
+            if range_header:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), S3)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("AWS_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("AWS_ALLOW_HTTP", "true")
+    try:
+        yield requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    "reader,key,projection",
+    [
+        ("read_images", "image.jpg", "source, format, width, height"),
+        ("read_parquet", "data.parquet", "v"),
+        ("read_documents", "doc.pdf", "source, page_count"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["fallback", "forced", "forced_partial", "signed"])
+def test_public_objects_sign_only_when_credentials_are_selected(
+    s3_peer, monkeypatch, reader, key, projection, mode
+):
+    if mode in {"forced", "forced_partial", "signed"}:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "TESTACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "TESTSECRET")
+    if mode.startswith("forced"):
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+    if mode == "forced_partial":
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    with chowder.Engine() as engine:
+        rows = engine.sql(
+            f"SELECT {projection} FROM {reader}('s3://bucket/{key}')"
+        ).to_arrow_table()
+    assert rows.num_rows == (2 if reader == "read_parquet" else 1)
+    assert s3_peer
+    assert all(("authorization" in headers) == (mode == "signed") for _, _, headers in s3_peer)
+    assert not any("?list-type=" in path for _, path, _ in s3_peer)
+
+
+@pytest.mark.parametrize(
+    "reader,extension",
+    [("read_images", "jpg"), ("read_parquet", "parquet"), ("read_documents", "pdf")],
+)
+@pytest.mark.parametrize("forced", [False, True])
+def test_private_objects_explain_anonymous_mode(s3_peer, monkeypatch, reader, extension, forced):
+    if forced:
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+    message = "forced anonymous access" if forced else "No AWS credentials found"
+    with chowder.Engine() as engine, pytest.raises(Exception, match=message) as error:
+        engine.sql(f"SELECT * FROM {reader}('s3://bucket/private.{extension}')").to_arrow_table()
+    assert reader in str(error.value)
+    assert "aws sso login" in str(error.value)
+    assert "read_documents" not in str(error.value) or reader == "read_documents"
+
+
+def test_existing_engine_switches_between_anonymous_signed_and_forced(s3_peer, monkeypatch):
+    query = "SELECT v FROM read_parquet('s3://bucket/data.parquet')"
+    with chowder.Engine() as engine:
+        assert engine.sql(query).to_arrow_table().num_rows == 2
+        assert all("authorization" not in headers for _, _, headers in s3_peer)
+        s3_peer.clear()
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "NEWACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "NEWSECRET")
+        assert engine.sql(query).to_arrow_table().num_rows == 2
+        assert s3_peer and all("authorization" in headers for _, _, headers in s3_peer)
+        s3_peer.clear()
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+        assert engine.sql(query).to_arrow_table().num_rows == 2
+        assert s3_peer and all("authorization" not in headers for _, _, headers in s3_peer)
+
+
+def test_missing_objects_keep_not_found_diagnostic(s3_peer):
+    from chowder._native import RemoteSource
+
+    source = RemoteSource(
+        "s3://bucket/missing.jpg", _backends._resolve_remote_config("s3://bucket/missing.jpg")
+    )
+    with pytest.raises(OSError, match=r"(?i)(not found|404)") as error:
+        source.head("s3://bucket/missing.jpg")
+    assert "anonymous access" not in str(error.value)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_directory_prefix_does_not_require_getobject_permission(s3_peer, monkeypatch, signed):
+    from chowder._native import RemoteSource
+
+    if signed:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    uri = "s3://bucket/listable-prefix"
+    assert RemoteSource.is_dir(uri, _backends._resolve_remote_config(uri))
+
+
+@pytest.mark.parametrize("mode", ["signed", "fallback", "forced"])
+def test_remote_media_reads_s3_on_client_and_sends_no_aws_credentials(
+    s3_peer, monkeypatch, tmp_path, mode
+):
+    from chowder.engine._flight import ChowderFlightServer
+
+    if mode != "fallback":
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "CLIENTACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "CLIENTSECRET")
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "CLIENTTOKEN")
+    if mode == "forced":
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+    seen = []
+    server = ChowderFlightServer("grpc://127.0.0.1:0")
+    original = server._media_observer
+
+    def observe(request):
+        seen.append(request)
+        return original(request)
+
+    monkeypatch.setattr(server, "_media_observer", observe)
+    try:
+        with chowder.Engine(
+            location=f"grpc://127.0.0.1:{server.port}", cache_dir=str(tmp_path / "cache")
+        ) as engine:
+            rows = engine.sql(
+                "SELECT window_number FROM read_audio('s3://bucket/audio.wav', 5)"
+            ).to_arrow_table()
+        assert rows.num_rows == 2
+        assert seen and s3_peer
+        assert all(("authorization" in headers) == (mode == "signed") for _, _, headers in s3_peer)
+        if mode == "signed":
+            assert any(
+                headers.get("x-amz-security-token") == "CLIENTTOKEN" for _, _, headers in s3_peer
+            )
+        serialized = repr(seen)
+        for credential in [
+            "CLIENTACCESS",
+            "CLIENTSECRET",
+            "CLIENTTOKEN",
+            "aws_access_key_id",
+            "aws_secret_access_key",
+            "aws_session_token",
+        ]:
+            assert credential not in serialized
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHOWDER_TEST_S3_PUBLIC") != "1", reason="opt-in live public S3 check"
+)
+@pytest.mark.parametrize("region", [None, "us-west-2"])
+def test_live_public_s3_image_without_credentials_or_region(clean_aws, monkeypatch, region):
+    if region is not None:
+        monkeypatch.setenv("AWS_REGION", region)
+    uri = "s3://amazon-berkeley-objects/images/original/1e/1e33b274.jpg"
+    with chowder.Engine() as engine:
+        row = (
+            engine.sql(f"SELECT width, height FROM read_images('{uri}')")
+            .to_arrow_table()
+            .to_pylist()
+        )
+    assert len(row) == 1
+    assert row[0]["width"] > 0 and row[0]["height"] > 0

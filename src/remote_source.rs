@@ -73,6 +73,24 @@ fn parse_key(raw: &str) -> PyResult<OsPath> {
     OsPath::parse(raw).map_err(|e| PyValueError::new_err(format!("invalid object key: {e}")))
 }
 
+fn access_denied(error: &object_store::Error) -> bool {
+    if matches!(error, object_store::Error::PermissionDenied { .. }) {
+        return true;
+    }
+    // Anonymous diagnostics retain a PermissionDenied I/O cause at the HTTP connector seam.
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
 /// The longest literal (wildcard-free) directory prefix of the bucket-relative glob, narrowing
 /// `ObjectStore::list`. E.g. `2024/reports/*.pdf` → `2024/reports/`; `*.pdf` → ``.
 fn list_prefix(key_glob: &str) -> String {
@@ -195,7 +213,9 @@ impl RemoteSource {
     /// first key. This is the object-store analog of `HfFileSystem.isdir` / a filesystem `is_dir`,
     /// so the Python bare-directory recursion (`read_documents('s3://b/dir/')`) can tell a folder
     /// (→ recursive read) from a single object (→ HEAD) by a real STAT, never a name heuristic. The
-    /// bucket root (empty key) is always a directory. No parse; the GIL is released for the wait.
+    /// bucket root (empty key) is always a directory. Literal S3 objects are checked with HEAD
+    /// first, allowing GetObject-only public access without ListBucket permission.
+    /// No parse; the GIL is released for the wait.
     #[staticmethod]
     #[pyo3(signature = (glob, config=None))]
     fn is_dir(
@@ -204,18 +224,36 @@ impl RemoteSource {
         config: Option<HashMap<String, String>>,
     ) -> PyResult<bool> {
         let config = config.unwrap_or_default();
-        let (store, _authority, key) = parse_glob(&glob, &config)?;
+        let (store, authority, key) = parse_glob(&glob, &config)?;
+        let literal_s3 = authority.starts_with("s3://") && !glob.ends_with('/');
         let key = key.trim_end_matches('/');
         if key.is_empty() {
             return Ok(true);
         }
         let prefix = parse_key(key)?;
         run_io(py, || async {
+            // A public object can grant GetObject without ListBucket. Stat a literal S3
+            // object first; only a missing object needs prefix discovery. Trailing-slash
+            // directories still list directly, preserving their metadata-only discovery.
+            let mut denied = None;
+            if literal_s3 {
+                match store.head(&prefix).await {
+                    Ok(_) => return Ok(false),
+                    Err(object_store::Error::NotFound { .. }) => {}
+                    // A directory prefix can allow ListBucket and reads of its children
+                    // without granting GetObject on the prefix itself. Preserve that path.
+                    Err(error) if access_denied(&error) => denied = Some(error),
+                    Err(error) => return Err(store_err(error)),
+                }
+            }
             let mut stream = store.list(Some(&prefix));
             match stream.next().await {
                 Some(Ok(_)) => Ok(true),
-                Some(Err(e)) => Err(store_err(e)),
-                None => Ok(false),
+                Some(Err(e)) => Err(store_err(denied.unwrap_or(e))),
+                None => match denied {
+                    Some(error) => Err(store_err(error)),
+                    None => Ok(false),
+                },
             }
         })
     }

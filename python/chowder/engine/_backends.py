@@ -24,6 +24,7 @@ from chowder.runtime._isolated_worker import run_isolated_worker
 
 if TYPE_CHECKING:
     from chowder.arrow._producer.shared import BlobSource
+    from chowder.engine._s3 import S3Access
     from chowder.reader_config import ReaderConfig
 
 _log = logging.getLogger(__name__)
@@ -126,8 +127,11 @@ class SourceRegistry:
     never the ``Engine`` — so the Rust session capturing it can't form the Engine cycle (see the
     module cycle note)."""
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, backend: Backend, s3_access: S3Access | None = None) -> None:
+        from chowder.engine._s3 import S3Access
+
         self._backend = backend
+        self._s3_access = s3_access if s3_access is not None else S3Access()
         # Most explicit HF files resolve to the same host/revision/path URL spelling. Cache
         # that pure mapping for this Engine session so Relation construction, explain(), and
         # related queries do not repeatedly invoke HfFileSystem listing. Object metadata is still
@@ -142,7 +146,10 @@ class SourceRegistry:
     def make(self, kind: str, glob: str, window_s: float | None = None) -> Any:
         # ``window_s`` is the read_videos/read_audio sampling window in seconds (None → default);
         # ignored by document/image. Passed for every kind so the Rust seam stays uniform.
-        return self._backend.make_provider(kind, glob, window_s)
+        from chowder.arrow._source_kinds import READ_FN_BY_KIND
+
+        with self._s3_access.scope(READ_FN_BY_KIND[kind]):
+            return self._backend.make_provider(kind, glob, window_s)
 
     def resolve_hf_source(self, kind: str, glob: str) -> list[str]:
         """Resolve a ``hf://`` glob for ``kind`` (datasets or buckets) to its files' https resolve
@@ -177,7 +184,8 @@ class SourceRegistry:
         DataFusion opens and streams the bytes natively without re-statting every discovered object;
         the identity fields pin those reads to the object observed here.
         """
-        return _resolve_native_text_source(glob)
+        with self._s3_access.scope("read_text"):
+            return _resolve_native_text_source(glob)
 
 
 def _aws_creds_from_botocore() -> dict[str, str] | None:
@@ -193,6 +201,31 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
     import botocore.session  # type: ignore[import-untyped]
 
     session = botocore.session.Session()
+    # Only an unavailable IMDS endpoint means "no instance credentials". Other provider
+    # failures (SSO, assume-role, credential_process, partial credentials) must stay actionable.
+    from botocore.exceptions import (  # type: ignore[import-untyped]
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        ProxyConnectionError,
+        ReadTimeoutError,
+    )
+
+    for provider in session.get_component("credential_provider").providers:
+        if provider.METHOD == "iam-role":
+            load = provider.load
+
+            def load_instance_credentials(load: Any = load) -> Any:
+                try:
+                    return load()
+                except (
+                    ConnectTimeoutError,
+                    EndpointConnectionError,
+                    ProxyConnectionError,
+                    ReadTimeoutError,
+                ):
+                    return None
+
+            provider.load = load_instance_credentials
     creds = session.get_credentials()
     if creds is None:
         return None
@@ -217,39 +250,60 @@ def _resolve_remote_config(glob: str) -> dict[str, str]:
 
     Per-backend, by *who can resolve what* (object_store reads env creds for all; the CLI/profile
     login differs):
-    - ``s3://`` — object_store does NOT read ``~/.aws``; botocore bridges the profile/SSO chain
-      (clear error if absent). See :func:`_aws_config`.
+    - ``s3://`` — botocore bridges the profile/SSO chain; a missing credential result selects
+      unsigned access, while provider failures remain errors. See :func:`_aws_config`.
     - ``az://`` etc. — object_store uses ``az login`` only with ``azure_use_azure_cli``, flipped on
       when the CLI is present. See :func:`_azure_config`.
     - ``gs://`` — object_store reads gcloud ADC (well-known file + GOOGLE_*) natively → empty.
     - ``http(s)`` / local — no creds."""
     if glob.startswith("s3://"):
-        return _aws_config()
+        from chowder.engine._s3 import current
+
+        context = current()
+        try:
+            config = _aws_config()
+        except Exception as error:
+            if context is None:
+                raise
+            error.add_note(f"S3 reader: {context[1]}")
+            raise
+        mode = config.get("chowder_s3_anonymous")
+        if mode is not None and context is not None:
+            access, reader = context
+            config = {**config, "chowder_s3_reader": reader}
+            access.note("/".join(glob.split("/", 3)[:3]), mode)
+        return config
     if glob.startswith(_AZURE_SCHEMES):
         return _azure_config()
     return {}
 
 
 def _aws_config() -> dict[str, str]:
-    """object_store S3 credential config: env creds (read natively → empty) or botocore's full chain
-    (profile/SSO/role). A no-creds / no-botocore case is a clear, immediate error — not the slow
-    IMDS-probe storm object_store falls into."""
+    """Use the credential chain, or explicitly disable signing when it finds nothing."""
+    from chowder.engine._s3 import current
+
+    skip = os.environ.get("AWS_SKIP_SIGNATURE", "false").lower()
+    if skip not in {"true", "false", "1", "0"}:
+        raise ValueError("AWS_SKIP_SIGNATURE must be true or false")
+    if skip in {"true", "1"}:
+        return {"aws_skip_signature": "true", "chowder_s3_anonymous": "forced"}
     if os.environ.get("AWS_ACCESS_KEY_ID"):
         return {}
     try:
-        resolved = _aws_creds_from_botocore()
+        context = current()
+        resolved = (
+            context[0].credentials(_aws_creds_from_botocore)
+            if context is not None
+            else _aws_creds_from_botocore()
+        )
     except ModuleNotFoundError as e:
         raise RuntimeError(
-            "read_documents: no AWS credentials in the environment, and botocore isn't installed "
+            "No AWS credentials in the environment, and botocore isn't installed "
             "to resolve your ~/.aws profile / SSO / instance role. `pip install boto3`, or export "
             "AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY."
         ) from e
     if resolved is None:
-        raise RuntimeError(
-            "read_documents: no AWS credentials found (checked env, ~/.aws profile, SSO, IMDS). "
-            "Run `aws configure` or `aws sso login`, or set AWS_ACCESS_KEY_ID + "
-            "AWS_SECRET_ACCESS_KEY, then retry."
-        )
+        return {"aws_skip_signature": "true", "chowder_s3_anonymous": "fallback"}
     return resolved
 
 
@@ -575,8 +629,8 @@ def _build_object_store_provider(
     # by normalizing it to object_store's native `abfss://container@account…` form. ``to_source``
     # maps each object's URI back to the user's form for the ``source`` column.
     glob, to_source = _normalize_azure_uri(glob)
-    # Resolve credentials eagerly (plan time): a profile/SSO setup just works, and a true no-creds
-    # case raises a clean error HERE — at engine.sql(...) — not as a slow IMDS storm in execution.
+    # Resolve credentials at plan time: profiles/SSO reach the native store, while a missing
+    # result explicitly selects anonymous access without another native IMDS lookup.
     # The resolved config is passed EXPLICITLY to the store (no os.environ mutation).
     config = _resolve_remote_config(glob)
     from chowder.arrow._source_kinds import DOCUMENT_EXTS
