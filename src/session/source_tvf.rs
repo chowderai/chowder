@@ -195,7 +195,7 @@ fn build_native_listing_table(
     glob: &str,
 ) -> DFResult<Arc<dyn TableProvider>> {
     use datafusion::arrow::datatypes::Schema;
-    use datafusion::datasource::listing::{ListingOptions, ListingTable, ListingTableConfig};
+    use datafusion::datasource::listing::{ListingOptions, ListingTable};
     use datafusion::datasource::MemTable;
 
     if kind == "text" {
@@ -241,51 +241,7 @@ fn build_native_listing_table(
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
-        let out: DFResult<Option<ListingTableConfig>> = async {
-            let urls = if check_glob {
-                let urls = filter_native_tabular_directory(&state, &kind, urls).await?;
-                let mut any_files = false;
-                for url in &urls {
-                    let store = state.runtime_env().object_store(url.object_store())?;
-                    let mut files = url.list_all_files(&state, store.as_ref(), "").await?;
-                    if files.next().await.transpose()?.is_some() {
-                        any_files = true;
-                        break;
-                    }
-                }
-                if !any_files {
-                    return Ok(None);
-                }
-                urls
-            } else {
-                urls
-            };
-            // DataFusion's config inference only examines the first path. A directory resolves
-            // to explicit files, so infer over all of them, including both JSON extensions.
-            let schema = if check_glob && urls.len() > 1 {
-                let store = state.runtime_env().object_store(urls[0].object_store())?;
-                let mut files = Vec::new();
-                for url in &urls {
-                    files.extend(
-                        url.list_all_files(&state, store.as_ref(), "")
-                            .await?
-                            .try_collect::<Vec<_>>()
-                            .await?,
-                    );
-                }
-                files.retain(|file| file.size > 0);
-                Some(options.format.infer_schema(&state, &store, &files).await?)
-            } else {
-                None
-            };
-            let config =
-                ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
-            Ok(Some(match schema {
-                Some(schema) => config.with_schema(schema),
-                None => config.infer_schema(&state).await?,
-            }))
-        }
-        .await;
+        let out = infer_native_tabular_config(&state, &kind, urls, check_glob, options).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -318,6 +274,57 @@ fn build_native_listing_table(
     }
 }
 
+struct SelectedTabularSource {
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    // A directory listing already supplies all metadata needed for schema inference. Keep it
+    // alongside the concrete scan URLs instead of issuing a HEAD for every selected file.
+    files: Option<Vec<object_store::ObjectMeta>>,
+}
+
+async fn infer_native_tabular_config(
+    state: &datafusion::execution::SessionState,
+    kind: &str,
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    check_glob: bool,
+    options: datafusion::datasource::listing::ListingOptions,
+) -> DFResult<Option<datafusion::datasource::listing::ListingTableConfig>> {
+    use datafusion::datasource::listing::ListingTableConfig;
+
+    let selected = if check_glob {
+        filter_native_tabular_directory(state, kind, urls).await?
+    } else {
+        SelectedTabularSource { urls, files: None }
+    };
+    let schema = if let Some(mut files) = selected.files {
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let store = state
+            .runtime_env()
+            .object_store(selected.urls[0].object_store())?;
+        // Match DataFusion's inference convention: an empty file does not contribute a schema.
+        files.retain(|file| file.size > 0);
+        Some(options.format.infer_schema(state, &store, &files).await?)
+    } else {
+        // Explicit files/globs and HF retain their existing resolution and inference behavior.
+        if check_glob {
+            let url = &selected.urls[0];
+            let store = state.runtime_env().object_store(url.object_store())?;
+            let mut files = url.list_all_files(state, store.as_ref(), "").await?;
+            if files.next().await.transpose()?.is_none() {
+                return Ok(None);
+            }
+        }
+        None
+    };
+    let config =
+        ListingTableConfig::new_with_multi_paths(selected.urls).with_listing_options(options);
+    Ok(Some(match schema {
+        Some(schema) => config.with_schema(schema),
+        None => config.infer_schema(state).await?,
+    }))
+}
+
 /// Select extensions only for bare directories, including DataFusion's fallback from a missing
 /// object to a directory prefix. Resolve directories to explicit files so the scanning session's
 /// default (ignore subdirectories) cannot discard nested matches. Explicit files/globs keep their
@@ -327,18 +334,18 @@ async fn filter_native_tabular_directory(
     state: &datafusion::execution::SessionState,
     kind: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
-) -> DFResult<Vec<datafusion::datasource::listing::ListingTableUrl>> {
+) -> DFResult<SelectedTabularSource> {
     use datafusion::datasource::listing::ListingTableUrl;
     use object_store::ObjectStoreExt;
 
     let url = &urls[0]; // Non-HF resolution always returns one URL.
     if url.get_glob().is_some() {
-        return Ok(urls);
+        return Ok(SelectedTabularSource { urls, files: None });
     }
     if !url.is_collection() {
         let store = state.runtime_env().object_store(url.object_store())?;
         match store.head(url.prefix()).await {
-            Ok(_) => return Ok(urls), // Explicit file, regardless of its extension.
+            Ok(_) => return Ok(SelectedTabularSource { urls, files: None }), // Explicit file.
             Err(object_store::Error::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
         }
@@ -361,6 +368,7 @@ async fn filter_native_tabular_directory(
         .list_all_files(&directory_state, store.as_ref(), "")
         .await?;
     let mut selected = Vec::new();
+    let mut metadata = Vec::new();
     while let Some(file) = files.try_next().await? {
         if !file.location.extension().is_some_and(|extension| {
             extensions
@@ -385,8 +393,12 @@ async fn filter_native_tabular_directory(
             .clear()
             .extend(file.location.as_ref().split('/'));
         selected.push(ListingTableUrl::try_new(file_url, None)?);
+        metadata.push(file);
     }
-    Ok(selected)
+    Ok(SelectedTabularSource {
+        urls: selected,
+        files: Some(metadata),
+    })
 }
 
 /// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
@@ -799,7 +811,7 @@ mod native_source_url_tests {
                 .await
                 .unwrap();
                 let mut found = Vec::new();
-                for url in urls {
+                for url in urls.urls {
                     let files = url
                         .list_all_files(&state, store.as_ref(), "")
                         .await
@@ -832,7 +844,8 @@ mod native_source_url_tests {
                 assert_eq!(
                     filter_native_tabular_directory(&state, kind, urls.clone())
                         .await
-                        .unwrap(),
+                        .unwrap()
+                        .urls,
                     urls,
                 );
             }
@@ -888,6 +901,181 @@ mod native_source_url_tests {
         .unwrap();
         assert!(url.get_glob().is_none());
         assert_eq!(url.get_url().path(), "/run.mcap");
+    }
+}
+
+#[cfg(test)]
+mod tabular_directory_metadata_tests {
+    use super::*;
+    use datafusion::arrow::{
+        array::{ArrayRef, Int64Array},
+        record_batch::RecordBatch,
+    };
+    use datafusion::datasource::listing::ListingOptions;
+    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::prelude::SessionContext;
+    use futures::stream::BoxStream;
+    use object_store::{memory::InMemory, path::Path, *};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct CountedStore {
+        inner: InMemory,
+        heads: AtomicUsize,
+        lists: AtomicUsize,
+    }
+
+    impl fmt::Display for CountedStore {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "counted store")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for CountedStore {
+        async fn put_opts(
+            &self,
+            path: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.inner.put_opts(path, payload, opts).await
+        }
+        async fn put_multipart_opts(
+            &self,
+            path: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(path, opts).await
+        }
+        async fn get_opts(&self, path: &Path, opts: GetOptions) -> object_store::Result<GetResult> {
+            if opts.head {
+                self.heads.fetch_add(1, Ordering::Relaxed);
+                return Err(object_store::Error::Generic {
+                    store: "counted",
+                    source: "directory inference must reuse listed metadata".into(),
+                });
+            }
+            self.inner.get_opts(path, opts).await
+        }
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.lists.fetch_add(1, Ordering::Relaxed);
+            self.inner.list(prefix)
+        }
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            opts: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, opts).await
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_schema_inference_reuses_metadata_for_zero_one_and_many_files() {
+        for kind in ["csv", "json", "parquet"] {
+            let payload = match kind {
+                "csv" => bytes::Bytes::from_static(b"v\n1\n"),
+                "json" => bytes::Bytes::from_static(b"{\"v\":1}\n"),
+                _ => {
+                    let batch = RecordBatch::try_from_iter([(
+                        "v",
+                        Arc::new(Int64Array::from(vec![1])) as ArrayRef,
+                    )])
+                    .unwrap();
+                    let mut buffer = Vec::new();
+                    let mut writer =
+                        ArrowWriter::try_new(&mut buffer, batch.schema(), None).unwrap();
+                    writer.write(&batch).unwrap();
+                    writer.close().unwrap();
+                    bytes::Bytes::from(buffer)
+                }
+            };
+            for count in [0, 1, 40] {
+                let store = Arc::new(CountedStore::default());
+                for index in 0..count {
+                    let extension = if kind == "json" && index % 2 == 1 {
+                        "jsonl"
+                    } else {
+                        kind
+                    };
+                    let path = Path::from(format!("folder/nested/{index}.{extension}"));
+                    store
+                        .inner
+                        .put(&path, payload.clone().into())
+                        .await
+                        .unwrap();
+                }
+                // Inference must ignore unrelated and empty files just as DataFusion does.
+                store
+                    .inner
+                    .put(
+                        &Path::from("folder/notes.txt"),
+                        bytes::Bytes::from_static(b"invalid").into(),
+                    )
+                    .await
+                    .unwrap();
+                if count > 1 {
+                    store
+                        .inner
+                        .put(
+                            &Path::from(format!("folder/empty.{kind}")),
+                            bytes::Bytes::new().into(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                let ctx = SessionContext::new();
+                ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+                let options =
+                    ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension("");
+                let config = infer_native_tabular_config(
+                    &ctx.state(),
+                    kind,
+                    vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
+                    true,
+                    options,
+                )
+                .await
+                .unwrap();
+                if count == 0 {
+                    assert!(config.is_none());
+                } else {
+                    assert!(config
+                        .unwrap()
+                        .file_schema
+                        .unwrap()
+                        .field_with_name("v")
+                        .is_ok());
+                }
+                assert_eq!(
+                    store.heads.load(Ordering::Relaxed),
+                    0,
+                    "{kind}: {count} files"
+                );
+                assert_eq!(
+                    store.lists.load(Ordering::Relaxed),
+                    1,
+                    "{kind}: {count} files"
+                );
+            }
+        }
     }
 }
 
