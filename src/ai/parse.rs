@@ -364,8 +364,8 @@ impl InferParsed {
         }
     }
 
-    /// Output failures are never cacheable. When confidence is requested, it must succeed too;
-    /// an intentionally unscored output remains cacheable without a score.
+    /// Output failures are never cacheable. Generative inference always requires successful
+    /// confidence scoring before cache admission.
     pub(crate) fn is_cacheable(&self, confidence_required: bool) -> bool {
         !self.truncated
             && self.output_json.is_some()
