@@ -8,7 +8,6 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 
 import chowder
 import pyarrow as pa
@@ -43,6 +42,51 @@ def test_forced_anonymous_never_resolves_credentials(clean_aws, monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["true", "1", "on", "yes", "y", "TRUE", "YES", "false", "0", "off", "no", "n", "OFF", "NO"],
+)
+def test_skip_signature_accepts_object_store_boolean_spellings(clean_aws, monkeypatch, value):
+    from chowder._display._document_sources import _preview_remote_config
+
+    monkeypatch.setenv("AWS_SKIP_SIGNATURE", value)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    monkeypatch.setattr(
+        _backends, "_aws_creds_from_botocore", lambda: pytest.fail("credential chain")
+    )
+    config = _preview_remote_config("s3://bucket/doc.pdf")
+    forced = value.lower() in {"true", "1", "on", "yes", "y"}
+    assert config["aws_skip_signature"] == ("true" if forced else "false")
+    assert (config.get("chowder_s3_anonymous") == "forced") == forced
+
+
+@pytest.mark.parametrize("value", ["", "not-a-boolean"])
+def test_invalid_skip_signature_remains_a_configuration_error_and_preview_is_bounded(
+    clean_aws, monkeypatch, value
+):
+    from chowder._display._document_sources import _preview_remote_config
+
+    monkeypatch.setenv("AWS_SKIP_SIGNATURE", value)
+    with pytest.raises(ValueError, match="AWS_SKIP_SIGNATURE"):
+        _backends._aws_config()
+    with pytest.raises(OSError, match="remote source credentials unavailable"):
+        _preview_remote_config("s3://bucket/doc.pdf")
+
+
+@pytest.mark.parametrize("forced", [False, True])
+def test_anonymous_access_retains_profile_region(clean_aws, monkeypatch, tmp_path, forced):
+    (tmp_path / "config").write_text("[default]\nregion = ap-southeast-2\n")
+    if forced:
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "yes")
+        monkeypatch.setattr(
+            _backends, "_aws_creds_from_botocore", lambda: pytest.fail("credential chain")
+        )
+    assert _backends._aws_config()["aws_region"] == "ap-southeast-2"
+    monkeypatch.setenv("AWS_REGION", "eu-west-1")
+    assert _backends._aws_config()["aws_region"] == "eu-west-1"
+
+
 @pytest.mark.parametrize("failure", ["sso", "profile", "partial"])
 def test_provider_failures_never_become_anonymous(clean_aws, monkeypatch, failure):
     from botocore.exceptions import (
@@ -67,9 +111,9 @@ def test_provider_failures_never_become_anonymous(clean_aws, monkeypatch, failur
     assert caught.value.__notes__ == ["S3 reader: read_images"]
 
 
-def test_negative_lookup_expires_and_environment_changes_are_immediate(clean_aws, monkeypatch):
-    clock = [0.0]
-    monkeypatch.setattr(_s3, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+def test_missing_credentials_are_retried_next_query(clean_aws, monkeypatch):
+    execution = [1]
+    monkeypatch.setattr(_s3, "_execution_id", lambda: execution[0])
     calls = []
     result = [None]
 
@@ -84,7 +128,7 @@ def test_negative_lookup_expires_and_environment_changes_are_immediate(clean_aws
         assert _backends._aws_config()["aws_skip_signature"] == "true"
         assert len(calls) == 1
         result[0] = {"aws_access_key_id": "profile", "aws_secret_access_key": "secret"}
-        clock[0] = 61
+        execution[0] = 2
         assert _backends._aws_config() == result[0]
         result[0] = None
         assert _backends._aws_config()["aws_skip_signature"] == "true"
@@ -94,6 +138,7 @@ def test_negative_lookup_expires_and_environment_changes_are_immediate(clean_aws
 
 
 def test_new_profile_file_invalidates_negative_lookup(clean_aws, monkeypatch, tmp_path):
+    monkeypatch.setattr(_s3, "_execution_id", lambda: 1)
     calls = []
 
     def lookup():
@@ -105,6 +150,37 @@ def test_new_profile_file_invalidates_negative_lookup(clean_aws, monkeypatch, tm
     (tmp_path / "credentials").write_text("[default]\n")
     access.credentials(lookup)
     assert len(calls) == 2
+
+
+def test_slow_credential_provider_does_not_block_another_query(clean_aws, monkeypatch):
+    monkeypatch.setattr(_s3, "_execution_id", threading.get_ident)
+    access = _s3.S3Access()
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow():
+        def lookup():
+            entered.set()
+            release.wait(5)
+            return None
+
+        access.credentials(lookup)
+
+    def fast():
+        access.credentials(lambda: {"aws_access_key_id": "role", "aws_secret_access_key": "secret"})
+        finished.set()
+
+    first = threading.Thread(target=slow)
+    second = threading.Thread(target=fast)
+    first.start()
+    try:
+        assert entered.wait(2)
+        second.start()
+        assert finished.wait(2), "a different query was blocked by the credential bookkeeping lock"
+    finally:
+        release.set()
+        first.join(5)
+        if second.ident is not None:
+            second.join(5)
 
 
 def test_anonymous_logs_once_per_engine_bucket_and_mode(clean_aws, monkeypatch, caplog):
@@ -180,6 +256,9 @@ def s3_peer(clean_aws, monkeypatch):
     objects = {
         "/bucket/image.jpg": image.getvalue(),
         "/bucket/data.parquet": parquet.getvalue(),
+        "/bucket/data.csv": b"v\n1\n2\n",
+        "/bucket/listable-prefix": b"marker object",
+        "/bucket/listable-prefix/image.jpg": image.getvalue(),
         "/bucket/doc.pdf": _ONE_PAGE_PDF.read_bytes(),
         "/bucket/audio.wav": wav_bytes(10),
     }
@@ -192,13 +271,13 @@ def s3_peer(clean_aws, monkeypatch):
             )
             payload = objects.get(self.path)
             if self.path.startswith("/bucket?list-type=2&prefix=listable-prefix%2F"):
-                payload = b"""<?xml version="1.0" encoding="UTF-8"?>
+                payload = f"""<?xml version="1.0" encoding="UTF-8"?>
                 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
                   <Name>bucket</Name><IsTruncated>false</IsTruncated>
                   <Contents><Key>listable-prefix/image.jpg</Key>
                   <LastModified>2026-11-22T00:00:00.000Z</LastModified>
-                  <ETag>"fixture"</ETag><Size>100</Size></Contents>
-                </ListBucketResult>"""
+                  <ETag>"fixture"</ETag><Size>{len(image.getvalue())}</Size></Contents>
+                </ListBucketResult>""".encode()
             if payload is None:
                 self.send_response(404 if "missing" in self.path else 403)
                 self.send_header("Content-Length", "0")
@@ -268,7 +347,8 @@ def test_public_objects_sign_only_when_credentials_are_selected(
     assert rows.num_rows == (2 if reader == "read_parquet" else 1)
     assert s3_peer
     assert all(("authorization" in headers) == (mode == "signed") for _, _, headers in s3_peer)
-    assert not any("?list-type=" in path for _, path, _ in s3_peer)
+    if reader == "read_parquet":
+        assert not any("?list-type=" in path for _, path, _ in s3_peer)
 
 
 @pytest.mark.parametrize(
@@ -303,6 +383,108 @@ def test_existing_engine_switches_between_anonymous_signed_and_forced(s3_peer, m
         assert s3_peer and all("authorization" not in headers for _, _, headers in s3_peer)
 
 
+def test_alternating_native_readers_reuse_bucket_store(s3_peer):
+    class SessionProxy:
+        def __init__(self, inner):
+            self.inner = inner
+            self.registrations = []
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def register_object_store(self, uri, config):
+            self.registrations.append((uri, config))
+            return self.inner.register_object_store(uri, config)
+
+    with chowder.Engine() as engine:
+        session = SessionProxy(engine._session)
+        engine._session = session
+        for kind in ["csv", "parquet", "csv"]:
+            assert (
+                engine.sql(f"SELECT v FROM read_{kind}('s3://bucket/data.{kind}')")
+                .to_arrow_table()
+                .num_rows
+                == 2
+            )
+        assert len(session.registrations) == 1
+        assert "chowder_s3_reader" not in session.registrations[0][1]
+
+
+@pytest.mark.parametrize("denied", ["csv", "parquet"])
+def test_join_denial_names_the_failing_reader(s3_peer, denied):
+    csv = "private.csv" if denied == "csv" else "data.csv"
+    parquet = "private.parquet" if denied == "parquet" else "data.parquet"
+    with (
+        chowder.Engine() as engine,
+        pytest.raises(Exception, match="No AWS credentials found") as error,
+    ):
+        engine.sql(
+            f"SELECT a.v FROM read_csv('s3://bucket/{csv}') a "
+            f"CROSS JOIN read_parquet('s3://bucket/{parquet}') b"
+        ).to_arrow_table()
+    assert f"read_{denied}:" in str(error.value)
+    other = "parquet" if denied == "csv" else "csv"
+    assert f"read_{other}: No AWS credentials found" not in str(error.value)
+
+
+def test_dataset_registration_uses_engine_scope_and_query_cache(clean_aws, monkeypatch, caplog):
+    from chowder.engine import _engine
+
+    monkeypatch.setattr(
+        _engine,
+        "_native_file_spec",
+        lambda _: (
+            ["bucket/a.parquet", "bucket/b.parquet"],
+            "s3",
+            "parquet",
+            "",
+            pa.schema([("v", pa.int64())]),
+            pa.schema([]),
+        ),
+    )
+    execution = [1]
+    monkeypatch.setattr(_s3, "_execution_id", lambda: execution[0])
+    lookups, labels, registrations = [], [], []
+
+    def lookup():
+        lookups.append(True)
+        return None
+
+    original = _backends._resolve_remote_config
+
+    def resolve(uri):
+        labels.append(_s3.current()[1])
+        return original(uri)
+
+    class Session:
+        def register_object_store(self, uri, config):
+            registrations.append((uri, config))
+
+        def register_listing(self, *args, **kwargs):
+            pass
+
+        def interrupt(self):
+            return 0
+
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", lookup)
+    monkeypatch.setattr(_backends, "_resolve_remote_config", resolve)
+    engine = object.__new__(_engine.Engine)
+    engine._s3_access = _s3.S3Access()
+    engine._native_stores_registered = {}
+    engine._session = Session()
+    with caplog.at_level(logging.INFO, logger="chowder.engine._s3"):
+        engine._register_dataset("first", object())
+        engine._register_dataset("second", object())
+    assert labels == ["dataset first", "dataset second"]
+    assert len(lookups) == 1
+    assert len(caplog.records) == 1
+    assert len(registrations) == 1
+    assert all("chowder_s3_reader" not in config for _, config in registrations)
+    execution[0] = 2
+    engine._register_dataset("third", object())
+    assert len(lookups) == 2
+
+
 def test_missing_objects_keep_not_found_diagnostic(s3_peer):
     from chowder._native import RemoteSource
 
@@ -323,6 +505,18 @@ def test_directory_prefix_does_not_require_getobject_permission(s3_peer, monkeyp
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
     uri = "s3://bucket/listable-prefix"
     assert RemoteSource.is_dir(uri, _backends._resolve_remote_config(uri))
+    assert not any(method == "HEAD" for method, _, _ in s3_peer)
+
+
+def test_object_and_folder_collision_keeps_directory_precedence(s3_peer):
+    with chowder.Engine() as engine:
+        rows = (
+            engine.sql("SELECT source, width FROM read_images('s3://bucket/listable-prefix')")
+            .to_arrow_table()
+            .to_pylist()
+        )
+    assert rows == [{"source": "s3://bucket/listable-prefix/image.jpg", "width": 16}]
+    assert not any(method == "HEAD" for method, _, _ in s3_peer)
 
 
 @pytest.mark.parametrize("mode", ["signed", "fallback", "forced"])

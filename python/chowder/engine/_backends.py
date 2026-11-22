@@ -16,6 +16,7 @@ import os
 import re
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict, cast
 
 from chowder._cancel import capture_cancel_check, raise_if_cancelled
@@ -190,8 +191,8 @@ class SourceRegistry:
 
 def _aws_creds_from_botocore() -> dict[str, str] | None:
     """The active AWS credentials via botocore's full provider chain — env → ``~/.aws`` profile →
-    SSO → ECS → IMDS — as **object_store config keys** (``aws_access_key_id`` …), or ``None`` if the
-    chain resolves nothing.
+    SSO → ECS → IMDS — as **object_store config keys** (``aws_access_key_id`` …). A missing chain
+    returns unsigned config with the profile region, or ``None`` if no region is configured.
 
     object_store (chowder's remote-I/O stack) reads creds from **env vars + IMDS only** — not
     ``~/.aws/credentials`` — so a user's ``aws configure`` profile is invisible to it (the gap
@@ -227,8 +228,19 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
 
             provider.load = load_instance_credentials
     creds = session.get_credentials()
+    region = session.get_config_variable("region")
     if creds is None:
-        return None
+        region = os.environ.get("AWS_REGION") or region
+        # Region selection is useful even when the chain found no credentials.
+        return (
+            {
+                "aws_skip_signature": "true",
+                "chowder_s3_anonymous": "fallback",
+                "aws_region": region,
+            }
+            if region
+            else None
+        )
     frozen = creds.get_frozen_credentials()
     config = {
         "aws_access_key_id": frozen.access_key,
@@ -236,7 +248,6 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
     }
     if frozen.token:
         config["aws_session_token"] = frozen.token
-    region = session.get_config_variable("region")
     if region:
         config["aws_region"] = region
     return config
@@ -283,12 +294,29 @@ def _aws_config() -> dict[str, str]:
     from chowder.engine._s3 import current
 
     skip = os.environ.get("AWS_SKIP_SIGNATURE", "false").lower()
-    if skip not in {"true", "false", "1", "0"}:
-        raise ValueError("AWS_SKIP_SIGNATURE must be true or false")
-    if skip in {"true", "1"}:
-        return {"aws_skip_signature": "true", "chowder_s3_anonymous": "forced"}
+    if skip not in {"true", "false", "1", "0", "on", "off", "yes", "no", "y", "n"}:
+        raise ValueError(
+            "AWS_SKIP_SIGNATURE must be a boolean (true/false, 1/0, on/off, yes/no, y/n)"
+        )
+    if skip in {"true", "1", "on", "yes", "y"}:
+        config = {"aws_skip_signature": "true", "chowder_s3_anonymous": "forced"}
+        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+        if not region:
+            # Read only addressing settings. Forced unsigned access must not discover or
+            # refresh credentials, or require an otherwise usable credential profile.
+            try:
+                import botocore.session
+                from botocore.exceptions import BotoCoreError
+            except ModuleNotFoundError:
+                pass
+            else:
+                with suppress(BotoCoreError):
+                    region = botocore.session.Session().get_config_variable("region")
+        if region:
+            config["aws_region"] = region
+        return config
     if os.environ.get("AWS_ACCESS_KEY_ID"):
-        return {}
+        return {"aws_skip_signature": "false"} if "AWS_SKIP_SIGNATURE" in os.environ else {}
     try:
         context = current()
         resolved = (

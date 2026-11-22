@@ -17,6 +17,36 @@ type RegionKey = (String, String);
 static REGIONS: OnceLock<Mutex<HashMap<RegionKey, String>>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
+pub(super) struct AccessProbeConnector(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl HttpConnector for AccessProbeConnector {
+    fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
+        Ok(HttpClient::new(AccessProbeService {
+            inner: crate::source_io::SourceConnector.connect(options)?,
+            denied: self.0.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct AccessProbeService {
+    inner: HttpClient,
+    denied: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl HttpService for AccessProbeService {
+    async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let response = self.inner.execute(request).await?;
+        if response.status() == StatusCode::FORBIDDEN {
+            self.denied
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(response)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct AnonymousS3Connector {
     pub bucket: String,
     pub initial_region: String,
@@ -100,7 +130,7 @@ fn read_request(request: &HttpRequest) -> HttpRequest {
     copy
 }
 
-fn regional_request(request: &mut HttpRequest, region: &str) -> bool {
+fn regional_request(request: &mut HttpRequest, region: &str, bucket: &str) -> bool {
     if region.is_empty()
         || region.len() > 64
         || !region
@@ -122,17 +152,16 @@ fn regional_request(request: &mut HttpRequest, region: &str) -> bool {
     } else {
         return false;
     };
-    let prefix = if host.starts_with("s3.") || host == "s3.amazonaws.com" {
-        "s3"
-    } else if let Some((bucket, _)) = host.split_once(".s3.") {
-        bucket
-    } else {
+    // Bucket names can themselves contain "s3." or ".s3.". Use the configured bucket,
+    // checking virtual hosting before the service-host spelling.
+    let virtual_hosted = host.starts_with(&format!("{bucket}.s3."));
+    if !virtual_hosted && !host.starts_with("s3.") {
         return false;
-    };
-    let host = if prefix == "s3" {
-        format!("s3.{region}.{suffix}")
+    }
+    let host = if virtual_hosted {
+        format!("{bucket}.s3.{region}.{suffix}")
     } else {
-        format!("{prefix}.s3.{region}.{suffix}")
+        format!("s3.{region}.{suffix}")
     };
     if url.set_host(Some(&host)).is_err() {
         return false;
@@ -154,7 +183,7 @@ impl HttpService for AnonymousS3Service {
             return self.inner.execute(request).await;
         }
         if let Some(region) = self.policy.region() {
-            regional_request(&mut request, &region);
+            regional_request(&mut request, &region, &self.policy.bucket);
         }
         let mut retry = read_request(&request);
         let mut response = self.inner.execute(request).await?;
@@ -171,7 +200,9 @@ impl HttpService for AnonymousS3Service {
                 .map(str::to_owned)
             {
                 let previous = retry.uri().clone();
-                if regional_request(&mut retry, &region) && *retry.uri() != previous {
+                if regional_request(&mut retry, &region, &self.policy.bucket)
+                    && *retry.uri() != previous
+                {
                     // A 403 region hint is addressing information, not proof that the object
                     // is private. Retry the object itself without requiring ListBucket access.
                     self.policy.remember(&region);
@@ -227,6 +258,29 @@ mod tests {
             discover_region: true,
             forced: false,
             reader: "read_images".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn access_probe_preserves_response_and_records_only_forbidden() {
+        for status in [StatusCode::FORBIDDEN, StatusCode::SERVICE_UNAVAILABLE] {
+            let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let service = AccessProbeService {
+                inner: HttpClient::new(Peer {
+                    requests: Arc::new(Mutex::new(Vec::new())),
+                    status,
+                }),
+                denied: denied.clone(),
+            };
+            let mut req = request("https://s3.us-east-1.amazonaws.com/bucket?list-type=2");
+            req.headers_mut()
+                .insert(AUTHORIZATION, "signed".parse().unwrap());
+            let response = service.call(req).await.unwrap();
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                denied.load(std::sync::atomic::Ordering::Relaxed),
+                status == StatusCode::FORBIDDEN
+            );
         }
     }
 
@@ -311,16 +365,25 @@ mod tests {
 
     #[test]
     fn regional_addresses_preserve_keys_and_reject_untrusted_hosts_or_regions() {
+        for bucket in ["s3.foo", "my.s3.data", "normal-bucket"] {
+            let mut req = request(&format!("https://{bucket}.s3.us-east-1.amazonaws.com/key"));
+            assert!(regional_request(&mut req, "us-west-2", bucket));
+            assert_eq!(
+                req.uri().to_string(),
+                format!("https://{bucket}.s3.us-west-2.amazonaws.com/key")
+            );
+        }
         let mut req = request("https://bucket.s3.us-east-1.amazonaws.com/key%25?versionId=123");
-        assert!(regional_request(&mut req, "us-west-2"));
+        assert!(regional_request(&mut req, "us-west-2", "bucket"));
         assert_eq!(
             req.uri().to_string(),
             "https://bucket.s3.us-west-2.amazonaws.com/key%25?versionId=123"
         );
-        assert!(!regional_request(&mut req, "evil.example/path"));
+        assert!(!regional_request(&mut req, "evil.example/path", "bucket"));
         assert!(!regional_request(
             &mut request("https://minio.example/key"),
-            "us-west-2"
+            "us-west-2",
+            "bucket"
         ));
     }
 }

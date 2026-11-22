@@ -53,6 +53,17 @@ pub(crate) fn build_object_store(
     authority: &str,
     config: &HashMap<String, String>,
 ) -> Result<Arc<dyn ObjectStore>, PyErr> {
+    build_object_store_with_probe(scheme, authority, config, None)
+}
+
+/// A directory probe can distinguish a denied S3 LIST from other failures without parsing
+/// object_store's private retry-error strings or modifying signed request/response semantics.
+pub(crate) fn build_object_store_with_probe(
+    scheme: &str,
+    authority: &str,
+    config: &HashMap<String, String>,
+    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Arc<dyn ObjectStore>, PyErr> {
     use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
     use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
     use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
@@ -79,6 +90,9 @@ pub(crate) fn build_object_store(
                 .with_url(authority)
                 .with_http_connector(crate::source_io::SourceConnector)
                 .with_retry(interactive_retry());
+            if let Some(denied) = denied {
+                builder = builder.with_http_connector(s3::AccessProbeConnector(denied));
+            }
             for (key, value) in config {
                 if key.starts_with("chowder_s3_") {
                     continue;
@@ -91,7 +105,12 @@ pub(crate) fn build_object_store(
             if builder
                 .get_config_value(&AmazonS3ConfigKey::SkipSignature)
                 .as_deref()
-                .is_some_and(|value| value == "true" || value == "1")
+                .is_some_and(|value| {
+                    matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "on" | "yes" | "y"
+                    )
+                })
             {
                 use object_store::{aws::AwsCredential, StaticCredentialProvider};
                 let region = builder

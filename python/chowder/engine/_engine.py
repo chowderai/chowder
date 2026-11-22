@@ -944,16 +944,21 @@ class Engine:
             stores_by_authority.setdefault(authority, store_uri)
 
         for authority, store_uri in sorted(stores_by_authority.items()):
-            # Check credentials per query and authority, then re-register on changes. Only a
-            # missing-credential result is briefly cached; resolved credentials stay fresh.
+            # Check credentials per query and authority; only misses within this query are reused.
             if store_uri.startswith("s3://"):
                 readers = [
                     READ_FN_BY_KIND[kind]
                     for kind in sorted(NATIVE_KINDS)
-                    if store_uri in _native_source_uris(query, frozenset({kind}))
+                    if any(
+                        "/".join(uri.split("/", 3)[:3]) == authority
+                        for uri in _native_source_uris(query, frozenset({kind}))
+                    )
                 ]
                 with self._s3_access.scope(" / ".join(readers) or "S3 source"):
                     config = _resolve_remote_config(store_uri)
+                # The store is shared across readers/queries. Native TVFs supply their own
+                # error context; do not freeze a query's reader label into the cached client.
+                config = {key: value for key, value in config.items() if key != "chowder_s3_reader"}
             else:
                 config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
@@ -1369,7 +1374,16 @@ class Engine:
                 authority = key.split("/", 1)[0]
                 if authority not in seen:
                     seen.add(authority)
-                    self._session.register_object_store(url, _resolve_remote_config(url))
+                    with self._s3_access.scope(f"dataset {name}"):
+                        config = _resolve_remote_config(url)
+                    config = {
+                        key: value for key, value in config.items() if key != "chowder_s3_reader"
+                    }
+                    store_authority = f"{scheme}://{authority}"
+                    fingerprint = _config_fingerprint(config, scheme=scheme)
+                    if self._native_stores_registered.get(store_authority) != fingerprint:
+                        self._session.register_object_store(url, config)
+                        self._native_stores_registered[store_authority] = fingerprint
             paths = urls
         self._session.register_listing(
             name,

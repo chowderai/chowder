@@ -6,7 +6,7 @@ import hashlib
 import logging
 import os
 import threading
-import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,16 +17,11 @@ _CONTEXT: ContextVar[tuple[S3Access, str] | None] = ContextVar("chowder_s3_acces
 
 
 class S3Access:
-    """Bound negative lookups to one minute, without retaining resolved credentials.
-
-    Environment/profile changes invalidate the negative result immediately. A login that
-    refreshes an existing SSO cache is noticed within a minute; failures are never cached.
-    """
+    """Reuse missing credentials within one query, never across queries or after failures."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._missing_until = 0.0
-        self._missing_key: str | None = None
+        self._missing: OrderedDict[tuple[int, str], dict[str, str] | None] = OrderedDict()
         self._logged: set[tuple[str, str]] = set()
 
     @contextmanager
@@ -50,18 +45,29 @@ class S3Access:
                 settings.append((str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino))
             except FileNotFoundError:
                 settings.append((str(path), None))
-        key = hashlib.sha256(repr(settings).encode()).hexdigest()
-        with self._lock:
-            if key == self._missing_key and time.monotonic() < self._missing_until:
-                return None
-            result = lookup()
-            if result is None:
-                self._missing_key = key
-                self._missing_until = time.monotonic() + 60
-            else:
-                self._missing_key = None
-                self._missing_until = 0
-            return result
+        execution = _execution_id()
+        key = (
+            (execution, hashlib.sha256(repr(settings).encode()).hexdigest())
+            if execution is not None
+            else None
+        )
+        if key is not None:
+            with self._lock:
+                if key in self._missing:
+                    result = self._missing[key]
+                    self._missing.move_to_end(key)
+                    return None if result is None else dict(result)
+        # Network/provider work must never hold the engine-wide bookkeeping lock.
+        result = lookup()
+        if key is not None:
+            with self._lock:
+                if result is None or result.get("chowder_s3_anonymous") == "fallback":
+                    self._missing[key] = None if result is None else dict(result)
+                    if len(self._missing) > 128:
+                        self._missing.popitem(last=False)
+                else:
+                    self._missing.pop(key, None)
+        return result
 
     def note(self, bucket: str, mode: str) -> None:
         with self._lock:
@@ -76,3 +82,11 @@ class S3Access:
 
 def current() -> tuple[S3Access, str] | None:
     return _CONTEXT.get()
+
+
+def _execution_id() -> int | None:
+    from chowder._cancel import current_cancel_token
+    from chowder._native import current_execution_id
+
+    execution = getattr(current_cancel_token(), "progress_id", None)
+    return execution if isinstance(execution, int) else current_execution_id()

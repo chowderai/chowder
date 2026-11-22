@@ -22,7 +22,7 @@ def _preview_remote_config(source: str) -> dict[str, str]:
 
     try:
         return _resolve_remote_config(source)
-    except (BotoCoreError, ClientError) as error:
+    except (BotoCoreError, ClientError, ValueError) as error:
         # Expired SSO sessions and failed credential refreshes are preview failures as well.
         raise OSError("remote source credentials unavailable") from error
 
