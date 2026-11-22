@@ -12,7 +12,7 @@ use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
@@ -222,12 +222,11 @@ fn build_native_listing_table(
         return empty_table();
     }
 
-    // `file_extension = ""`: the glob / paths already select the files (and read_json reads both
-    // `.json` and `.jsonl`, which a single-extension filter couldn't match).
+    // Explicit files/globs select their own files. Bare directories get format-specific
+    // discovery below; a global extension filter would change explicit selections and cannot
+    // represent both `.json` and `.jsonl`.
     let options = ListingOptions::new(file_format).with_file_extension("");
-    // The single glob URL to list for a no-match check (non-hf only; hf is already an explicit set).
-    let check_url = check_glob.then(|| urls[0].clone());
-    let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
+    let kind = kind.to_owned();
 
     // A default session state sharing the ctx's RuntimeEnv sees the same object stores a scan would.
     let state = SessionStateBuilder::new()
@@ -243,15 +242,48 @@ fn build_native_listing_table(
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
         let out: DFResult<Option<ListingTableConfig>> = async {
-            if let Some(url) = check_url {
-                let store = state.runtime_env().object_store(url.object_store())?;
-                let mut files = url.list_all_files(&state, store.as_ref(), "").await?;
-                if files.next().await.transpose()?.is_none() {
+            let urls = if check_glob {
+                let urls = filter_native_tabular_directory(&state, &kind, urls).await?;
+                let mut any_files = false;
+                for url in &urls {
+                    let store = state.runtime_env().object_store(url.object_store())?;
+                    let mut files = url.list_all_files(&state, store.as_ref(), "").await?;
+                    if files.next().await.transpose()?.is_some() {
+                        any_files = true;
+                        break;
+                    }
+                }
+                if !any_files {
                     return Ok(None);
                 }
-                drop(files);
-            }
-            Ok(Some(config.infer_schema(&state).await?))
+                urls
+            } else {
+                urls
+            };
+            // DataFusion's config inference only examines the first path. A directory resolves
+            // to explicit files, so infer over all of them, including both JSON extensions.
+            let schema = if check_glob && urls.len() > 1 {
+                let store = state.runtime_env().object_store(urls[0].object_store())?;
+                let mut files = Vec::new();
+                for url in &urls {
+                    files.extend(
+                        url.list_all_files(&state, store.as_ref(), "")
+                            .await?
+                            .try_collect::<Vec<_>>()
+                            .await?,
+                    );
+                }
+                files.retain(|file| file.size > 0);
+                Some(options.format.infer_schema(&state, &store, &files).await?)
+            } else {
+                None
+            };
+            let config =
+                ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
+            Ok(Some(match schema {
+                Some(schema) => config.with_schema(schema),
+                None => config.infer_schema(&state).await?,
+            }))
         }
         .await;
         let _ = tx.send(out);
@@ -284,6 +316,77 @@ fn build_native_listing_table(
         Some(config) => Ok(Arc::new(ListingTable::try_new(config)?)),
         None => empty_table(),
     }
+}
+
+/// Select extensions only for bare directories, including DataFusion's fallback from a missing
+/// object to a directory prefix. Resolve directories to explicit files so the scanning session's
+/// default (ignore subdirectories) cannot discard nested matches. Explicit files/globs keep their
+/// existing listing behavior.
+/// HF directories have already been filtered by the Python resolver and do not call this helper.
+async fn filter_native_tabular_directory(
+    state: &datafusion::execution::SessionState,
+    kind: &str,
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+) -> DFResult<Vec<datafusion::datasource::listing::ListingTableUrl>> {
+    use datafusion::datasource::listing::ListingTableUrl;
+    use object_store::ObjectStoreExt;
+
+    let url = &urls[0]; // Non-HF resolution always returns one URL.
+    if url.get_glob().is_some() {
+        return Ok(urls);
+    }
+    if !url.is_collection() {
+        let store = state.runtime_env().object_store(url.object_store())?;
+        match store.head(url.prefix()).await {
+            Ok(_) => return Ok(urls), // Explicit file, regardless of its extension.
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let extensions: &[&str] = match kind {
+        "csv" => &["csv"],
+        "json" => &["json", "jsonl"],
+        "parquet" => &["parquet"],
+        _ => unreachable!("only tabular native readers use directory filtering"),
+    };
+    let mut directory_state = state.clone();
+    directory_state
+        .config_mut()
+        .options_mut()
+        .execution
+        .listing_table_ignore_subdirectory = false;
+    let store = state.runtime_env().object_store(url.object_store())?;
+    let mut files = url
+        .list_all_files(&directory_state, store.as_ref(), "")
+        .await?;
+    let mut selected = Vec::new();
+    while let Some(file) = files.try_next().await? {
+        if !file.location.extension().is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        }) {
+            continue;
+        }
+        let relative = file
+            .location
+            .as_ref()
+            .strip_prefix(url.prefix().as_ref())
+            .unwrap_or_default()
+            .trim_start_matches('/');
+        if relative.split('/').any(|part| part.starts_with('.')) {
+            continue;
+        }
+        let mut file_url = url.get_url().clone();
+        file_url
+            .path_segments_mut()
+            .map_err(|_| exec_datafusion_err!("cannot set file path in {url}"))?
+            .clear()
+            .extend(file.location.as_ref().split('/'));
+        selected.push(ListingTableUrl::try_new(file_url, None)?);
+    }
+    Ok(selected)
 }
 
 /// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
@@ -659,6 +762,82 @@ impl SchemaProvider for GlobSchemaProvider {
 #[cfg(test)]
 mod native_source_url_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tabular_object_store_directories_filter_extensions_but_explicit_selections_do_not() {
+        use datafusion::prelude::SessionContext;
+        use object_store::{memory::InMemory, path::Path, ObjectStoreExt};
+
+        let ctx = SessionContext::new();
+        let store = Arc::new(InMemory::new());
+        let paths = [
+            "folder/a.csv",
+            "folder/nested/b.CSV",
+            "folder/a.json",
+            "folder/nested/b.JSONL",
+            "folder/a.parquet",
+            "folder/nested/b.PARQUET",
+            "folder/notes.txt",
+            "folder/a.json.bak",
+            "folder/nested/data",
+        ];
+        for path in paths {
+            store
+                .put(&Path::from(path), bytes::Bytes::from_static(b"data").into())
+                .await
+                .unwrap();
+        }
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let state = ctx.state();
+        for kind in ["csv", "json", "parquet"] {
+            for source in ["memory://bucket/folder", "memory://bucket/folder/"] {
+                let urls = filter_native_tabular_directory(
+                    &state,
+                    kind,
+                    vec![parse_native_listing_url(source).unwrap()],
+                )
+                .await
+                .unwrap();
+                let mut found = Vec::new();
+                for url in urls {
+                    let files = url
+                        .list_all_files(&state, store.as_ref(), "")
+                        .await
+                        .unwrap();
+                    found.extend(
+                        files
+                            .map(|file| file.unwrap().location.to_string())
+                            .collect::<Vec<_>>()
+                            .await,
+                    );
+                }
+                found.sort();
+                let second_extension = if kind == "json" { "JSONL" } else { kind };
+                assert_eq!(
+                    found,
+                    vec![
+                        format!("folder/a.{kind}"),
+                        format!("folder/nested/b.{}", second_extension.to_ascii_uppercase()),
+                    ],
+                    "{kind}: {source}",
+                );
+            }
+            for source in [
+                "memory://bucket/folder/notes.txt",
+                "memory://bucket/folder/nested/data",
+                "memory://bucket/folder/*.txt",
+                "memory://bucket/folder/*",
+            ] {
+                let urls = vec![parse_native_listing_url(source).unwrap()];
+                assert_eq!(
+                    filter_native_tabular_directory(&state, kind, urls.clone())
+                        .await
+                        .unwrap(),
+                    urls,
+                );
+            }
+        }
+    }
 
     #[test]
     fn scheme_url_globs_have_a_listing_prefix_and_relative_pattern() {
