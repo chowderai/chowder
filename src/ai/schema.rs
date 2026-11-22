@@ -848,7 +848,7 @@ fn compile_constraint(ty: &SchemaType) -> Result<CompiledConstraint, String> {
     let pretty = serde_json::to_string_pretty(canonical_json_schema.as_ref())
         .map_err(|e| format!("could not serialize JSON schema: {e}"))?;
     let prompt_instruction: Arc<str> =
-        super::transport::json_instruction(&canonical_json_schema, &pretty).into();
+        super::prompt::json_instruction(&canonical_json_schema, &pretty).into();
     let schema_hash = constraint_hash(&pretty, &prompt_instruction);
     Ok(CompiledConstraint {
         output_type: arrow_type(ty),
