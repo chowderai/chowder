@@ -35,6 +35,8 @@ pub enum Error {
     Refusal,
     /// The completion was created without `logprobs: true`.
     NoLogprobs,
+    /// No content-token evidence remains for an enum label.
+    NoLabelTokens,
     /// The logged tokens do not contain the message content.
     ContentNotInTokenStream { detail: String },
     /// The content appears more than once in the token stream, so which run of
@@ -88,6 +90,7 @@ impl fmt::Display for Error {
                  output with response_format instead of tool calling."
             ),
             Error::Refusal => write!(f, "Chat completion returned a refusal rather than content"),
+            Error::NoLabelTokens => write!(f, "No label tokens remain after excluding JSON quotation tokens."),
             Error::NoLogprobs => write!(
                 f,
                 "Chat completion has no token log probabilities. \

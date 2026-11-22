@@ -23,30 +23,23 @@ use super::parse::InferConfidence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfidenceMode {
-    None,
     Structured,
+    Enum,
     Text,
 }
 
 impl ConfidenceMode {
-    /// Text BOOL uses its classifier; a Boolean JSON schema follows the unscored generative route.
     pub(crate) fn for_schema(schema: Option<&Value>) -> Self {
         match schema {
             None => Self::Text,
             Some(schema)
-                if matches!(
-                    schema.get("type").and_then(Value::as_str),
-                    Some("object" | "array")
-                ) =>
+                if schema.get("type").and_then(Value::as_str) == Some("string")
+                    && schema.get("enum").and_then(Value::as_array).is_some() =>
             {
-                Self::Structured
+                Self::Enum
             }
-            Some(_) => Self::None,
+            Some(_) => Self::Structured,
         }
-    }
-
-    pub(crate) fn required(self) -> bool {
-        self != Self::None
     }
 }
 
@@ -59,7 +52,7 @@ static SCORER: LazyLock<ConfidenceScorer> = LazyLock::new(ConfidenceScorer::new)
 /// miss instead of old scores replayed under new semantics.
 static CONFIDENCE_METHOD: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "field-confidence:{}:struct-array-text-v1",
+        "field-confidence:{}:scalar-prompts-enum-label-v2",
         SCORER.algorithm()
     )
 });
@@ -83,9 +76,6 @@ pub(crate) fn score_completion(body: &Value) -> InferConfidence {
 }
 
 pub(crate) fn score_completion_mode(body: &Value, mode: ConfidenceMode) -> InferConfidence {
-    if mode == ConfidenceMode::None {
-        return InferConfidence::NotRequested;
-    }
     let method = confidence_method().to_string();
     let scored = ChatCompletion::deserialize(body)
         .map_err(|error| format!("field confidence: malformed chat completion: {error}"))
@@ -93,7 +83,7 @@ pub(crate) fn score_completion_mode(body: &Value, mode: ConfidenceMode) -> Infer
             (match mode {
                 ConfidenceMode::Text => SCORER.score_text_completion(&completion),
                 ConfidenceMode::Structured => SCORER.score_chat_completion(&completion),
-                ConfidenceMode::None => unreachable!("unrequested confidence must not be scored"),
+                ConfidenceMode::Enum => SCORER.score_enum_completion(&completion),
             })
             .map_err(|error| format!("field confidence: {error}"))
         })
@@ -160,17 +150,63 @@ mod integration_tests {
     }
 
     #[test]
+    fn root_enum_quote_exclusion_preserves_escaped_quotes_and_mixed_tokens() {
+        for (content, tokens, expected) in [
+            (
+                r#""mostly positive""#,
+                vec![
+                    ("\"", -20.0),
+                    ("mostly ", -0.2),
+                    ("positive", -0.6),
+                    ("\"", -30.0),
+                ],
+                -0.4_f64,
+            ),
+            (
+                r#""positive""#,
+                vec![("\"pos", -0.2), ("itive\"", -0.6)],
+                -0.4,
+            ),
+            (
+                r#""a\"b""#,
+                vec![
+                    ("\"", -20.0),
+                    ("a\\", -0.2),
+                    ("\"", -0.8),
+                    ("b", -0.2),
+                    ("\"", -30.0),
+                ],
+                -0.4,
+            ),
+        ] {
+            let body = completion(content, &tokens);
+            let InferConfidence::Scored { json, .. } =
+                score_completion_mode(&body, ConfidenceMode::Enum)
+            else {
+                panic!("enum must score")
+            };
+            let score: f64 = serde_json::from_str(&json).unwrap();
+            assert!((score - expected.exp()).abs() < 1e-12);
+        }
+        let empty = completion(r#""""#, &[("\"\"", -0.1)]);
+        assert!(matches!(
+            score_completion_mode(&empty, ConfidenceMode::Enum),
+            InferConfidence::Failed { .. }
+        ));
+    }
+
+    #[test]
     fn method_is_read_from_the_scorer_not_a_local_literal() {
         assert_eq!(
             confidence_method(),
             format!(
-                "field-confidence:{}:struct-array-text-v1",
+                "field-confidence:{}:scalar-prompts-enum-label-v2",
                 ConfidenceScorer::new().algorithm()
             )
         );
         assert_eq!(
             confidence_method(),
-            "field-confidence:geometric-mean:v1:struct-array-text-v1"
+            "field-confidence:geometric-mean:v1:scalar-prompts-enum-label-v2"
         );
     }
 

@@ -78,7 +78,7 @@ pub(crate) struct CompiledConstraint {
     validation_type: Arc<SchemaType>,
     canonical_json_schema: Arc<Value>,
     llama_cpp_json_schema: Arc<Value>,
-    schema_pretty: Arc<str>,
+    prompt_instruction: Arc<str>,
     schema_hash: [u8; 32],
 }
 
@@ -126,8 +126,7 @@ pub(crate) enum InferSchema {
     /// forces the model to emit a JSON-ESCAPED string (quote-wrapped, `\n` for every newline), which
     /// spends the token budget on escaping and cannot hold raw multi-paragraph prose.
     Text,
-    /// Other supported root types use constrained JSON decoding. STRUCT and ARRAY roots request
-    /// confidence; enum and numeric roots retain typed output without confidence.
+    /// Other supported root types use constrained JSON decoding and token-aligned confidence.
     Constrained(CompiledConstraint),
 }
 
@@ -140,12 +139,12 @@ struct InferSchemaWeigher;
 
 impl Weighter<String, Arc<InferSchema>> for InferSchemaWeigher {
     fn weight(&self, spec: &String, schema: &Arc<InferSchema>) -> u64 {
-        // `schema_pretty` approximates both itself and the parsed serde_json tree. Add the source
+        // `prompt_instruction` approximates both itself and the parsed serde_json tree. Add the source
         // spec and a small fixed allowance for the Arrow type / enum allocation structure. The
         // contract is a conservative bound, not byte-perfect allocator accounting.
         let (rendered, logical_tree, arrow_type) = match schema.as_ref() {
             InferSchema::Constrained(schema) => (
-                schema.schema_pretty.len(),
+                schema.prompt_instruction.len(),
                 schema.validation_type.estimated_heap_bytes(),
                 schema.output_type.size(),
             ),
@@ -235,10 +234,8 @@ impl InferSchemaRegistry {
 /// Free-form output's fixed cache discriminant.
 ///
 /// Free-form and constrained calls share the model identity, question and document; the decoding
-/// mode is the ONLY thing that makes their results differ, so it has to reach the key. This sentinel
-/// occupies the slot `Constrained` fills with `BLAKE3(schema_pretty)` — and since that slot is
-/// otherwise always a digest of a rendered JSON Schema (which always starts `{`), the two can never
-/// collide and no separate keyspace is needed. `LazyLock` because BLAKE3 is not a const fn.
+/// mode must reach the key. Constrained calls hash both the schema and rendered instruction;
+/// free-form calls use this fixed domain tag. `LazyLock` because BLAKE3 is not a const fn.
 static TEXT_SCHEMA_HASH: LazyLock<[u8; 32]> =
     LazyLock::new(|| *blake3::hash(b"chowder.infer.text").as_bytes());
 
@@ -281,15 +278,9 @@ impl GenerativeSchema {
             Self::Constrained(schema) => Some(InferConstraint {
                 canonical_json_schema: &schema.canonical_json_schema,
                 llama_cpp_json_schema: &schema.llama_cpp_json_schema,
-                schema_pretty: &schema.schema_pretty,
+                prompt_instruction: &schema.prompt_instruction,
             }),
         }
-    }
-
-    pub(crate) fn confidence_mode(&self) -> super::confidence::ConfidenceMode {
-        super::confidence::ConfidenceMode::for_schema(
-            self.constraint().map(|c| c.canonical_json_schema),
-        )
     }
 
     /// The results-cache discriminant — see [`TEXT_SCHEMA_HASH`].
@@ -840,22 +831,31 @@ fn render_schema_type(ty: &SchemaType) -> String {
     }
 }
 
+fn constraint_hash(pretty: &str, instruction: &str) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(pretty.as_bytes());
+    hash.update(&[0]);
+    hash.update(instruction.as_bytes());
+    *hash.finalize().as_bytes()
+}
+
 /// Compile the grammar/prompt/cache artifacts shared by every constrained route, including root
 /// Boolean when input modality selects vision. Keeping this below the one type parse guarantees the
 /// wire schema and its cache discriminator are derived from the same tree as the Arrow output type.
 fn compile_constraint(ty: &SchemaType) -> Result<CompiledConstraint, String> {
     let canonical_json_schema = Arc::new(json_schema_of(ty));
     let llama_cpp_json_schema = Arc::new(llama_cpp_schema(canonical_json_schema.as_ref()));
-    let schema_pretty: Arc<str> = serde_json::to_string_pretty(canonical_json_schema.as_ref())
-        .map_err(|e| format!("could not serialize JSON schema: {e}"))?
-        .into();
-    let schema_hash = *blake3::hash(schema_pretty.as_bytes()).as_bytes();
+    let pretty = serde_json::to_string_pretty(canonical_json_schema.as_ref())
+        .map_err(|e| format!("could not serialize JSON schema: {e}"))?;
+    let prompt_instruction: Arc<str> =
+        super::transport::json_instruction(&canonical_json_schema, &pretty).into();
+    let schema_hash = constraint_hash(&pretty, &prompt_instruction);
     Ok(CompiledConstraint {
         output_type: arrow_type(ty),
         validation_type: Arc::new(ty.clone()),
         canonical_json_schema,
         llama_cpp_json_schema,
-        schema_pretty,
+        prompt_instruction,
         schema_hash,
     })
 }
@@ -997,6 +997,19 @@ mod tests {
             DataType::Struct(fields) => fields,
             other => panic!("expected a struct output, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn constraint_cache_identity_covers_prompt_and_schema_independently() {
+        let schema = r#"{"type":"integer","maximum":100}"#;
+        let instruction = "Respond with only an integer";
+        let key = constraint_hash(schema, instruction);
+        assert_ne!(key, constraint_hash(schema, "A different instruction"));
+        assert_ne!(
+            key,
+            constraint_hash(r#"{"type":"integer","maximum":101}"#, instruction)
+        );
+        assert_eq!(key, constraint_hash(schema, instruction));
     }
 
     #[test]

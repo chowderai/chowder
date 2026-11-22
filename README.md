@@ -65,10 +65,9 @@ result = relation.to_polars()
 ```
 
 Define the AI output schema using native SQL types such as `BOOLEAN`, `STRUCT`, and `ARRAY`.
-Confidence is available for `STRUCT`, `ARRAY`, and `TEXT`/`STRING`/`VARCHAR` outputs,
-and for `BOOL`/`BOOLEAN` with text input. Standalone enum, numeric, and image Boolean
-outputs return null confidence. TEXT confidence measures token likelihood, not the
-probability that the response is correct.
+Typed `infer` outputs include confidence scores; `STRUCT` and `ARRAY` outputs mirror
+scores through their nested values. TEXT confidence measures token likelihood, not
+the probability that the response is correct.
 
 ```sql
 SELECT

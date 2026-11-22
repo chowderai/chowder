@@ -46,6 +46,7 @@ fn error_code(error: &Error) -> &'static str {
         Error::ToolCallsNotSupported => "tool_calls",
         Error::Refusal => "refusal",
         Error::NoLogprobs => "no_logprobs",
+        Error::NoLabelTokens => "no_label_tokens",
         Error::ContentNotInTokenStream { .. } => "content_not_in_token_stream",
         Error::ContentAmbiguous => "content_ambiguous",
         Error::ContentNotTokenAligned => "content_not_token_aligned",

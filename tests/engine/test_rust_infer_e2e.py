@@ -186,5 +186,5 @@ def test_vlm_infer_reads_a_real_image() -> None:
     assert red["error"] is None and elephant["error"] is None, bools
     for answer in (red, elephant):
         assert isinstance(answer["output"], bool), answer
-        assert answer["confidence"] is None, answer
+        assert answer["confidence"] is not None, answer
         assert answer["error"] is None, answer

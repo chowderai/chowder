@@ -149,11 +149,19 @@ def fake_vllm(
     tokenize_delay: float = 0.0,
     other_vocabulary: bool = False,
     tokenize_body: bytes | None = None,
+    structured_answer: str | None = None,
 ) -> Iterator[tuple[str, list]]:
     """`other_vocabulary` serves a model whose vocabulary is not the fixture's (its labels are
     plain bytes), as a stale local tokenizer would see it."""
     requests: list[tuple[str, Any]] = []
     served = [t for t in ADDED if t.startswith("<|")] if other_vocabulary else ADDED
+
+    def answer(content: str, structured: bool) -> str:
+        return (
+            structured_answer
+            if structured and structured_answer is not None
+            else _answer(content, structured)
+        )
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -178,11 +186,11 @@ def fake_vllm(
                     structured = "structured_outputs" in body
                     choices = []
                     for i, prompt in enumerate(prompts):
-                        ids = encode(_answer(prompt, structured))
+                        ids = encode(answer(prompt, structured))
                         choices.append(
                             {
                                 "index": i,
-                                "text": _answer(prompt, structured),
+                                "text": answer(prompt, structured),
                                 "finish_reason": "stop",
                                 "logprobs": {
                                     "tokens": [f"token_id:{t}" for t in ids],
@@ -204,7 +212,7 @@ def fake_vllm(
                     status, reply = 400, {"error": {"message": "rejected row", "code": 400}}
                 else:
                     structured = "response_format" in body
-                    text = _answer(content, structured)
+                    text = answer(content, structured)
                     entries = []
                     for p, t in enumerate(encode(text)):
                         raw = (
@@ -450,3 +458,34 @@ def test_a_cancelled_query_stops_the_check(model_files) -> None:
                 runtime=AiServingRuntime(),
             )
     assert time.monotonic() - started < 2.0
+
+
+def test_root_enum_chat_and_prompt_lists_share_direct_prompt_and_label_scoring(model_files):
+    from chowder._native import AiServingRuntime, infer_batch
+
+    runtime = AiServingRuntime(max_inflight=4)
+    schema = json.dumps({"type": "string", "enum": ["café positive", "mostly negative"]})
+    with fake_vllm(structured_answer='"café positive"') as (url, requests):
+        chat = infer_batch(url, ["Classify"], ["a review"], schema, concurrency=4, runtime=runtime)
+        listed = infer_batch(
+            url,
+            ["Classify"],
+            ["a review"],
+            schema,
+            concurrency=4,
+            runtime=runtime,
+            **lists(model_files),
+        )
+    for key in ("output_json", "confidence_json", "confidence_error", "confidence_method"):
+        assert chat[key] == listed[key]
+    assert json.loads(chat["output_json"][0]) == "café positive"
+    assert 0.0 < json.loads(chat["confidence_json"][0]) <= 1.0
+    assert chat["confidence_error"] == [None]
+    sent = [body for path, body in requests if path == "/v1/completions"]
+    assert sent and all("JSON Schema" not in prompt for body in sent for prompt in body["prompt"])
+    assert all(
+        'Respond with exactly one of these JSON strings: "café positive", "mostly negative"'
+        in prompt
+        for body in sent
+        for prompt in body["prompt"]
+    )

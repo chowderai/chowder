@@ -510,11 +510,11 @@ def test_image_boolean_routes_to_vision_model_with_constrained_decoding() -> Non
     assert [row["output"] for row in out.column("out").to_pylist()] == [False, False]
     assert (server.boolean_calls, server.constrained_calls) == (0, 2)
 
-    # Image BOOL retains the envelope type but intentionally has no confidence.
+    # Image BOOL uses generative confidence; the text specialist retains classifier confidence.
     assert out.schema.field("out").type.field("confidence").type == pa.float32()
     for env in out.column("out").to_pylist():
         assert env["error"] is None, env
-        assert env["confidence"] is None, env
+        assert 0.0 < env["confidence"] <= 1.0, env
 
 
 def test_image_boolean_composes_as_an_ai_filter_predicate() -> None:
@@ -975,10 +975,7 @@ def test_constrained_roots_decode_without_a_wrapping_struct(
     envs = out.column("out").to_pylist()
     assert [e["output"] for e in envs] == [value] * 3
     assert all(e["error"] is None for e in envs)
-    if isinstance(value, (dict, list)):
-        assert all(e["confidence"] is not None for e in envs)
-    else:
-        assert all(e["confidence"] is None for e in envs)
+    assert all(e["confidence"] is not None for e in envs)
     assert server.constrained_calls == 3
     assert server.boolean_calls == 0
     assert server.free_calls == 0
@@ -1296,9 +1293,6 @@ def test_trimmed_token_confidence_round_trips_through_cache(
     assert row["output"] == expected
     assert row["error"] is None
     confidences = row["confidence"]
-    if schema.startswith("ENUM"):
-        assert confidences is None
-        return
     if isinstance(confidences, dict):
         confidences = list(confidences.values())
     elif not isinstance(confidences, list):
@@ -1307,7 +1301,7 @@ def test_trimmed_token_confidence_round_trips_through_cache(
 
 
 @pytest.mark.parametrize("raw", ['Reasoning: "positive"', '\u00a0"positive"', '"negative"'])
-def test_unscored_enum_ignores_unalignable_logprobs_and_caches(raw):
+def test_unalignable_enum_logprobs_preserve_output_but_do_not_cache(raw):
     from tests.engine._mock_inference import _chat_response
 
     def respond(kind, request):
@@ -1321,5 +1315,5 @@ def test_unscored_enum_ignores_unalignable_logprobs_and_caches(raw):
             row = engine.sql(query).to_arrow_table().column("out").to_pylist()[0]
             assert row["output"] == "positive"
             assert row["confidence"] is None
-            assert row["error"] is None
-    assert server.constrained_calls == 1
+            assert row["error"].startswith("confidence unavailable:")
+    assert server.constrained_calls == 2

@@ -296,8 +296,8 @@ pub(crate) fn embed_image_key(
 /// `infer`: identity + question + a MODALITY tag with the raw content (so a text doc and an image doc
 /// can't collide) + the schema hash (two schemas over one input are distinct entries) + the token
 /// budget (a parse minted under a smaller budget must not shadow a roomier re-run) + an optional
-/// confidence contract. Unscored root types pass `None`; STRUCT, ARRAY and TEXT pass
-/// `Some(method)` so cached scores cannot survive a change in scoring policy.
+/// confidence contract. Generative outputs pass `Some(method)` so cached scores cannot survive
+/// a change in scoring policy. The schema hash also includes the rendered prompt instruction.
 pub(crate) fn infer_key(
     model: &str,
     question: &str,

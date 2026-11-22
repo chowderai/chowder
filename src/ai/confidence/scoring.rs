@@ -192,6 +192,36 @@ impl ConfidenceScorer {
         ))
     }
 
+    pub(crate) fn score_enum_completion(&self, response: &ChatCompletion) -> Result<Confidence> {
+        let aligned = response.aligned_tokens(0)?;
+        self.validate_logprobs(&aligned.logprobs)?;
+        let document = aligned.document();
+        let label: String = serde_json::from_str(document).map_err(|error| Error::InvalidJson {
+            at: error.column().saturating_sub(1),
+            detail: error.to_string(),
+        })?;
+        if label.is_empty() {
+            return Err(Error::NoLabelTokens);
+        }
+        let opening = document.find('"').unwrap();
+        let closing = document.rfind('"').unwrap();
+        let probabilities: Vec<f64> = aligned
+            .logprobs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &logprob)| {
+                let start = aligned.window.offsets[index];
+                let end = aligned.window.offsets[index + 1];
+                let quote_only = end == start + 1 && (start == opening || start == closing);
+                (end > opening && start <= closing && end > start && !quote_only).then_some(logprob)
+            })
+            .collect();
+        if probabilities.is_empty() {
+            return Err(Error::NoLabelTokens);
+        }
+        Ok(Confidence::Score(self.scorer.score(&probabilities)))
+    }
+
     /// Probabilities for the JSON a chat completion returned, shaped like it.
     ///
     /// The completion adapter verifies byte alignment before scoring the structured answer.

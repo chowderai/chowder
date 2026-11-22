@@ -47,16 +47,29 @@ def test_text_aliases_score_answer_tokens_and_cache(schema):
         "DOUBLE",
     ],
 )
-def test_unscored_roots_do_not_request_confidence_and_cache(schema):
+def test_scalar_roots_request_confidence_with_direct_instructions_and_cache(schema):
     requests = []
 
     def observe(kind, request):
         requests.append(request)
         assert "response_format" in request
-        assert "logprobs" not in request
+        assert request["logprobs"] is True
+        content = request["messages"][0]["content"]
+        assert "JSON Schema" not in content
+        if schema.startswith("ENUM"):
+            assert 'Respond with exactly one of these JSON strings: "a", "b"' in content
+        elif schema in {"INT", "INTEGER", "BIGINT"}:
+            assert "Respond with only an integer" in content
+            grammar = request["response_format"]["json_schema"]["schema"]
+            if schema == "BIGINT":
+                assert "anyOf" in grammar
+            else:
+                assert grammar["minimum"] == -(2**31)
+        else:
+            assert "Respond with only a number" in content
         return None
 
-    server = _StubBackedServer(ask=_AlphaAsk(), reject_request=observe, constrained_logprob=None)
+    server = _StubBackedServer(ask=_AlphaAsk(), reject_request=observe)
     with mock_backed_by(server=server) as engine:
         _register(engine, "docs", _DOCS.slice(0, 1))
         query = f"SELECT infer(content, 'Extract', {schema}) AS r FROM docs"
@@ -64,7 +77,7 @@ def test_unscored_roots_do_not_request_confidence_and_cache(schema):
         second = engine.sql(query).to_arrow_table()
     row = first.column("r").to_pylist()[0]
     assert row["output"] is not None
-    assert row["confidence"] is None
+    assert 0.0 < row["confidence"] <= 1.0
     assert row["error"] is None
     assert first.equals(second)
     assert len(requests) == 1
@@ -122,6 +135,9 @@ def test_boolean_aliases_keep_classifier_confidence(schema):
     [
         ("TEXT", False),
         ("INT", False),
+        ("ENUM('positive','negative')", False),
+        ("FLOAT", False),
+        ("BIGINT", False),
         ("ARRAY<VARCHAR>", False),
         ("STRUCT<a VARCHAR>", False),
         ("BOOL", True),
@@ -166,9 +182,7 @@ def test_confidence_policy_over_flight_and_reopened_client_cache(schema, image, 
         row = results[0].column("r").to_pylist()[0]
         assert row["output"] is not None
         assert row["error"] is None
-        assert (row["confidence"] is not None) == (
-            schema == "TEXT" or schema.startswith(("STRUCT", "ARRAY"))
-        )
+        assert row["confidence"] is not None
         if schema == "STRUCT<has_handle BOOL>":
             assert 0.0 < row["confidence"]["has_handle"] <= 1.0
         if schema.startswith("ARRAY"):
@@ -256,11 +270,14 @@ def test_array_confidence_excludes_container_tokens_and_recovers_before_caching(
 
 
 @pytest.mark.parametrize("schema", ["BOOL", "BOOLEAN"])
-def test_image_boolean_aliases_omit_confidence_ignore_logprobs_and_cache(schema):
+def test_image_boolean_aliases_request_confidence_with_direct_instruction_and_cache(schema):
     def respond(kind, request):
         assert request["response_format"]["json_schema"]["schema"]["type"] == "boolean"
-        assert "logprobs" not in request
-        return 200, _chat_response("true", token_logprobs=[("true", 0.5)])
+        assert request["logprobs"] is True
+        content = request["messages"][0]["content"][0]["text"]
+        assert "Respond with only true or false" in content
+        assert "JSON Schema" not in content
+        return 200, _chat_response("true", token_logprobs=[("true", -0.2)])
 
     server = _StubBackedServer(ask=_AlphaAsk(), reject_request=respond)
     with mock_backed_by(server=server) as engine:
@@ -270,8 +287,110 @@ def test_image_boolean_aliases_omit_confidence_ignore_logprobs_and_cache(schema)
         second = engine.sql(query).to_arrow_table()
     row = first.column("r").to_pylist()[0]
     assert row["output"] is True
-    assert row["confidence"] is None
+    assert 0.0 < row["confidence"] <= 1.0
     assert row["error"] is None
     assert first.equals(second)
     assert server.constrained_calls == 1
     assert server.boolean_calls == 0
+
+
+@pytest.mark.parametrize(
+    "tokens,expected",
+    [
+        ([('"', -20.0), ("mostly ", -0.2), ("positive", -0.6), ('"', -30.0)], math.exp(-0.4)),
+        ([('"mostly ', -0.8), ('positive"', -0.4)], math.exp(-0.6)),
+    ],
+)
+def test_root_enum_excludes_only_isolated_outer_quote_tokens(tokens, expected):
+    def respond(kind, request):
+        return 200, _chat_response('"mostly positive"', token_logprobs=tokens)
+
+    server = _StubBackedServer(ask=_AlphaAsk(), reject_request=respond)
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        query = (
+            "SELECT infer(content, 'Classify', ENUM('mostly positive','mostly negative')) "
+            "AS r FROM docs"
+        )
+        first = engine.sql(query).to_arrow_table()
+        second = engine.sql(query).to_arrow_table()
+    row = first.column("r").to_pylist()[0]
+    assert row["output"] == "mostly positive"
+    assert row["confidence"] == pytest.approx(expected)
+    assert row["error"] is None
+    assert first.equals(second)
+    assert server.constrained_calls == 1
+
+
+@pytest.mark.parametrize("tokens", [[('"', -0.2), ('"', -0.2)], [('""', -0.2)]])
+def test_empty_enum_label_does_not_invent_confidence_or_cache(tokens):
+    server = _StubBackedServer(
+        reject_request=lambda kind, request: (200, _chat_response('""', token_logprobs=tokens))
+    )
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        for _ in range(2):
+            row = (
+                engine.sql("SELECT infer(content, 'Classify', ENUM('','other')) AS r FROM docs")
+                .to_arrow_table()
+                .column("r")
+                .to_pylist()[0]
+            )
+            assert row["output"] == ""
+            assert row["confidence"] is None
+            assert "No label tokens remain" in row["error"]
+    assert server.constrained_calls == 2
+
+
+@pytest.mark.parametrize(
+    "schema,value,tokens,expected",
+    [
+        (
+            "ENUM('mostly positive','mostly negative')",
+            '"mostly positive"',
+            [('"', -20.0), ("mostly ", -0.2), ("positive", -0.6), ('"', -20.0)],
+            math.exp(-0.4),
+        ),
+        ("INT", "5", [("5", -0.5)], math.exp(-0.5)),
+        ("BIGINT", "5000000000", [("5000000000", -0.5)], math.exp(-0.5)),
+        ("FLOAT", "90.00", [("90", -0.2), (".", -0.4), ("00", -0.6)], math.exp(-0.4)),
+        ("DOUBLE", "90.00", [("90", -0.2), (".", -0.4), ("00", -0.6)], math.exp(-0.4)),
+    ],
+)
+def test_scalar_and_struct_fixture_scores_match_without_changing_struct_scoring(
+    schema, value, tokens, expected
+):
+    import json
+
+    def respond(kind, request):
+        shape = request["response_format"]["json_schema"]["schema"]
+        if shape.get("type") == "object":
+            field_tokens = tokens
+            if schema.startswith("ENUM"):
+                field_tokens = [('"', -0.4), ("mostly ", -0.2), ("positive", -0.6), ('"', -0.4)]
+            return 200, _chat_response(
+                '{"value":' + value + "}",
+                token_logprobs=[('{"value":', -20.0), *field_tokens, ("}", -20.0)],
+            )
+        return 200, _chat_response(value, token_logprobs=tokens)
+
+    server = _StubBackedServer(reject_request=respond)
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        scalar = (
+            engine.sql(f"SELECT infer(content, 'Extract', {schema}) AS r FROM docs")
+            .to_arrow_table()
+            .column("r")
+            .to_pylist()[0]
+        )
+        wrapped = (
+            engine.sql(f"SELECT infer(content, 'Extract', STRUCT<value {schema}>) AS r FROM docs")
+            .to_arrow_table()
+            .column("r")
+            .to_pylist()[0]
+        )
+    assert scalar["output"] == json.loads(value)
+    assert wrapped["output"] == {"value": json.loads(value)}
+    assert scalar["confidence"] == pytest.approx(expected)
+    assert wrapped["confidence"] == {"value": pytest.approx(expected)}
+    assert scalar["error"] is None and wrapped["error"] is None
