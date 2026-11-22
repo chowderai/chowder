@@ -203,8 +203,8 @@ impl ConfidenceScorer {
         if label.is_empty() {
             return Err(Error::NoLabelTokens);
         }
-        let opening = document.find('"').unwrap();
-        let closing = document.rfind('"').unwrap();
+        let label_start = document.find('"').unwrap() + 1;
+        let label_end = document.rfind('"').unwrap();
         let probabilities: Vec<f64> = aligned
             .logprobs
             .iter()
@@ -212,8 +212,8 @@ impl ConfidenceScorer {
             .filter_map(|(index, &logprob)| {
                 let start = aligned.window.offsets[index];
                 let end = aligned.window.offsets[index + 1];
-                let quote_only = end == start + 1 && (start == opening || start == closing);
-                (end > opening && start <= closing && end > start && !quote_only).then_some(logprob)
+                // Keep the whole probability only when the token contributes label bytes.
+                (start.max(label_start) < end.min(label_end)).then_some(logprob)
             })
             .collect();
         if probabilities.is_empty() {

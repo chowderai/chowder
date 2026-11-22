@@ -322,24 +322,36 @@ def test_root_enum_excludes_only_isolated_outer_quote_tokens(tokens, expected):
     assert server.constrained_calls == 1
 
 
-@pytest.mark.parametrize("tokens", [[('"', -0.2), ('"', -0.2)], [('""', -0.2)]])
-def test_empty_enum_label_does_not_invent_confidence_or_cache(tokens):
-    server = _StubBackedServer(
-        reject_request=lambda kind, request: (200, _chat_response('""', token_logprobs=tokens))
-    )
+@pytest.mark.parametrize("spec", ["ENUM('','other')", "ENUM('other','')"])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_empty_standalone_enum_labels_are_rejected_before_inference(spec, quoted):
+    server = _StubBackedServer()
+    argument = "'" + spec.replace("'", "''") + "'" if quoted else spec
     with mock_backed_by(server=server) as engine:
         _register(engine, "docs", _DOCS.slice(0, 1))
-        for _ in range(2):
-            row = (
-                engine.sql("SELECT infer(content, 'Classify', ENUM('','other')) AS r FROM docs")
-                .to_arrow_table()
-                .column("r")
-                .to_pylist()[0]
-            )
-            assert row["output"] == ""
-            assert row["confidence"] is None
-            assert "No label tokens remain" in row["error"]
-    assert server.constrained_calls == 2
+        with pytest.raises(Exception, match="Standalone ENUM labels must be non-empty"):
+            engine.sql(f"SELECT infer(content, 'Classify', {argument}) AS r FROM docs")
+    assert server.constrained_calls == 0
+
+
+@pytest.mark.parametrize(
+    "spec,expected",
+    [("STRUCT<label ENUM('','other')>", {"label": ""}), ("ARRAY<ENUM('','other')>", [""])],
+)
+def test_nested_empty_enum_labels_remain_scored_and_cacheable(spec, expected):
+    server = _StubBackedServer()
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        query = f"SELECT infer(content, 'Classify', {spec}) AS r FROM docs"
+        first = engine.sql(query).to_arrow_table()
+        second = engine.sql(query).to_arrow_table()
+    row = first.column("r").to_pylist()[0]
+    assert row["output"] == expected
+    scores = list(row["confidence"].values()) if isinstance(expected, dict) else row["confidence"]
+    assert len(scores) == 1 and 0.0 < scores[0] <= 1.0
+    assert row["error"] is None
+    assert first.equals(second)
+    assert server.constrained_calls == 1
 
 
 @pytest.mark.parametrize(
@@ -394,3 +406,86 @@ def test_scalar_and_struct_fixture_scores_match_without_changing_struct_scoring(
     assert scalar["confidence"] == pytest.approx(expected)
     assert wrapped["confidence"] == {"value": pytest.approx(expected)}
     assert scalar["error"] is None and wrapped["error"] is None
+
+
+@pytest.mark.parametrize(
+    "prefix,suffix,terminal",
+    [("", "\n", ""), (" \t", "\r\n", ""), ("", "", "<|eot_id|>")],
+)
+def test_enum_formatting_only_tokens_do_not_change_label_confidence(prefix, suffix, terminal):
+    def respond(kind, request):
+        return 200, _chat_response(
+            prefix + '"positive"' + suffix,
+            token_logprobs=[
+                (prefix + '"', -30.0),
+                ("positive", -0.2),
+                ('"' + suffix + terminal, -40.0),
+            ],
+        )
+
+    server = _StubBackedServer(reject_request=respond)
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        query = "SELECT infer(content, 'Classify', ENUM('positive','negative')) AS r FROM docs"
+        first = engine.sql(query).to_arrow_table()
+        second = engine.sql(query).to_arrow_table()
+    row = first.column("r").to_pylist()[0]
+    assert row["output"] == "positive"
+    assert row["confidence"] == pytest.approx(math.exp(-0.2))
+    assert row["error"] is None
+    assert second.equals(first)
+    assert server.constrained_calls == 1
+
+
+@pytest.mark.parametrize(
+    "label,tokens,expected",
+    [
+        (" ", [('"', -30.0), (" ", -0.2), ('"', -40.0)], math.exp(-0.2)),
+        ('"', [('"', -30.0), ("\\", -0.2), ('"', -0.6), ('"', -40.0)], math.exp(-0.4)),
+    ],
+)
+def test_enum_label_whitespace_and_escaped_quotes_remain_evidence(label, tokens, expected):
+    import json
+
+    server = _StubBackedServer(
+        reject_request=lambda kind, request: (
+            200,
+            _chat_response(json.dumps(label), token_logprobs=tokens),
+        )
+    )
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        query = f"SELECT infer(content, 'Classify', ENUM('{label}','other')) AS r FROM docs"
+        row = engine.sql(query).to_arrow_table().column("r").to_pylist()[0]
+    assert row["output"] == label
+    assert row["confidence"] == pytest.approx(expected)
+    assert row["error"] is None
+
+
+def test_root_enum_ambiguous_tokens_retry_then_recover_and_cache():
+    ambiguous = True
+
+    def respond(kind, request):
+        tokens = [('"', -30.0), ("positive", -0.2), ('"\n', -40.0)]
+        if ambiguous:
+            tokens = [('"positive"', -8.0), ("<think>", -9.0), *tokens]
+        return 200, _chat_response('"positive"', token_logprobs=tokens)
+
+    server = _StubBackedServer(reject_request=respond)
+    with mock_backed_by(server=server) as engine:
+        _register(engine, "docs", _DOCS.slice(0, 1))
+        query = "SELECT infer(content, 'Classify', ENUM('positive','negative')) AS r FROM docs"
+        for calls in (1, 2):
+            row = engine.sql(query).to_arrow_table().column("r").to_pylist()[0]
+            assert row["output"] == "positive"
+            assert row["confidence"] is None
+            assert "message content more than once" in row["error"]
+            assert server.constrained_calls == calls
+        ambiguous = False
+        recovered = engine.sql(query).to_arrow_table()
+        cached = engine.sql(query).to_arrow_table()
+    row = recovered.column("r").to_pylist()[0]
+    assert row["confidence"] == pytest.approx(math.exp(-0.2))
+    assert row["error"] is None
+    assert recovered.equals(cached)
+    assert server.constrained_calls == 3

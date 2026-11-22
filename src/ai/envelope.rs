@@ -555,11 +555,7 @@ pub(crate) fn build_infer_envelope_with_decoded_confidence(
 
     let output_errors = errors.finish();
 
-    // Free-form inference never requests field confidence. Build its two columns directly instead
-    // of allocating and concatenating one null array per row. Constrained inference decodes the
-    // confidence twin only where OUTPUT decoded successfully. This ordering is the failure-isolation
-    // contract: malformed model JSON remains an output error, while missing or misaligned logprobs
-    // never erase a valid output.
+    // Decode confidence only where output succeeded. Confidence failures never erase valid output.
     let confidence_type = confidence_type(&output_type);
     let (confidence, merged_errors): (ArrayRef, StringArray) = {
         let confidence_wrapper: SchemaRef = Arc::new(Schema::new(vec![Field::new(

@@ -1006,7 +1006,7 @@ fn prepare_infer_result(parsed: &mut InferParsed, schema: &GenerativeSchema) {
 }
 
 fn infer_result_is_cacheable(parsed: &InferParsed, schema: &GenerativeSchema) -> bool {
-    parsed.is_cacheable(true)
+    parsed.is_cacheable()
         && (schema.constraint().is_none() || matches!(parsed.output_validation, Some(Ok(()))))
 }
 

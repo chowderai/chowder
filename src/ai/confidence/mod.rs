@@ -52,7 +52,7 @@ static SCORER: LazyLock<ConfidenceScorer> = LazyLock::new(ConfidenceScorer::new)
 /// miss instead of old scores replayed under new semantics.
 static CONFIDENCE_METHOD: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "field-confidence:{}:scalar-prompts-enum-label-v2",
+        "field-confidence:{}:scalar-prompts-enum-label-v3",
         SCORER.algorithm()
     )
 });
@@ -61,7 +61,12 @@ pub(crate) fn confidence_method() -> &'static str {
     &CONFIDENCE_METHOD
 }
 
-/// Score one successful constrained completion.
+#[cfg(test)]
+pub(crate) fn score_completion(body: &Value) -> InferConfidence {
+    score_completion_mode(body, ConfidenceMode::Structured)
+}
+
+/// Score a generative completion using its declared output mode.
 ///
 /// `body` is the response the transport already parsed for content and timings, so the completion is
 /// re-read from that `Value` rather than re-lexed from the response text.
@@ -70,11 +75,6 @@ pub(crate) fn confidence_method() -> &'static str {
 /// logprobs, tokens that do not reconstruct the content) leave a perfectly good model output intact
 /// and become a partial-success diagnostic in the public envelope's `error`. Only
 /// [`InferConfidence::Scored`] is cacheable, so a transient provider failure cannot poison the key.
-#[cfg(test)]
-pub(crate) fn score_completion(body: &Value) -> InferConfidence {
-    score_completion_mode(body, ConfidenceMode::Structured)
-}
-
 pub(crate) fn score_completion_mode(body: &Value, mode: ConfidenceMode) -> InferConfidence {
     let method = confidence_method().to_string();
     let scored = ChatCompletion::deserialize(body)
@@ -196,17 +196,45 @@ mod integration_tests {
     }
 
     #[test]
+    fn enum_scores_only_tokens_overlapping_label_interior() {
+        for (content, tokens) in [
+            (
+                r#""positive""#,
+                vec![(" \t\"", -30.0), ("positive", -0.2), ("\"\n", -40.0)],
+            ),
+            (
+                r#""positive""#,
+                vec![("\"", -30.0), ("positive", -0.2), ("\"<|eot_id|>", -40.0)],
+            ),
+            (
+                "\"positive\"\r\n",
+                vec![("\"", -30.0), ("positive", -0.2), ("\"\r\n", -40.0)],
+            ),
+            (r#"" ""#, vec![("\"", -30.0), (" ", -0.2), ("\"", -40.0)]),
+        ] {
+            let body = completion(content, &tokens);
+            let InferConfidence::Scored { json, .. } =
+                score_completion_mode(&body, ConfidenceMode::Enum)
+            else {
+                panic!("label evidence must score")
+            };
+            let score: f64 = serde_json::from_str(&json).unwrap();
+            assert!((score - (-0.2_f64).exp()).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn method_is_read_from_the_scorer_not_a_local_literal() {
         assert_eq!(
             confidence_method(),
             format!(
-                "field-confidence:{}:scalar-prompts-enum-label-v2",
+                "field-confidence:{}:scalar-prompts-enum-label-v3",
                 ConfidenceScorer::new().algorithm()
             )
         );
         assert_eq!(
             confidence_method(),
-            "field-confidence:geometric-mean:v1:scalar-prompts-enum-label-v2"
+            "field-confidence:geometric-mean:v1:scalar-prompts-enum-label-v3"
         );
     }
 

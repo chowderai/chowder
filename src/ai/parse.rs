@@ -366,14 +366,10 @@ impl InferParsed {
 
     /// Output failures are never cacheable. Generative inference always requires successful
     /// confidence scoring before cache admission.
-    pub(crate) fn is_cacheable(&self, confidence_required: bool) -> bool {
+    pub(crate) fn is_cacheable(&self) -> bool {
         !self.truncated
             && self.output_json.is_some()
-            && if confidence_required {
-                matches!(self.confidence, InferConfidence::Scored { .. })
-            } else {
-                matches!(self.confidence, InferConfidence::NotRequested)
-            }
+            && matches!(self.confidence, InferConfidence::Scored { .. })
     }
 
     /// Whether a constrained response has a model value whose tokens should be scored. A response
@@ -730,7 +726,7 @@ mod tests {
         };
         parsed.validate_confidence_method(crate::ai::confidence::confidence_method());
         assert_eq!(parsed.output_json.as_deref(), Some(r#"{"label":"x"}"#));
-        assert!(!parsed.is_cacheable(true));
+        assert!(!parsed.is_cacheable());
         assert!(matches!(
             parsed.confidence,
             InferConfidence::Failed { ref error, .. }
@@ -739,30 +735,28 @@ mod tests {
     }
 
     #[test]
-    fn constrained_cache_admits_only_successfully_scored_output() {
+    fn generative_cache_admits_only_successfully_scored_output() {
         let mut parsed = parse_infer(&json!({
             "choices": [{"message": {"content": "{\"label\":\"x\"}"}}]
         }));
         assert!(parsed.should_score_confidence());
-        assert!(!parsed.is_cacheable(true));
-        assert!(parsed.is_cacheable(false));
+        assert!(!parsed.is_cacheable());
 
         parsed.confidence = InferConfidence::Failed {
             error: "temporary provider failure".to_string(),
             method: Some("field-confidence:geometric-mean:v1".to_string()),
         };
-        assert!(!parsed.is_cacheable(true));
+        assert!(!parsed.is_cacheable());
 
         parsed.confidence = InferConfidence::Scored {
             json: r#"{"label":0.9}"#.to_string(),
             method: "field-confidence:geometric-mean:v1".to_string(),
         };
-        assert!(parsed.is_cacheable(true));
-        assert!(!parsed.is_cacheable(false));
+        assert!(parsed.is_cacheable());
 
         parsed.truncated = true;
         assert!(parsed.should_score_confidence());
-        assert!(!parsed.is_cacheable(true));
+        assert!(!parsed.is_cacheable());
         assert!(!InferParsed::null().should_score_confidence());
     }
 
@@ -785,6 +779,6 @@ mod tests {
                 ..
             } if method == "field-confidence:geometric-mean:v2"
         ));
-        assert!(!parsed.is_cacheable(true));
+        assert!(!parsed.is_cacheable());
     }
 }

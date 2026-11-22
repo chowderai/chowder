@@ -530,12 +530,12 @@ pub(crate) fn canonicalize_infer_schema_spec(
     normalize_identifiers: bool,
 ) -> Result<String, String> {
     let ty = parse_schema_type(spec, normalize_identifiers)?;
-    validate_output_layout(&ty)?;
+    validate_output_schema(&ty)?;
     Ok(render_schema_type(&ty))
 }
 
 fn compile_infer_schema(ty: SchemaType) -> Result<InferSchema, String> {
-    validate_output_layout(&ty)?;
+    validate_output_schema(&ty)?;
     // Every supported inference type is legal at the root. The two special execution shapes are
     // picked off first and the remaining supported SQL-type AST nodes use constrained decoding.
     match &ty {
@@ -548,7 +548,10 @@ fn compile_infer_schema(ty: SchemaType) -> Result<InferSchema, String> {
     }
 }
 
-fn validate_output_layout(ty: &SchemaType) -> Result<(), String> {
+fn validate_output_schema(ty: &SchemaType) -> Result<(), String> {
+    if matches!(ty, SchemaType::Enum(values) if values.iter().any(String::is_empty)) {
+        return Err("Standalone ENUM labels must be non-empty".to_string());
+    }
     let slots = physical_slots_per_value(ty);
     if slots > MAX_INFER_OUTPUT_SLOTS_PER_VALUE {
         return Err(format!(
@@ -996,6 +999,25 @@ mod tests {
         match parse(spec).output_type() {
             DataType::Struct(fields) => fields,
             other => panic!("expected a struct output, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_enum_labels_are_rejected_only_at_the_root() {
+        for spec in ["ENUM('', 'other')", "ENUM('other', '')"] {
+            assert!(parse_infer_schema(spec)
+                .unwrap_err()
+                .contains("Standalone ENUM labels must be non-empty"));
+            assert!(canonicalize_infer_schema_spec(spec, true)
+                .unwrap_err()
+                .contains("Standalone ENUM labels must be non-empty"));
+        }
+        for spec in [
+            "STRUCT<label ENUM('', 'other')>",
+            "ARRAY<ENUM('', 'other')>",
+            "ENUM(' ', 'other')",
+        ] {
+            assert!(parse_infer_schema(spec).is_ok(), "{spec}");
         }
     }
 
