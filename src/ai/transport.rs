@@ -38,6 +38,7 @@ use tokenizers::Tokenizer;
 use super::classifier::ClassifyList;
 use super::lists::{EmbedList, ListBatcher, ListKind, ListSettings};
 use super::parse::{parse_boolean, parse_infer, BooleanParsed, InferParsed};
+use super::prompt::{build_infer_content, build_infer_image_content, json_instruction};
 use super::prompt_lists::{ChatTemplate, PromptList, PromptRow};
 use super::served_files::ServedModelFiles;
 
@@ -784,51 +785,6 @@ pub(crate) fn boolean_batch(
 /// row error. Length-terminated responses are excluded from cache publication.
 pub(crate) const INFER_N_PREDICT: i64 = 1024;
 
-/// Build the `infer` user-message CONTENT — just the content, NOT a chat wrapper: the user's
-/// `question` (a free instruction — "Classify sentiment; explain and cite evidence."), the
-/// pre-rendered output schema (`schema_pretty`, rendered ONCE per query by the caller —
-/// query-constant), and the `document`. `llama-server` wraps this in the MODEL'S OWN chat template
-/// (read from the GGUF) via `/v1/chat/completions`, so there is NO hardcoded ChatML — it's correct
-/// for any model. The `response_format` json_schema HARD-enforces the output shape via constrained
-/// decoding; rendering the schema into the content too is the **belt-and-suspenders** soft
-/// instruction so the model *understands* the task (each field / enum variant) — value quality the
-/// grammar alone can't convey.
-fn build_infer_content(question: &str, document: &str, schema_pretty: Option<&str>) -> String {
-    format!(
-        "{question}{}\n\n## Document:\n{document}",
-        json_instruction(schema_pretty)
-    )
-}
-
-/// The `infer` instruction when the document IS an image (VLM path) — the same task framing as
-/// [`build_infer_content`] but the "document" is the attached image content-part, not inline text.
-/// The image itself rides as a separate `image_url` part (see [`call_infer`]); the model's projector
-/// turns it into visual tokens.
-fn build_infer_image_content(question: &str, schema_pretty: Option<&str>) -> String {
-    format!(
-        "{question}\n\nBase your answer on the attached image.{}",
-        json_instruction(schema_pretty)
-    )
-}
-
-/// The schema half of a prompt: the rendered JSON Schema as a soft instruction, or NOTHING for the
-/// free-form mode. One function so the two prompt shapes cannot drift in their framing, and so
-/// "free-form" is spelled once — as the ABSENCE of the schema block, nowhere else.
-///
-/// `response_format` already HARD-enforces the shape when a schema is present; rendering it here too
-/// is the belt-and-suspenders soft instruction that makes the model understand the task (each field,
-/// each enum variant) — value quality the grammar alone can't convey. With no schema there is
-/// nothing to enforce and nothing to explain, and a JSON-shaped instruction would fight the task.
-fn json_instruction(schema_pretty: Option<&str>) -> String {
-    match schema_pretty {
-        None => String::new(),
-        Some(pretty) => format!(
-            "\n\nRespond with ONLY a JSON value conforming to this JSON Schema \
-             (no prose, no markdown fences):\n{pretty}"
-        ),
-    }
-}
-
 /// The `document` arg of an `infer` call for ONE row: text (the classic path) OR an encoded image
 /// (the `read_images` `image` column, `large_binary` — VLM inference). The array type at plan time
 /// picks the branch; this owns the per-row value so it can cross the async boundary. `Eq`/`Hash`/`Clone`
@@ -878,19 +834,19 @@ fn image_data_uri(bytes: &[u8]) -> String {
 /// the OpenAI multimodal parts array `[{text}, {image_url}]` for an image. `content` accepting either
 /// a string or a parts array is the OpenAI API's own shape, so the `response_format` json_schema
 /// constraint below is orthogonal and composes for free.
-/// `schema_pretty` is `None` for the FREE-FORM decoding mode (`infer(..., TEXT)`) — no schema is
+/// `prompt_instruction` is `None` for the FREE-FORM decoding mode (`infer(..., TEXT)`) — no schema is
 /// rendered into the prompt because no grammar constrains the reply.
 fn build_infer_message_content(
     question: &str,
     input: &InferInput,
-    schema_pretty: Option<&str>,
+    prompt_instruction: Option<&str>,
 ) -> Value {
     match input {
         InferInput::Text(document) => {
-            Value::String(build_infer_content(question, document, schema_pretty))
+            Value::String(build_infer_content(question, document, prompt_instruction))
         }
         InferInput::Image(bytes) => json!([
-            {"type": "text", "text": build_infer_image_content(question, schema_pretty)},
+            {"type": "text", "text": build_infer_image_content(question, prompt_instruction)},
             {"type": "image_url", "image_url": {"url": image_data_uri(bytes)}},
         ]),
     }
@@ -909,7 +865,7 @@ pub(crate) struct InferConstraint<'a> {
     pub(crate) canonical_json_schema: &'a Value,
     /// Semantically equivalent schema adapted only for the local llama.cpp grammar compiler.
     pub(crate) llama_cpp_json_schema: &'a Value,
-    pub(crate) schema_pretty: &'a str,
+    pub(crate) prompt_instruction: &'a str,
 }
 
 /// One `infer` inference over HTTP: POST `messages` to the OpenAI-compatible
@@ -930,7 +886,7 @@ pub(crate) async fn call_infer(
     let mut payload = json!({
         "messages": [
             {"role": "user", "content": build_infer_message_content(
-                question, input, constraint.map(|constraint| constraint.schema_pretty))}
+                question, input, constraint.map(|constraint| constraint.prompt_instruction))}
         ],
         // Disable chain-of-thought engine-wide (Qwen3 etc. read this template kwarg; models whose
         // template ignores it are unaffected). A constrained call forces JSON from the first token
@@ -940,6 +896,9 @@ pub(crate) async fn call_infer(
         "max_tokens": INFER_N_PREDICT,
         "temperature": 0.0,
     });
+    let confidence_mode =
+        super::confidence::ConfidenceMode::for_schema(constraint.map(|c| c.canonical_json_schema));
+    payload["logprobs"] = json!(true);
     // Free-form decoding omits `response_format` ENTIRELY — not an empty or permissive schema. A
     // root `{"type":"string"}` grammar would still force a JSON-escaped, quote-wrapped string, which
     // is the shape this mode exists to avoid.
@@ -952,10 +911,6 @@ pub(crate) async fn call_infer(
                 "schema": c.llama_cpp_json_schema
             }
         });
-        // Confidence scoring needs only each EMITTED token's logprob. `top_logprobs` would enlarge every
-        // response without contributing to field-level scoring (the generative Boolean fallback needs
-        // runner-up mass; the classifier instead reads its full three-class contract).
-        payload["logprobs"] = json!(true);
     }
     let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
     let resp = send_when_available(|| client.post(&url).json(&payload))
@@ -977,19 +932,19 @@ pub(crate) async fn call_infer(
     if !status.is_success() {
         return Err(provider_row_error(status, &body));
     }
-    Ok(scored_infer(&body, constraint.is_some()))
+    Ok(scored_infer(&body, confidence_mode))
 }
 
-/// Parse one chat-shaped `infer` response and, for a constrained call, score its confidence.
+/// Parse one chat-shaped `infer` response and score confidence when its root type requests it.
 /// Scoring happens here, while the completion is in hand and this thread owns it: `parse_infer` has
 /// already taken the content and timings off the same `Value`, and scoring is one more walk of it.
 /// A response that lands exactly on the token limit may still contain complete JSON, so truncation
 /// does not suppress scoring; it only prevents cache admission. Empty responses have nothing to
 /// align and remain `NotRequested`.
-fn scored_infer(body: &Value, constrained: bool) -> InferParsed {
+fn scored_infer(body: &Value, mode: super::confidence::ConfidenceMode) -> InferParsed {
     let mut parsed = parse_infer(body);
-    if constrained && parsed.should_score_confidence() {
-        parsed.confidence = super::confidence::score_completion(body);
+    if parsed.should_score_confidence() {
+        parsed.confidence = super::confidence::score_completion_mode(body, mode);
     }
     parsed
 }
@@ -1130,7 +1085,8 @@ pub(crate) fn infer_batch(
             let llama_cpp = super::schema::llama_cpp_schema_for_transport(&canonical);
             let pretty =
                 serde_json::to_string_pretty(&canonical).unwrap_or_else(|_| canonical.to_string());
-            Some((canonical, llama_cpp, pretty))
+            let instruction = json_instruction(&canonical, &pretty);
+            Some((canonical, llama_cpp, instruction))
         }
         None => None,
     };
@@ -1139,10 +1095,10 @@ pub(crate) fn infer_batch(
     let client = &context.client;
     let constraint = compiled
         .as_ref()
-        .map(|(canonical, llama_cpp, pretty)| InferConstraint {
+        .map(|(canonical, llama_cpp, instruction)| InferConstraint {
             canonical_json_schema: canonical,
             llama_cpp_json_schema: llama_cpp,
-            schema_pretty: pretty,
+            prompt_instruction: instruction,
         });
     // Text rows only: an image row's content is not a rendered string.
     let lists = if inputs
@@ -1178,11 +1134,18 @@ pub(crate) fn infer_batch(
                         let content = build_infer_content(
                             &question,
                             &text,
-                            constraint.map(|c| c.schema_pretty),
+                            constraint.map(|c| c.prompt_instruction),
                         );
                         listed_completion(batcher, template, &content, params)
                             .await
-                            .map(|completion| scored_infer(&completion, constraint.is_some()))
+                            .map(|completion| {
+                                scored_infer(
+                                    &completion,
+                                    super::confidence::ConfidenceMode::for_schema(
+                                        constraint.map(|c| c.canonical_json_schema),
+                                    ),
+                                )
+                            })
                     }
                     (Some(question), Some(document), _) => {
                         let _permit = context.permit().await;
@@ -2026,48 +1989,6 @@ mod tests {
                 panic!("query-constant prompt-contract failure became a row error: {message}");
             }
         }
-    }
-
-    #[test]
-    fn infer_content_sews_question_document_and_schema_without_chat_wrapper() {
-        use serde_json::json;
-        let schema = json!({
-            "type": "object",
-            "properties": {"sentiment": {"type": "string", "enum": ["positive", "negative"]}},
-            "required": ["sentiment"],
-        });
-        let pretty = serde_json::to_string_pretty(&schema).unwrap();
-        let c = super::build_infer_content(
-            "Classify the sentiment",
-            "the document text",
-            Some(&pretty),
-        );
-        assert!(
-            c.contains("Classify the sentiment"),
-            "question/instruction present"
-        );
-        assert!(
-            c.contains("## Document:\nthe document text"),
-            "document sewn under the header"
-        );
-        assert!(
-            c.contains("\"sentiment\""),
-            "schema field rendered into the content"
-        );
-        assert!(
-            c.contains("positive") && c.contains("negative"),
-            "enum variants explained (the grammar alone can't convey their meaning)"
-        );
-        assert!(
-            c.contains("JSON Schema"),
-            "the soft output-format instruction"
-        );
-        // NO chat wrapper: the model's own template (applied by /v1/chat/completions) supplies the
-        // special tokens + assistant turn — we build only the content.
-        assert!(
-            !c.contains("<|im_start|>") && !c.contains("<think>"),
-            "no hardcoded chat wrapper"
-        );
     }
 
     #[test]

@@ -374,16 +374,9 @@ impl AiCall {
         }
     }
 
-    /// Whether this call's decoding mode produces field-level confidence. Free-form `TEXT`
-    /// shares the structured model route but deliberately has no grammar, logprobs, or scorer.
+    /// Whether this call requests confidence under its declared root output type.
     pub(crate) fn requires_confidence(&self) -> bool {
-        matches!(
-            self,
-            AiCall::Infer {
-                schema: GenerativeSchema::Constrained { .. },
-                ..
-            }
-        )
+        matches!(self, AiCall::Infer { .. })
     }
 
     /// True if every ROW-VARYING argument is constant across rows — references no input column AND no
@@ -1012,9 +1005,9 @@ fn prepare_infer_result(parsed: &mut InferParsed, schema: &GenerativeSchema) {
     }
 }
 
-fn infer_result_is_cacheable(parsed: &InferParsed, confidence_required: bool) -> bool {
-    parsed.is_cacheable(confidence_required)
-        && (!confidence_required || matches!(parsed.output_validation, Some(Ok(()))))
+fn infer_result_is_cacheable(parsed: &InferParsed, schema: &GenerativeSchema) -> bool {
+    parsed.is_cacheable()
+        && (schema.constraint().is_none() || matches!(parsed.output_validation, Some(Ok(()))))
 }
 
 /// Infer over evaluated document and question arrays for both the projection operator
@@ -1065,15 +1058,11 @@ pub(crate) async fn infer_envelope_from_arrays(
     // Key by modality, content, schema and token budget. Free-form uses a schema sentinel;
     // it must never collide with constrained output, nor a smaller-budget result with a larger one.
     let identity = rt.memo_identity();
-    let confidence_required = constraint.is_some();
-    let confidence_method = constraint.and(rt.confidence_method.as_deref());
-    // A constrained cache key requires BOTH model identity and the compute side's advertised
+    let confidence_method = rt.confidence_method.as_deref();
+    // A scored cache key requires BOTH model identity and the compute side's advertised
     // confidence semantics. A route that does not certify its scoring method is non-cacheable;
     // never guess a local method for remote scores.
-    let cache_identity = match (identity.as_deref(), confidence_required, confidence_method) {
-        (Some(id), false, _) | (Some(id), true, Some(_)) => Some(id),
-        _ => None,
-    };
+    let cache_identity = identity.as_deref().filter(|_| confidence_method.is_some());
     let split = match cache_identity {
         Some(id) => MemoSplit::probe(
             &distinct,
@@ -1102,7 +1091,7 @@ pub(crate) async fn infer_envelope_from_arrays(
                     prepare_infer_result(&mut parsed, schema);
                     // Revalidate every deserialized value against the plan-owned semantic schema;
                     // cache bytes never carry the query-local validation marker.
-                    infer_result_is_cacheable(&parsed, confidence_required).then_some(Ok(parsed))
+                    infer_result_is_cacheable(&parsed, schema).then_some(Ok(parsed))
                 })
             },
         ),
@@ -1161,7 +1150,7 @@ pub(crate) async fn infer_envelope_from_arrays(
                     .into_iter()
                     .filter_map(|(key, parsed)| {
                         let parsed = parsed.as_ref().ok()?;
-                        infer_result_is_cacheable(parsed, confidence_required)
+                        infer_result_is_cacheable(parsed, schema)
                             .then(|| serde_json::to_vec(parsed).ok().map(|bytes| (key, bytes)))?
                     })
                     .collect(),
@@ -1260,8 +1249,8 @@ mod tests {
             parsed
         };
 
-        assert!(infer_result_is_cacheable(&prepared("2147483647"), true));
-        assert!(!infer_result_is_cacheable(&prepared("2147483648"), true));
+        assert!(infer_result_is_cacheable(&prepared("2147483647"), &schema));
+        assert!(!infer_result_is_cacheable(&prepared("2147483648"), &schema));
     }
 
     #[test]

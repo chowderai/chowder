@@ -145,6 +145,11 @@ impl ConfidenceScorer {
         offsets: &[usize],
         logprobs: &[f64],
     ) -> Result<Confidence> {
+        self.validate_logprobs(logprobs)?;
+        scan::Scan::new(json_str, offsets, logprobs, self.scorer).document()
+    }
+
+    fn validate_logprobs(&self, logprobs: &[f64]) -> Result<()> {
         // NaN compares false to every bound. Without an explicit rejection it
         // would slip past the positivity check and could become positive
         // infinity under the minimum scorer.
@@ -173,7 +178,48 @@ impl ConfidenceScorer {
             });
         }
 
-        scan::Scan::new(json_str, offsets, logprobs, self.scorer).document()
+        Ok(())
+    }
+
+    pub(crate) fn score_text_completion(
+        &self,
+        response: &ChatCompletion,
+    ) -> Result<super::tree::Confidence> {
+        let aligned = response.aligned_tokens(0)?;
+        self.validate_logprobs(&aligned.logprobs)?;
+        Ok(super::tree::Confidence::Score(
+            self.scorer.score(&aligned.logprobs),
+        ))
+    }
+
+    pub(crate) fn score_enum_completion(&self, response: &ChatCompletion) -> Result<Confidence> {
+        let aligned = response.aligned_tokens(0)?;
+        self.validate_logprobs(&aligned.logprobs)?;
+        let document = aligned.document();
+        let label: String = serde_json::from_str(document).map_err(|error| Error::InvalidJson {
+            at: error.column().saturating_sub(1),
+            detail: error.to_string(),
+        })?;
+        if label.is_empty() {
+            return Err(Error::NoLabelTokens);
+        }
+        let label_start = document.find('"').unwrap() + 1;
+        let label_end = document.rfind('"').unwrap();
+        let probabilities: Vec<f64> = aligned
+            .logprobs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &logprob)| {
+                let start = aligned.window.offsets[index];
+                let end = aligned.window.offsets[index + 1];
+                // Keep the whole probability only when the token contributes label bytes.
+                (start.max(label_start) < end.min(label_end)).then_some(logprob)
+            })
+            .collect();
+        if probabilities.is_empty() {
+            return Err(Error::NoLabelTokens);
+        }
+        Ok(Confidence::Score(self.scorer.score(&probabilities)))
     }
 
     /// Probabilities for the JSON a chat completion returned, shaped like it.

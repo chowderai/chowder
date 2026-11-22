@@ -319,8 +319,7 @@ def test_failed_structured_confidence_is_not_persistently_cached() -> None:
 @pytest.mark.parametrize(
     "schema,content,expected",
     [
-        ("INT", "1", 1),
-        ("ENUM('a','b')", '"a"', "a"),
+        ("STRUCT<n INT>", '{"n":1}', {"n": 1}),
         ("STRUCT<label VARCHAR>", '{"label":"x"}', {"label": "x"}),
     ],
 )
@@ -364,7 +363,7 @@ def test_ambiguous_answer_tokens_preserve_output_and_retry_until_cacheable(
         row = recovered.column("out").to_pylist()[0]
         assert row["output"] == expected
         assert row["error"] is None
-        score = row["confidence"]["label"] if isinstance(expected, dict) else row["confidence"]
+        score = next(iter(row["confidence"].values()))
         assert score == pytest.approx(math.exp(-0.2))
         cached = engine.sql(query).to_arrow_table()
         assert server.constrained_calls == 3
@@ -511,9 +510,7 @@ def test_image_boolean_routes_to_vision_model_with_constrained_decoding() -> Non
     assert [row["output"] for row in out.column("out").to_pylist()] == [False, False]
     assert (server.boolean_calls, server.constrained_calls) == (0, 2)
 
-    # Routing is what makes the two BOOL arms differ in confidence derivation while sharing one
-    # public envelope type. This constrained generation is scored by the engine; the text specialist
-    # uses emitted-token probability. The twin of a root BOOL is a plain float32 in both cases.
+    # Image BOOL uses generative confidence; the text specialist retains classifier confidence.
     assert out.schema.field("out").type.field("confidence").type == pa.float32()
     for env in out.column("out").to_pylist():
         assert env["error"] is None, env
@@ -978,6 +975,7 @@ def test_constrained_roots_decode_without_a_wrapping_struct(
     envs = out.column("out").to_pylist()
     assert [e["output"] for e in envs] == [value] * 3
     assert all(e["error"] is None for e in envs)
+    assert all(e["confidence"] is not None for e in envs)
     assert server.constrained_calls == 3
     assert server.boolean_calls == 0
     assert server.free_calls == 0
@@ -1034,7 +1032,7 @@ def test_text_root_is_free_form_and_sends_no_grammar() -> None:
     assert out.schema.field("out").type.field("output").type == pa.string()
     envs = out.column("out").to_pylist()
     assert [e["output"] for e in envs] == ["summary: alpha", "summary: beta", "summary: gamma"]
-    assert all(e["confidence"] is None for e in envs)
+    assert all(e["confidence"] == pytest.approx(0.81873075) for e in envs)
     assert all(e["error"] is None for e in envs)
     assert all(e["model"] is not None for e in envs)
     assert server.free_calls == 3
@@ -1303,7 +1301,7 @@ def test_trimmed_token_confidence_round_trips_through_cache(
 
 
 @pytest.mark.parametrize("raw", ['Reasoning: "positive"', '\u00a0"positive"', '"negative"'])
-def test_unalignable_tokens_are_still_confidence_failure(raw):
+def test_unalignable_enum_logprobs_preserve_output_but_do_not_cache(raw):
     from tests.engine._mock_inference import _chat_response
 
     def respond(kind, request):

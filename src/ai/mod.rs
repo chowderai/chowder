@@ -13,6 +13,7 @@ pub(crate) mod image_prep;
 pub(crate) mod lists;
 pub(crate) mod memo;
 pub(crate) mod parse;
+pub(crate) mod prompt;
 pub(crate) mod prompt_lists;
 pub(crate) mod router;
 pub(crate) mod row_work;

@@ -65,6 +65,9 @@ result = relation.to_polars()
 ```
 
 Define the AI output schema using native SQL types such as `BOOLEAN`, `STRUCT`, and `ARRAY`.
+Typed `infer` outputs include confidence scores; `STRUCT` and `ARRAY` outputs mirror
+scores through their nested values. TEXT confidence measures token likelihood, not
+the probability that the response is correct.
 
 ```sql
 SELECT
