@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::stream::BoxStream;
+use futures::{stream::BoxStream, StreamExt};
 use object_store::path::Path;
 use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
@@ -100,6 +100,8 @@ enum SourceReads {
     LocalFile,
     /// Remote format readers supply their own GetOptions; validate each response.
     Requested,
+    /// Use strong ETags for anonymous current-object discovery.
+    CurrentObject,
     /// Upstream helpers without base GetOptions inherit this listed identity.
     Pinned(ObjectMeta),
 }
@@ -117,6 +119,23 @@ pub(crate) fn source_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> 
         inner,
         reads: SourceReads::Requested,
     })
+}
+
+/// Use strong ETags for anonymous S3 current objects to avoid requiring GetObjectVersion.
+/// Select the identity before metadata reaches readers and caches. Explicit version
+/// requests and objects without strong ETags retain version semantics.
+pub(crate) fn current_object_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> {
+    Arc::new(SourceStore {
+        inner,
+        reads: SourceReads::CurrentObject,
+    })
+}
+
+fn current_object_meta(mut meta: ObjectMeta) -> ObjectMeta {
+    if strong_etag(&meta).is_some() {
+        meta.version = None;
+    }
+    meta
 }
 
 pub(crate) fn local_source_store() -> Arc<dyn ObjectStore> {
@@ -197,7 +216,10 @@ impl ObjectStore for SourceStore {
         let expected = pinned
             .map(|meta| crate::source_io::requested_range(&options, meta.size, "version-pinned"))
             .transpose()?;
-        let result = self.inner.get_opts(location, options.clone()).await?;
+        let mut result = self.inner.get_opts(location, options.clone()).await?;
+        if matches!(self.reads, SourceReads::CurrentObject) && options.version.is_none() {
+            result.meta = current_object_meta(result.meta);
+        }
         if result.meta.location != *location {
             return Err(object_store::Error::Precondition {
                 path: location.to_string(),
@@ -250,7 +272,12 @@ impl ObjectStore for SourceStore {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        self.inner.list(prefix)
+        let stream = self.inner.list(prefix);
+        if matches!(self.reads, SourceReads::CurrentObject) {
+            Box::pin(stream.map(|result| result.map(current_object_meta)))
+        } else {
+            stream
+        }
     }
 
     fn list_with_offset(
@@ -258,11 +285,24 @@ impl ObjectStore for SourceStore {
         prefix: Option<&Path>,
         offset: &Path,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        self.inner.list_with_offset(prefix, offset)
+        let stream = self.inner.list_with_offset(prefix, offset);
+        if matches!(self.reads, SourceReads::CurrentObject) {
+            Box::pin(stream.map(|result| result.map(current_object_meta)))
+        } else {
+            stream
+        }
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
-        self.inner.list_with_delimiter(prefix).await
+        let mut result = self.inner.list_with_delimiter(prefix).await?;
+        if matches!(self.reads, SourceReads::CurrentObject) {
+            result.objects = result
+                .objects
+                .into_iter()
+                .map(current_object_meta)
+                .collect();
+        }
+        Ok(result)
     }
 
     async fn copy_opts(
@@ -297,6 +337,30 @@ mod tests {
             size: 1,
             e_tag: etag.map(str::to_string),
             version: None,
+        }
+    }
+
+    #[test]
+    fn current_objects_use_strong_etags_without_discarding_other_validators() {
+        for etag in [Some("\"strong\""), Some("W/\"weak\""), None] {
+            let mut original = meta(etag, std::time::SystemTime::now());
+            original.version = Some("version".into());
+            let current = current_object_meta(original.clone());
+            let options = pinned_get_options(&current);
+            if etag == Some("\"strong\"") {
+                assert_eq!(options.version, None);
+                assert_eq!(options.if_match.as_deref(), etag);
+                assert_eq!(
+                    strong_object_identity(&current),
+                    Some(StrongObjectIdentity::Etag("\"strong\"".into()))
+                );
+            } else {
+                assert_eq!(options.version, original.version);
+                assert_eq!(
+                    strong_object_identity(&current),
+                    strong_object_identity(&original)
+                );
+            }
         }
     }
 

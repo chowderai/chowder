@@ -22,7 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use url::{Position, Url};
 
-use crate::object_store_env::{build_object_store, store_err};
+use crate::object_store_env::{build_object_store_with_probe, store_err};
 use crate::source_io::python::ByteSourceHandle;
 use crate::source_io::{io_runtime, ByteSource, ObjectSource};
 
@@ -91,10 +91,36 @@ fn list_prefix(key_glob: &str) -> String {
 fn parse_glob(
     glob: &str,
     config: &HashMap<String, String>,
+    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> PyResult<(Arc<dyn ObjectStore>, String, String)> {
     let (scheme, authority, key) = parse_url(glob)?;
-    let store = build_object_store(&scheme, &authority, config)?;
+    let store = build_object_store_with_probe(&scheme, &authority, config, denied)?;
     Ok((store, authority, key))
+}
+
+fn missing_or_denied(error: &object_store::Error) -> bool {
+    if matches!(
+        error,
+        object_store::Error::NotFound { .. } | object_store::Error::PermissionDenied { .. }
+    ) {
+        return true;
+    }
+    // Anonymous HTTP denials retain a typed PermissionDenied cause.
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                return true;
+            }
+            // io::Error::source can skip its immediate wrapped error.
+            cause = error
+                .get_ref()
+                .map(|error| error as &(dyn std::error::Error + 'static));
+        } else {
+            cause = error.source();
+        }
+    }
+    false
 }
 
 fn parse_url(glob: &str) -> PyResult<(String, String, String)> {
@@ -139,7 +165,7 @@ impl RemoteSource {
     #[pyo3(signature = (glob, config=None))]
     fn new(glob: String, config: Option<HashMap<String, String>>) -> PyResult<Self> {
         let config = config.unwrap_or_default();
-        let (store, authority, key_glob) = parse_glob(&glob, &config)?;
+        let (store, authority, key_glob) = parse_glob(&glob, &config, None)?;
         if key_glob.is_empty() {
             return Err(PyValueError::new_err(format!(
                 "remote glob {glob:?} has no object key/pattern after the bucket"
@@ -178,7 +204,7 @@ impl RemoteSource {
     #[staticmethod]
     #[pyo3(signature = (url, config=None))]
     fn from_url(url: String, config: Option<HashMap<String, String>>) -> PyResult<Self> {
-        let (store, authority, key) = parse_glob(&url, &config.unwrap_or_default())?;
+        let (store, authority, key) = parse_glob(&url, &config.unwrap_or_default(), None)?;
         if key.is_empty() {
             return Err(PyValueError::new_err("remote URL has no object key"));
         }
@@ -189,13 +215,10 @@ impl RemoteSource {
         })
     }
 
-    /// Whether `glob` names an object-store DIRECTORY — a key prefix with ≥1 child. Object stores
-    /// have no real directories, so a prefix IS a directory iff something lives under it: one `list`
-    /// of `<key>/` (the trailing slash lists CHILDREN, not string-prefix siblings), bounded to the
-    /// first key. This is the object-store analog of `HfFileSystem.isdir` / a filesystem `is_dir`,
-    /// so the Python bare-directory recursion (`read_documents('s3://b/dir/')`) can tell a folder
-    /// (→ recursive read) from a single object (→ HEAD) by a real STAT, never a name heuristic. The
-    /// bucket root (empty key) is always a directory. No parse; the GIL is released for the wait.
+    /// Detect a directory by listing its children; bucket roots are always directories.
+    ///
+    /// Listed children take precedence over an object at the same key. For S3 paths
+    /// without a trailing slash, a denied LIST can fall back to HEAD for GetObject-only access.
     #[staticmethod]
     #[pyo3(signature = (glob, config=None))]
     fn is_dir(
@@ -204,7 +227,9 @@ impl RemoteSource {
         config: Option<HashMap<String, String>>,
     ) -> PyResult<bool> {
         let config = config.unwrap_or_default();
-        let (store, _authority, key) = parse_glob(&glob, &config)?;
+        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (store, authority, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
+        let literal_s3 = authority.starts_with("s3://") && !glob.ends_with('/');
         let key = key.trim_end_matches('/');
         if key.is_empty() {
             return Ok(true);
@@ -214,7 +239,17 @@ impl RemoteSource {
             let mut stream = store.list(Some(&prefix));
             match stream.next().await {
                 Some(Ok(_)) => Ok(true),
-                Some(Err(e)) => Err(store_err(e)),
+                Some(Err(error))
+                    if literal_s3 && denied.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    // A missing or denied marker must not replace the directory's listing error.
+                    match store.head(&prefix).await {
+                        Ok(_) => Ok(false),
+                        Err(head) if missing_or_denied(&head) => Err(store_err(error)),
+                        Err(head) => Err(store_err(head)),
+                    }
+                }
+                Some(Err(error)) => Err(store_err(error)),
                 None => Ok(false),
             }
         })
@@ -355,6 +390,36 @@ impl RemoteSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_fallback_preserves_transient_errors_and_recognizes_typed_denials() {
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::ConnectionReset,
+        ] {
+            let error = object_store::Error::Generic {
+                store: "S3",
+                source: std::io::Error::other(std::io::Error::new(kind, "provider error")).into(),
+            };
+            assert_eq!(
+                missing_or_denied(&error),
+                kind == std::io::ErrorKind::PermissionDenied
+            );
+        }
+        for error in [
+            object_store::Error::NotFound {
+                path: "folder".into(),
+                source: "missing".into(),
+            },
+            object_store::Error::PermissionDenied {
+                path: "folder".into(),
+                source: "denied".into(),
+            },
+        ] {
+            assert!(missing_or_denied(&error));
+        }
+    }
 
     #[test]
     fn decode_key_percent_decodes_reserved_chars() {

@@ -14,7 +14,7 @@ class _PreviewSourceLimit(ValueError):
 
 
 def _preview_remote_config(source: str) -> dict[str, str]:
-    from chowder.engine._backends import _resolve_remote_config
+    from chowder.engine._backends import _resolve_remote_config, _S3ConfigurationError
 
     if not source.startswith("s3://"):
         return _resolve_remote_config(source)
@@ -22,9 +22,11 @@ def _preview_remote_config(source: str) -> dict[str, str]:
 
     try:
         return _resolve_remote_config(source)
-    except (BotoCoreError, ClientError) as error:
+    except (BotoCoreError, ClientError, ValueError) as error:
         # Expired SSO sessions and failed credential refreshes are preview failures as well.
-        raise OSError("remote source credentials unavailable") from error
+        # Only Chowder's configuration messages are safe to include in preview errors.
+        detail = f": {error}" if isinstance(error, _S3ConfigurationError) else ""
+        raise OSError(f"remote source credentials unavailable{detail}") from error
 
 
 @dataclass
