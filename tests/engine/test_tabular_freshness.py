@@ -357,6 +357,54 @@ def test_csv_header_mapping_supports_large_and_multiline_headers(
         assert relation.to_arrow_table().to_pylist() == [{name: 10, "b": 20}]
 
 
+@pytest.mark.parametrize(
+    "header", ["a", "x" * 20000, 'quoted,"\n日本'], ids=["short", "large", "multiline"]
+)
+def test_csv_http_without_range_support(tmp_path: Path, header: str) -> None:
+    import csv
+    import functools
+    import http.server
+    import threading
+
+    path = tmp_path / "file.csv"
+
+    def write(names: list[str], values: list[int]) -> None:
+        with path.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(names)
+            writer.writerow(values)
+
+    requests: list[tuple[int, str | None]] = []
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            pass
+
+        def send_response(self, code: int, message: str | None = None) -> None:
+            if self.command == "GET":
+                requests.append((code, self.headers.get("Range")))
+            super().send_response(code, message)
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Handler, directory=str(tmp_path))
+    )
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        write([header, "b"], [1, 2])
+        with chowder.Engine() as engine:
+            relation = engine.read_csv(f"http://127.0.0.1:{server.server_port}/file.csv")
+            assert relation.to_arrow_table().to_pylist() == [{header: 1, "b": 2}]
+            write(["b", header], [20, 10])
+            assert relation.to_arrow_table().to_pylist() == [{header: 10, "b": 20}]
+        assert requests
+        assert all(code == 200 and byte_range is None for code, byte_range in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
 @pytest.mark.parametrize("remote", [False, True])
 def test_naked_path_can_change_from_prefix_to_object(
     tmp_path: Path, request: pytest.FixtureRequest, remote: bool

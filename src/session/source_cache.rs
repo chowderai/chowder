@@ -89,11 +89,12 @@ impl<K: ScopedKey, V, C: CacheAccessor<K, V> + ?Sized> CacheAccessor<K, V>
     }
     fn put(&self, key: &K, value: V) -> Option<V> {
         let key = key.scoped(self.id);
+        let previous = self.inner.put(&key, value);
+        // Publish after insertion: an eviction sweep must not forget an unfinished write.
         self.keys
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone(), self.writes.fetch_add(1, Ordering::Relaxed));
-        let previous = self.inner.put(&key, value);
         let candidates = {
             let keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
             keys.len().is_multiple_of(128).then(|| {
@@ -291,6 +292,70 @@ mod tests {
         ] {
             assert_eq!(key.scoped(42).original(42), key);
         }
+    }
+
+    #[test]
+    fn delayed_writes_remain_owned_after_concurrent_eviction_sweeps() {
+        use std::sync::Barrier;
+
+        struct DelayedCache {
+            entries: Mutex<HashMap<Path, usize>>,
+            entered: Barrier,
+            resume: Barrier,
+        }
+        impl CacheAccessor<Path, usize> for DelayedCache {
+            fn get(&self, key: &Path) -> Option<usize> {
+                self.entries.lock().unwrap().get(key).copied()
+            }
+            fn put(&self, key: &Path, value: usize) -> Option<usize> {
+                if key.filename() == Some("delayed") {
+                    self.entered.wait();
+                    self.resume.wait();
+                }
+                self.entries.lock().unwrap().insert(key.clone(), value)
+            }
+            fn remove(&self, key: &Path) -> Option<usize> {
+                self.entries.lock().unwrap().remove(key)
+            }
+            fn contains_key(&self, key: &Path) -> bool {
+                self.entries.lock().unwrap().contains_key(key)
+            }
+            fn len(&self) -> usize {
+                self.entries.lock().unwrap().len()
+            }
+            fn clear(&self) {
+                self.entries.lock().unwrap().clear();
+            }
+            fn name(&self) -> String {
+                "delayed test cache".into()
+            }
+        }
+
+        let inner = Arc::new(DelayedCache {
+            entries: Mutex::default(),
+            entered: Barrier::new(2),
+            resume: Barrier::new(2),
+        });
+        let cache = Arc::new(ScopedCache::new(inner.clone(), 1));
+        for index in 0..127 {
+            cache.put(&Path::from(format!("file-{index}")), index);
+        }
+        let writer = cache.clone();
+        let thread = std::thread::spawn(move || writer.put(&Path::from("delayed"), 999));
+        inner.entered.wait();
+        // Exercise the 128-key sweep with either pre-insert or post-insert tracking.
+        cache.put(&Path::from("file-0"), 1000);
+        cache.put(&Path::from("new-file"), 1001);
+        inner.resume.wait();
+        thread.join().unwrap();
+        assert_eq!(cache.get(&Path::from("delayed")), Some(999));
+        assert_eq!(inner.len(), 129);
+        drop(cache);
+        assert_eq!(
+            inner.len(),
+            0,
+            "scope cleanup must also remove the delayed write"
+        );
     }
     #[test]
     fn namespaces_preserve_custom_caches_and_share_one_engine_budget() {

@@ -205,7 +205,9 @@ this is not a transactional snapshot of external storage.
 
 Relations and views retain their bound columns and types. CSV columns are matched by
 header name, so reordering them does not swap values; a missing referenced column raises
-an error. Recreate relations or views to infer changed types or new columns, including
+an error. Header matching makes one additional GET per remote CSV file opened in an
+execution, stopping the response stream once its header has been read.
+Recreate relations or views to infer changed types or new columns, including
 sources that initially had no matching files. Hugging Face file selections continue to
 be resolved when the relation is created.
 

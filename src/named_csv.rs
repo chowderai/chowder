@@ -188,11 +188,15 @@ async fn read_header(
     csv: &CsvSource,
 ) -> Result<Arc<Header>> {
     let read = || async {
-        // Range-backed buffering reads only the header, even for large or quoted multiline headers.
-        let reader =
-            object_store::buffered::BufReader::with_capacity(store, &file.object_meta, 8192);
-        use tokio::io::AsyncReadExt;
-        let mut reader = reader;
+        use futures::{AsyncReadExt, TryStreamExt};
+        use object_store::ObjectStoreExt;
+        // Stop the response stream after the header; ordinary HTTP servers need not support ranges.
+        let mut reader = store
+            .get(&file.object_meta.location)
+            .await?
+            .into_stream()
+            .map_err(std::io::Error::other)
+            .into_async_read();
         let mut bytes = Vec::new();
         let mut target = 8192_usize.min(file.object_meta.size as usize);
         let memory = datafusion::execution::memory_pool::MemoryConsumer::new("CSV header")
