@@ -19,6 +19,36 @@ def _write(path: Path, kind: str, value: int) -> None:
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("nonstandard_extension", [False, True])
+@pytest.mark.parametrize("remote", [False, True])
+def test_saved_single_file_relation_reads_replacement(
+    tmp_path: Path, moto_s3, kind: str, nonstandard_extension: bool, remote: bool
+) -> None:
+    client, _ = moto_s3
+    extension = "unusual" if nonstandard_extension else kind
+    path = tmp_path / f"data.{extension}"
+    key = f"replacement/data.{extension}"
+    source = f"s3://docs/{key}" if remote else str(path)
+
+    def replace(values: list[int]) -> None:
+        if kind == "csv":
+            path.write_text("v\n" + "".join(f"{value}\n" for value in values))
+        elif kind == "json":
+            path.write_text("".join(f'{{"v": {value}}}\n' for value in values))
+        else:
+            pq.write_table(pa.table({"v": values}), path)
+        if remote:
+            client.put_object(Bucket="docs", Key=key, Body=path.read_bytes())
+
+    replace([1, 2, 3])
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT v FROM read_{kind}('{source}') ORDER BY v")
+        for values in ([1, 2, 3], list(range(1000)), [90, 91]):
+            replace(values)
+            assert relation.to_arrow_table().to_pylist() == [{"v": value} for value in values]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
 @pytest.mark.parametrize("spelling", ["path", "path_slash", "uri", "uri_slash"])
 def test_mixed_directory_filters_by_format(tmp_path: Path, kind: str, spelling: str) -> None:
     tmp_path = tmp_path / "mixed files % 日本"
@@ -59,6 +89,15 @@ def test_mixed_directory_filters_by_format(tmp_path: Path, kind: str, spelling: 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
 def test_directory_without_matching_files_is_empty(tmp_path: Path, kind: str) -> None:
     (tmp_path / "notes.txt").write_text("not tabular data\n")
+    with chowder.Engine() as engine:
+        table = engine.sql(f"SELECT * FROM read_{kind}('{tmp_path}/')").to_arrow_table()
+    assert table.num_rows == 0
+    assert table.num_columns == 0
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_with_only_empty_matching_files_is_empty(tmp_path: Path, kind: str) -> None:
+    (tmp_path / f"empty.{kind}").touch()
     with chowder.Engine() as engine:
         table = engine.sql(f"SELECT * FROM read_{kind}('{tmp_path}/')").to_arrow_table()
     assert table.num_rows == 0

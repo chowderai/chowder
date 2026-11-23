@@ -291,14 +291,14 @@ async fn infer_native_tabular_table(
         SelectedTabularSource { urls, files: None }
     };
     if let Some(mut files) = selected.files {
+        // Match DataFusion's exclusion of empty files from both inference and scans.
+        files.retain(|file| file.size > 0);
         if files.is_empty() {
             return Ok(None);
         }
         let store = state
             .runtime_env()
             .object_store(selected.urls[0].object_store())?;
-        // Match DataFusion's exclusion of empty files from both inference and scans.
-        files.retain(|file| file.size > 0);
         let schema = options.format.infer_schema(state, &store, &files).await?;
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
@@ -308,7 +308,7 @@ async fn infer_native_tabular_table(
             options.target_partitions,
         ))));
     }
-    // Globs and HF retain their existing resolution and inference behavior.
+    // Explicit files, globs and HF retain their existing resolution and inference behavior.
     if check_glob {
         let url = &selected.urls[0];
         let store = state.runtime_env().object_store(url.object_store())?;
@@ -336,6 +336,7 @@ async fn filter_native_tabular_directory(
     use datafusion::datasource::listing::ListingTableUrl;
     use object_store::ObjectStoreExt;
 
+    // Keep directory extensions in sync with Python's _source_kinds.py.
     let extensions: &[&str] = match kind {
         "csv" => &["csv"],
         "json" => &["json", "jsonl"],
@@ -354,11 +355,9 @@ async fn filter_native_tabular_directory(
         let store = state.runtime_env().object_store(url.object_store())?;
         let metadata = store.head(url.prefix()).await;
         match metadata {
-            Ok(file) => {
-                return Ok(SelectedTabularSource {
-                    urls,
-                    files: Some(vec![file]),
-                })
+            Ok(_) => {
+                // ListingTable refreshes explicit-file metadata on each scan of a saved relation.
+                return Ok(SelectedTabularSource { urls, files: None });
             }
             Err(object_store::Error::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
@@ -1199,7 +1198,7 @@ mod tabular_directory_metadata_tests {
     }
 
     #[tokio::test]
-    async fn literal_file_reuses_single_head_through_inference_and_scan() {
+    async fn literal_file_refreshes_metadata_on_each_scan() {
         for kind in ["csv", "json", "parquet"] {
             let store = Arc::new(CountedStore {
                 allow_heads: true,
@@ -1223,6 +1222,7 @@ mod tabular_directory_metadata_tests {
             .unwrap()
             .unwrap();
             ctx.register_table("data", table).unwrap();
+            let heads_before_scan = store.heads.load(Ordering::Relaxed);
             let batches = ctx
                 .sql("SELECT v FROM data LIMIT 1")
                 .await
@@ -1234,7 +1234,22 @@ mod tabular_directory_metadata_tests {
                 batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
                 1
             );
-            assert_eq!(store.heads.load(Ordering::Relaxed), 1, "{kind}");
+            assert_eq!(
+                store.heads.load(Ordering::Relaxed),
+                heads_before_scan + 1,
+                "{kind}"
+            );
+            ctx.sql("SELECT v FROM data LIMIT 1")
+                .await
+                .unwrap()
+                .collect()
+                .await
+                .unwrap();
+            assert_eq!(
+                store.heads.load(Ordering::Relaxed),
+                heads_before_scan + 2,
+                "{kind}"
+            );
             assert_eq!(store.lists.load(Ordering::Relaxed), 0, "{kind}");
         }
     }
