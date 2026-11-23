@@ -1,6 +1,7 @@
 """External file changes are visible between executions, as in DuckDB."""
 
 import json
+import os
 from pathlib import Path
 
 import chowder
@@ -202,3 +203,21 @@ def test_new_queries_reinfer_schema_but_saved_relations_keep_bound_columns(tmp_p
         assert engine.sql(
             f"SELECT * FROM read_parquet('{tmp_path}/')"
         ).to_arrow_table().to_pylist() == [{"v": 2, "extra": 3}]
+
+
+def test_same_size_and_mtime_rewrite_refreshes_parquet_pruning(tmp_path: Path) -> None:
+    path = tmp_path / "data.parquet"
+
+    def write(values: list[int]) -> None:
+        pq.write_table(pa.table({"v": values}), path, compression="NONE", use_dictionary=False)
+
+    write([1, 2])
+    original = path.stat()
+    sql = f"SELECT v FROM read_parquet('{tmp_path}/') WHERE v > 100 ORDER BY v"
+    with chowder.Engine() as engine:
+        relation = engine.sql(sql)
+        assert relation.to_arrow_table().num_rows == 0
+        write([101, 102])
+        assert path.stat().st_size == original.st_size
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        assert relation.to_arrow_table().to_pylist() == [{"v": 101}, {"v": 102}]
