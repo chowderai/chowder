@@ -98,6 +98,32 @@ fn parse_glob(
     Ok((store, authority, key))
 }
 
+fn missing_or_denied(error: &object_store::Error) -> bool {
+    if matches!(
+        error,
+        object_store::Error::NotFound { .. } | object_store::Error::PermissionDenied { .. }
+    ) {
+        return true;
+    }
+    // Anonymous denial diagnostics travel through the HTTP client's error chain.
+    // Inspect the typed PermissionDenied cause, never provider-specific strings.
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                return true;
+            }
+            // io::Error::source can skip its immediate wrapped error.
+            cause = error
+                .get_ref()
+                .map(|error| error as &(dyn std::error::Error + 'static));
+        } else {
+            cause = error.source();
+        }
+    }
+    false
+}
+
 fn parse_url(glob: &str) -> PyResult<(String, String, String)> {
     let url = Url::parse(glob)
         .map_err(|e| PyValueError::new_err(format!("bad remote glob {glob:?}: {e}")))?;
@@ -223,10 +249,13 @@ impl RemoteSource {
                 Some(Err(error))
                     if literal_s3 && denied.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
-                    // HEAD is only an escape hatch for a readable object. A failed HEAD
-                    // cannot explain a denied directory listing (there may be no marker).
-                    store.head(&prefix).await.map_err(|_| store_err(error))?;
-                    Ok(false)
+                    // A missing or denied marker cannot explain the listing denial.
+                    // Transient HEAD failures are distinct and must remain visible.
+                    match store.head(&prefix).await {
+                        Ok(_) => Ok(false),
+                        Err(head) if missing_or_denied(&head) => Err(store_err(error)),
+                        Err(head) => Err(store_err(head)),
+                    }
                 }
                 Some(Err(error)) => Err(store_err(error)),
                 None => Ok(false),
@@ -369,6 +398,36 @@ impl RemoteSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_fallback_preserves_transient_errors_and_recognizes_typed_denials() {
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::ConnectionReset,
+        ] {
+            let error = object_store::Error::Generic {
+                store: "S3",
+                source: std::io::Error::other(std::io::Error::new(kind, "provider error")).into(),
+            };
+            assert_eq!(
+                missing_or_denied(&error),
+                kind == std::io::ErrorKind::PermissionDenied
+            );
+        }
+        for error in [
+            object_store::Error::NotFound {
+                path: "folder".into(),
+                source: "missing".into(),
+            },
+            object_store::Error::PermissionDenied {
+                path: "folder".into(),
+                source: "denied".into(),
+            },
+        ] {
+            assert!(missing_or_denied(&error));
+        }
+    }
 
     #[test]
     fn decode_key_percent_decodes_reserved_chars() {

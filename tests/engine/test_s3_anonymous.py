@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import chowder
 import pyarrow as pa
@@ -70,7 +71,7 @@ def test_invalid_skip_signature_remains_a_configuration_error_and_preview_is_bou
     monkeypatch.setenv("AWS_SKIP_SIGNATURE", value)
     with pytest.raises(ValueError, match="AWS_SKIP_SIGNATURE"):
         _backends._aws_config()
-    with pytest.raises(OSError, match="remote source credentials unavailable"):
+    with pytest.raises(OSError, match="remote source credentials unavailable: AWS_SKIP_SIGNATURE"):
         _preview_remote_config("s3://bucket/doc.pdf")
 
 
@@ -81,6 +82,19 @@ def test_false_skip_signature_allows_automatic_fallback(clean_aws, monkeypatch):
         "aws_skip_signature": "true",
         "chowder_s3_anonymous": "fallback",
     }
+
+
+def test_preview_does_not_copy_arbitrary_provider_error_text(clean_aws, monkeypatch):
+    from chowder._display._document_sources import _preview_remote_config
+
+    def fail():
+        raise ValueError("provider-sensitive-detail")
+
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", fail)
+    with pytest.raises(OSError) as caught:
+        _preview_remote_config("s3://bucket/doc.pdf")
+    assert str(caught.value) == "remote source credentials unavailable"
+    assert isinstance(caught.value.__cause__, ValueError)
 
 
 def test_unknown_registry_kind_preserves_backend_value_error():
@@ -276,6 +290,7 @@ def s3_peer(clean_aws, monkeypatch):
         "/bucket/image.jpg": image.getvalue(),
         "/bucket/data.parquet": parquet.getvalue(),
         "/bucket/data.csv": b"v\n1\n2\n",
+        "/bucket/app.log": b"first\nsecond\n",
         "/bucket/listable-prefix": b"marker object",
         "/bucket/listable-prefix/image.jpg": image.getvalue(),
         "/bucket/doc.pdf": _ONE_PAGE_PDF.read_bytes(),
@@ -289,6 +304,9 @@ def s3_peer(clean_aws, monkeypatch):
                 (self.command, self.path, {k.lower(): v for k, v in self.headers.items()})
             )
             payload = objects.get(self.path)
+            url = urlsplit(self.path)
+            if "versionId" in parse_qs(url.query) and self.headers.get("Authorization"):
+                payload = objects.get(url.path)
             if self.path.startswith("/bucket?list-type=2&prefix=listable-prefix%2F"):
                 payload = f"""<?xml version="1.0" encoding="UTF-8"?>
                 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
@@ -347,6 +365,123 @@ def s3_peer(clean_aws, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture
+def versioned_s3_peer(s3_peer, monkeypatch):
+    """GetObject is public; version-specific GETs require authenticated access."""
+    original = BaseHTTPRequestHandler.send_header
+
+    def send_header(handler, key, value):
+        original(handler, key, value)
+        if key == "ETag":
+            original(handler, "x-amz-version-id", "current-version")
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_header", send_header)
+    return s3_peer
+
+
+@pytest.mark.parametrize("mode", ["fallback", "forced", "signed"])
+@pytest.mark.parametrize(
+    "reader,key,projection",
+    [
+        ("read_images", "image.jpg", "width"),
+        ("read_documents", "doc.pdf", "page_count"),
+        ("read_audio", "audio.wav", "window_number"),
+        ("read_text", "app.log", "content"),
+        ("read_parquet", "data.parquet", "v"),
+    ],
+)
+def test_versioned_public_objects_keep_current_object_permissions(
+    versioned_s3_peer, monkeypatch, mode, reader, key, projection
+):
+    if mode == "signed":
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    if mode == "forced":
+        monkeypatch.setenv("AWS_SKIP_SIGNATURE", "true")
+    with chowder.Engine() as engine:
+        assert (
+            engine.sql(f"SELECT {projection} FROM {reader}('s3://bucket/{key}')")
+            .to_arrow_table()
+            .num_rows
+            > 0
+        )
+    gets = [
+        (path, headers)
+        for method, path, headers in versioned_s3_peer
+        if method == "GET" and "list-type" not in path
+    ]
+    assert gets
+    if mode != "signed":
+        assert all("versionId" not in path for path, _ in gets)
+        if reader != "read_parquet":
+            assert all(headers.get("if-match") == '"fixture"' for _, headers in gets)
+    elif reader in {"read_images", "read_documents", "read_audio"}:
+        assert all("versionId=current-version" in path for path, _ in gets)
+
+
+@pytest.mark.parametrize("changed_etag", ['"replacement"', None])
+def test_versioned_anonymous_reads_reject_changed_or_missing_etags(
+    versioned_s3_peer, monkeypatch, changed_etag
+):
+    from chowder._native import RemoteSource
+
+    original = BaseHTTPRequestHandler.send_header
+
+    def send_header(handler, key, value):
+        if handler.command == "GET" and key == "ETag":
+            if changed_etag is None:
+                return
+            value = changed_etag
+        original(handler, key, value)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_header", send_header)
+    uri = "s3://bucket/image.jpg"
+    source = RemoteSource(uri, _backends._resolve_remote_config(uri))
+    listed = source.head(uri)
+    assert listed[3] is None
+    with pytest.raises(OSError, match=r"(?i)(precondition|pinned identity)"):
+        source.get_pinned(listed)
+
+
+def test_anonymous_store_honors_an_explicit_version_request(versioned_s3_peer):
+    from chowder._native import RemoteSource
+
+    uri = "s3://bucket/image.jpg"
+    source = RemoteSource(uri, _backends._resolve_remote_config(uri))
+    listed = list(source.head(uri))
+    listed[3] = "requested-version"
+    with pytest.raises(OSError, match="No AWS credentials found"):
+        source.get_pinned(tuple(listed))
+    assert any("versionId=requested-version" in path for _, path, _ in versioned_s3_peer)
+
+
+def test_versioned_anonymous_ranges_reject_replacement_between_reads(
+    versioned_s3_peer, monkeypatch
+):
+    from chowder._native import RemoteSource
+
+    uri = "s3://bucket/image.jpg"
+    source = RemoteSource(uri, _backends._resolve_remote_config(uri))
+    byte_source = source.open_byte_source(source.head(uri))
+    reader = byte_source.open_reader(8)
+    original = BaseHTTPRequestHandler.send_header
+
+    def send_header(handler, key, value):
+        if handler.command == "GET" and key == "ETag":
+            value = '"replacement"'
+        original(handler, key, value)
+
+    try:
+        assert len(reader.read(8)) == 8
+        monkeypatch.setattr(BaseHTTPRequestHandler, "send_header", send_header)
+        reader.seek(16)
+        with pytest.raises(OSError, match=r"(?i)(precondition|pinned identity)"):
+            reader.read(8)
+    finally:
+        reader.close()
+        byte_source.close()
 
 
 @pytest.mark.parametrize(
@@ -455,7 +590,10 @@ def test_join_denial_names_the_failing_reader(s3_peer, denied):
     assert f"read_{other}: No AWS credentials found" not in str(error.value)
 
 
-def test_dataset_registration_uses_engine_scope_and_query_cache(clean_aws, monkeypatch, caplog):
+@pytest.mark.parametrize("scheme", ["s3", "gs", "az"])
+def test_dataset_registration_preserves_scheme_credential_refresh(
+    clean_aws, monkeypatch, caplog, scheme
+):
     from chowder.engine import _engine
 
     monkeypatch.setattr(
@@ -463,7 +601,7 @@ def test_dataset_registration_uses_engine_scope_and_query_cache(clean_aws, monke
         "_native_file_spec",
         lambda _: (
             ["bucket/a.parquet", "bucket/b.parquet"],
-            "s3",
+            scheme,
             "parquet",
             "",
             pa.schema([("v", pa.int64())]),
@@ -504,13 +642,16 @@ def test_dataset_registration_uses_engine_scope_and_query_cache(clean_aws, monke
         engine._register_dataset("first", object())
         engine._register_dataset("second", object())
     assert labels == ["dataset first", "dataset second"]
-    assert len(lookups) == 1
-    assert len(caplog.records) == 1
-    assert len(registrations) == 1
+    assert len(lookups) == (1 if scheme == "s3" else 0)
+    assert len(caplog.records) == (1 if scheme == "s3" else 0)
+    assert len(registrations) == (1 if scheme == "s3" else 2)
     assert all("chowder_s3_reader" not in config for _, config in registrations)
     execution[0] = 2
     engine._register_dataset("third", object())
-    assert len(lookups) == 2
+    assert len(lookups) == (2 if scheme == "s3" else 0)
+    assert len(registrations) == (1 if scheme == "s3" else 3)
+    if scheme != "s3":
+        assert engine._native_stores_registered == {}
 
 
 def test_missing_objects_keep_not_found_diagnostic(s3_peer):
@@ -525,20 +666,44 @@ def test_missing_objects_keep_not_found_diagnostic(s3_peer):
 
 
 @pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("folder", ["missing-folder", "private-folder"])
 def test_denied_listing_keeps_original_error_when_marker_head_is_missing(
-    s3_peer, monkeypatch, signed
+    s3_peer, monkeypatch, signed, folder
 ):
     from chowder._native import RemoteSource
 
     if signed:
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
-    uri = "s3://bucket/missing-folder"
+    uri = f"s3://bucket/{folder}"
     message = "403 Forbidden" if signed else "No AWS credentials found"
     with pytest.raises(OSError, match=message) as error:
         RemoteSource.is_dir(uri, _backends._resolve_remote_config(uri))
     assert "not found" not in str(error.value).lower()
-    assert any(method == "HEAD" and path == "/bucket/missing-folder" for method, path, _ in s3_peer)
+    assert "list-type" in str(error.value)
+    assert any(method == "HEAD" and path == f"/bucket/{folder}" for method, path, _ in s3_peer)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_denied_listing_does_not_hide_transient_head_failure(s3_peer, monkeypatch, signed):
+    from chowder._native import RemoteSource
+
+    if signed:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    original = BaseHTTPRequestHandler.send_response
+
+    def send_response(handler, code, message=None):
+        if handler.command == "HEAD":
+            code = 503
+        original(handler, code, message)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", send_response)
+    uri = "s3://bucket/unavailable-folder"
+    with pytest.raises(OSError, match="503") as error:
+        RemoteSource.is_dir(uri, _backends._resolve_remote_config(uri))
+    assert "No AWS credentials found" not in str(error.value)
+    assert "list-type" not in str(error.value)
 
 
 def test_credential_service_denial_does_not_retry_as_object_head(s3_peer):

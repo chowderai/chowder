@@ -289,6 +289,10 @@ def _resolve_remote_config(glob: str) -> dict[str, str]:
     return {}
 
 
+class _S3ConfigurationError(ValueError):
+    """A safe, key-specific S3 configuration explanation for acquisition errors."""
+
+
 def _aws_config() -> dict[str, str]:
     """Use the credential chain with unsigned fallback when it finds nothing.
 
@@ -299,7 +303,7 @@ def _aws_config() -> dict[str, str]:
 
     skip = os.environ.get("AWS_SKIP_SIGNATURE", "false").lower()
     if skip not in {"true", "false", "1", "0", "on", "off", "yes", "no", "y", "n"}:
-        raise ValueError(
+        raise _S3ConfigurationError(
             "AWS_SKIP_SIGNATURE must be a boolean (true/false, 1/0, on/off, yes/no, y/n)"
         )
     if skip in {"true", "1", "on", "yes", "y"}:

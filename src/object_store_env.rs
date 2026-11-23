@@ -140,13 +140,19 @@ pub(crate) fn build_object_store_with_probe(
             } else {
                 None
             };
-            if anonymous.is_some() || denied.is_some() {
+            let current_object = anonymous.is_some();
+            if current_object || denied.is_some() {
                 builder = builder.with_http_connector(s3::S3Connector {
                     anonymous,
                     probe: denied,
                 });
             }
-            Arc::new(builder.build().map_err(store_err)?)
+            let store: Arc<dyn ObjectStore> = Arc::new(builder.build().map_err(store_err)?);
+            if current_object {
+                crate::object_version::current_object_store(store)
+            } else {
+                store
+            }
         }
         "gs" => from_env_store!(GoogleCloudStorageBuilder, GoogleConfigKey),
         // Mirror engine/_backends._AZURE_SCHEMES so every routed Azure spelling is accepted.

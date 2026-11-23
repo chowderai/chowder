@@ -1379,11 +1379,17 @@ class Engine:
                     config = {
                         key: value for key, value in config.items() if key != "chowder_s3_reader"
                     }
-                    store_authority = f"{scheme}://{authority}"
-                    fingerprint = _config_fingerprint(config, scheme=scheme)
-                    if self._native_stores_registered.get(store_authority) != fingerprint:
+                    # Only S3 resolves credential material into this config. Other
+                    # backends may refresh credentials in files outside the environment;
+                    # retain their existing per-registration client construction.
+                    if scheme == "s3":
+                        store_authority = f"{scheme}://{authority}"
+                        fingerprint = _config_fingerprint(config, scheme=scheme)
+                        if self._native_stores_registered.get(store_authority) != fingerprint:
+                            self._session.register_object_store(url, config)
+                            self._native_stores_registered[store_authority] = fingerprint
+                    else:
                         self._session.register_object_store(url, config)
-                        self._native_stores_registered[store_authority] = fingerprint
             paths = urls
         self._session.register_listing(
             name,

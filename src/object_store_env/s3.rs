@@ -91,6 +91,11 @@ impl AnonymousS3Policy {
         } else {
             "No AWS credentials found, so Chowder tried anonymous access"
         };
+        let forced_help = if self.forced {
+            " Unset AWS_SKIP_SIGNATURE to use credentials."
+        } else {
+            ""
+        };
         HttpError::new(
             HttpErrorKind::Decode,
             std::io::Error::new(
@@ -98,8 +103,7 @@ impl AnonymousS3Policy {
                 format!(
                     "{}: {reason}, and s3://{} denied it. To read private objects, configure \
                      credentials with `aws configure`, `aws sso login`, or AWS_ACCESS_KEY_ID and \
-                     AWS_SECRET_ACCESS_KEY. If anonymous access was forced, unset AWS_SKIP_SIGNATURE \
-                     to use credentials.",
+                     AWS_SECRET_ACCESS_KEY.{forced_help}",
                     self.reader, self.bucket,
                 ),
             ),
@@ -449,10 +453,12 @@ mod tests {
         let fallback = policy.denied().to_string();
         assert!(fallback.contains("read_images: No AWS credentials found"));
         assert!(fallback.contains("s3://private-bucket"));
+        assert!(!fallback.contains("AWS_SKIP_SIGNATURE"));
         policy.forced = true;
         let forced = policy.denied().to_string();
         assert!(forced.contains("AWS_SKIP_SIGNATURE=true forced anonymous"));
         assert!(!forced.contains("No AWS credentials found"));
+        assert!(forced.contains("Unset AWS_SKIP_SIGNATURE"));
     }
 
     #[test]
