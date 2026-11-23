@@ -197,14 +197,17 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
 
 For local and object-store paths, `read_csv`, `read_json`, and `read_parquet` refresh
-matching files and file metadata when planning each execution, including reruns of
-saved relations and views. Files added, replaced, or removed between executions are
-visible without creating another `Engine`. Keep files stable while a query is running;
+matching files and metadata for each execution, including saved relations, views,
+and `CREATE TABLE AS SELECT`. Schema binding and scanning share the execution's file
+selection. Added, replaced, or removed files are visible on subsequent executions
+without creating another `Engine`. Keep file contents stable while a query is running;
 this is not a transactional snapshot of external storage.
 
-Relations and views retain their bound columns and types. Recreate them to infer a
-changed schema or columns for a source that initially had no matching files. Hugging
-Face file selections continue to be resolved when the relation is created.
+Relations and views retain their bound columns and types. CSV columns are matched by
+header name, so reordering them does not swap values; a missing referenced column raises
+an error. Recreate relations or views to infer changed types or new columns, including
+sources that initially had no matching files. Hugging Face file selections continue to
+be resolved when the relation is created.
 
 ### AI column functions
 

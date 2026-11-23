@@ -1,21 +1,251 @@
-//! File discovery and format metadata belong to an execution, not an Engine.
+//! Execution namespaces over the engine's bounded, configurable caches.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
 
-use datafusion::common::Result;
-use datafusion::execution::cache::cache_manager::{CacheManager, CacheManagerConfig};
+use datafusion::common::{Result, TableReference};
+use datafusion::execution::cache::cache_manager::*;
+use datafusion::execution::cache::{CacheAccessor, ListFilesEntry, TableScopedPath};
 use datafusion::execution::runtime_env::RuntimeEnv;
+use object_store::path::Path;
 
-pub(super) fn fresh_source_runtime(parent: &RuntimeEnv) -> Result<Arc<RuntimeEnv>> {
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+
+trait ScopedKey: Clone + Eq + Hash + Send + Sync {
+    fn scoped(&self, id: u64) -> Self;
+    fn original(&self, id: u64) -> Self;
+}
+impl ScopedKey for Path {
+    fn original(&self, id: u64) -> Self {
+        if self
+            .parts()
+            .next()
+            .is_some_and(|part| part.as_ref() == format!("chowder-execution-{id}"))
+        {
+            self.parts().skip(1).collect()
+        } else {
+            self.clone()
+        }
+    }
+    fn scoped(&self, id: u64) -> Self {
+        // Reuse validated PathParts; converting the raw path string would encode '%' again.
+        let mut key = Path::from(format!("chowder-execution-{id}"));
+        key.extend(self.parts());
+        key
+    }
+}
+impl ScopedKey for TableScopedPath {
+    fn original(&self, id: u64) -> Self {
+        Self {
+            table: self.table.clone(),
+            path: self.path.original(id),
+        }
+    }
+    fn scoped(&self, id: u64) -> Self {
+        Self {
+            table: self.table.clone(),
+            path: self.path.scoped(id),
+        }
+    }
+}
+
+struct ScopedCache<K: ScopedKey, V, C: CacheAccessor<K, V> + ?Sized> {
+    inner: Arc<C>,
+    id: u64,
+    keys: Mutex<HashMap<K, u64>>,
+    value: PhantomData<fn() -> V>,
+    writes: AtomicU64,
+}
+impl<K: ScopedKey, V, C: CacheAccessor<K, V> + ?Sized> ScopedCache<K, V, C> {
+    fn new(inner: Arc<C>, id: u64) -> Self {
+        Self {
+            inner,
+            id,
+            keys: Mutex::default(),
+            value: PhantomData,
+            writes: AtomicU64::new(0),
+        }
+    }
+    fn entries<E>(&self, entries: HashMap<K, E>) -> HashMap<K, E> {
+        let keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .into_iter()
+            .filter(|(k, _)| keys.contains_key(k))
+            .map(|(key, value)| (key.original(self.id), value))
+            .collect()
+    }
+}
+impl<K: ScopedKey, V, C: CacheAccessor<K, V> + ?Sized> CacheAccessor<K, V>
+    for ScopedCache<K, V, C>
+{
+    fn get(&self, key: &K) -> Option<V> {
+        self.inner.get(&key.scoped(self.id))
+    }
+    fn put(&self, key: &K, value: V) -> Option<V> {
+        let key = key.scoped(self.id);
+        self.keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), self.writes.fetch_add(1, Ordering::Relaxed));
+        let previous = self.inner.put(&key, value);
+        let candidates = {
+            let keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+            keys.len().is_multiple_of(128).then(|| {
+                keys.iter()
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect::<Vec<_>>()
+            })
+        };
+        if let Some(candidates) = candidates {
+            let evicted: Vec<_> = candidates
+                .into_iter()
+                .filter(|(key, _)| !self.inner.contains_key(key))
+                .collect();
+            let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, version) in evicted {
+                if keys.get(&key) == Some(&version) {
+                    keys.remove(&key);
+                }
+            }
+        }
+        previous
+    }
+    fn remove(&self, key: &K) -> Option<V> {
+        let key = key.scoped(self.id);
+        self.keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        self.inner.remove(&key)
+    }
+    fn contains_key(&self, key: &K) -> bool {
+        self.inner.contains_key(&key.scoped(self.id))
+    }
+    fn len(&self) -> usize {
+        let keys: Vec<_> = self
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        keys.iter()
+            .filter(|key| self.inner.contains_key(key))
+            .count()
+    }
+    fn clear(&self) {
+        let keys = std::mem::take(&mut *self.keys.lock().unwrap_or_else(|e| e.into_inner()));
+        for key in keys.into_keys() {
+            self.inner.remove(&key);
+        }
+    }
+    fn name(&self) -> String {
+        format!("{} (execution {})", self.inner.name(), self.id)
+    }
+}
+impl<K: ScopedKey, V, C: CacheAccessor<K, V> + ?Sized> Drop for ScopedCache<K, V, C> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+type ScopedListing = ScopedCache<TableScopedPath, CachedFileList, dyn ListFilesCache>;
+impl ListFilesCache for ScopedListing {
+    fn cache_limit(&self) -> usize {
+        self.inner.cache_limit()
+    }
+    fn cache_ttl(&self) -> Option<Duration> {
+        self.inner.cache_ttl()
+    }
+    fn update_cache_limit(&self, limit: usize) {
+        self.inner.update_cache_limit(limit);
+    }
+    fn update_cache_ttl(&self, ttl: Option<Duration>) {
+        self.inner.update_cache_ttl(ttl);
+    }
+    fn list_entries(&self) -> HashMap<TableScopedPath, ListFilesEntry> {
+        self.entries(self.inner.list_entries())
+    }
+    fn drop_table_entries(&self, table: &Option<TableReference>) -> Result<()> {
+        let keys: Vec<_> = self
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|k| &k.table == table)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.inner.remove(&key);
+        }
+        Ok(())
+    }
+}
+type ScopedStatistics = ScopedCache<TableScopedPath, CachedFileMetadata, dyn FileStatisticsCache>;
+impl FileStatisticsCache for ScopedStatistics {
+    fn cache_limit(&self) -> usize {
+        self.inner.cache_limit()
+    }
+    fn update_cache_limit(&self, limit: usize) {
+        self.inner.update_cache_limit(limit);
+    }
+    fn list_entries(&self) -> HashMap<TableScopedPath, FileStatisticsCacheEntry> {
+        self.entries(self.inner.list_entries())
+    }
+    fn drop_table_entries(&self, table: &Option<TableReference>) -> Result<()> {
+        let keys: Vec<_> = self
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|k| &k.table == table)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.inner.remove(&key);
+        }
+        Ok(())
+    }
+}
+type ScopedMetadata = ScopedCache<Path, CachedFileMetadataEntry, dyn FileMetadataCache>;
+impl FileMetadataCache for ScopedMetadata {
+    fn cache_limit(&self) -> usize {
+        self.inner.cache_limit()
+    }
+    fn update_cache_limit(&self, limit: usize) {
+        self.inner.update_cache_limit(limit);
+    }
+    fn list_entries(&self) -> HashMap<Path, FileMetadataCacheEntry> {
+        self.entries(self.inner.list_entries())
+    }
+}
+
+pub(crate) fn scoped_runtime(parent: &RuntimeEnv) -> Result<Arc<RuntimeEnv>> {
+    let id = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
     let caches = &parent.cache_manager;
-    // Fresh listings must not be paired with cached Parquet footers or statistics from an
-    // earlier execution. In DF54 their validation uses size/mtime, not S3 ETags or versions.
+    // Namespaces isolate freshness; the underlying implementations and aggregate limits stay
+    // engine-owned. Dropping a namespace removes only that execution's entries.
     let config = CacheManagerConfig {
+        list_files_cache: caches
+            .get_list_files_cache()
+            .map(|c| Arc::new(ScopedListing::new(c, id)) as Arc<dyn ListFilesCache>),
         list_files_cache_limit: caches.get_list_files_cache_limit(),
         list_files_cache_ttl: caches.get_list_files_cache_ttl(),
+        file_statistics_cache: caches
+            .get_file_statistic_cache()
+            .map(|c| Arc::new(ScopedStatistics::new(c, id)) as Arc<dyn FileStatisticsCache>),
         file_statistics_cache_limit: caches.get_file_statistic_cache_limit(),
+        file_metadata_cache: Some(Arc::new(ScopedMetadata::new(
+            caches.get_file_metadata_cache(),
+            id,
+        ))),
         metadata_cache_limit: caches.get_metadata_cache_limit(),
-        ..Default::default()
     };
     Ok(Arc::new(RuntimeEnv {
         memory_pool: Arc::clone(&parent.memory_pool),
@@ -28,59 +258,106 @@ pub(super) fn fresh_source_runtime(parent: &RuntimeEnv) -> Result<Arc<RuntimeEnv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::execution::cache::TableScopedPath;
-    use object_store::{path::Path, ObjectMeta};
-
-    #[test]
-    fn executions_share_resources_but_never_share_file_caches() {
-        let parent = RuntimeEnv::default();
-        let first = fresh_source_runtime(&parent).unwrap();
-        let second = fresh_source_runtime(&parent).unwrap();
-        for runtime in [&first, &second] {
-            assert!(Arc::ptr_eq(&parent.memory_pool, &runtime.memory_pool));
-            assert!(Arc::ptr_eq(&parent.disk_manager, &runtime.disk_manager));
-            assert!(Arc::ptr_eq(
-                &parent.object_store_registry,
-                &runtime.object_store_registry
-            ));
-            assert_eq!(
-                runtime.cache_manager.get_metadata_cache_limit(),
-                parent.cache_manager.get_metadata_cache_limit()
-            );
+    use datafusion::execution::cache::{DefaultFilesMetadataCache, DefaultListFilesCache};
+    use object_store::ObjectMeta;
+    use std::any::Any;
+    struct Footer;
+    impl FileMetadata for Footer {
+        fn as_any(&self) -> &dyn Any {
+            self
         }
-        let first_listing = first.cache_manager.get_list_files_cache().unwrap();
-        let second_listing = second.cache_manager.get_list_files_cache().unwrap();
-        assert!(!Arc::ptr_eq(&first_listing, &second_listing));
-        assert!(!Arc::ptr_eq(
-            &first.cache_manager.get_file_metadata_cache(),
-            &second.cache_manager.get_file_metadata_cache()
+        fn memory_size(&self) -> usize {
+            256
+        }
+        fn extra_info(&self) -> HashMap<String, String> {
+            HashMap::new()
+        }
+    }
+    fn meta() -> ObjectMeta {
+        ObjectMeta {
+            location: Path::from("folder/a.parquet"),
+            size: 1,
+            e_tag: None,
+            version: None,
+            last_modified: std::time::SystemTime::UNIX_EPOCH.into(),
+        }
+    }
+    #[test]
+    fn namespace_keys_round_trip_root_and_encoded_paths() {
+        for key in [
+            Path::default(),
+            Path::from("folder/% 日本"),
+            Path::from("file"),
+        ] {
+            assert_eq!(key.scoped(42).original(42), key);
+        }
+    }
+    #[test]
+    fn namespaces_preserve_custom_caches_and_share_one_engine_budget() {
+        let footer = Arc::new(ScopedMetadata::new(
+            Arc::new(DefaultFilesMetadataCache::new(1024)),
+            0,
         ));
-        assert!(!Arc::ptr_eq(
-            &first.cache_manager.get_file_statistic_cache().unwrap(),
-            &second.cache_manager.get_file_statistic_cache().unwrap()
+        let listing = Arc::new(ScopedListing::new(
+            Arc::new(DefaultListFilesCache::new(1024 * 1024, None)),
+            0,
         ));
+        let config = CacheManagerConfig {
+            file_metadata_cache: Some(footer.clone()),
+            metadata_cache_limit: 1024,
+            list_files_cache: Some(listing.clone()),
+            ..Default::default()
+        };
+        let parent = datafusion::execution::runtime_env::RuntimeEnvBuilder::new()
+            .with_cache_manager(config)
+            .build()
+            .unwrap();
         let key = TableScopedPath {
             table: None,
             path: Path::from("folder"),
         };
-        first_listing.put(
-            &key,
-            vec![ObjectMeta {
-                location: Path::from("folder/data.parquet"),
-                size: 1,
-                last_modified: std::time::SystemTime::UNIX_EPOCH.into(),
-                e_tag: None,
-                version: None,
-            }]
-            .into(),
+        let mut scopes = Vec::new();
+        for _ in 0..20 {
+            let scope = scoped_runtime(&parent).unwrap();
+            assert!(Arc::ptr_eq(&parent.memory_pool, &scope.memory_pool));
+            assert!(Arc::ptr_eq(&parent.disk_manager, &scope.disk_manager));
+            assert!(Arc::ptr_eq(
+                &parent.object_store_registry,
+                &scope.object_store_registry
+            ));
+            scope
+                .cache_manager
+                .get_list_files_cache()
+                .unwrap()
+                .put(&key, vec![meta()].into());
+            let cache = scope.cache_manager.get_file_metadata_cache();
+            assert!(cache.get(&meta().location).is_none());
+            cache.put(
+                &meta().location,
+                CachedFileMetadataEntry::new(meta(), Arc::new(Footer)),
+            );
+            assert!(cache.get(&meta().location).is_some());
+            assert!(cache.list_entries().contains_key(&meta().location));
+            scopes.push(scope);
+        }
+        assert_eq!(listing.len(), 20, "provided cache must receive all writes");
+        assert!(
+            footer.len() <= 4,
+            "20 concurrent namespaces must share the 1024-byte budget"
         );
-        assert!(first_listing.get(&key).is_some());
-        assert!(second_listing.get(&key).is_none());
-        assert!(parent
+        assert!(footer.len() > 0, "the provided footer cache must be used");
+        drop(scopes.remove(0));
+        assert_eq!(listing.len(), 19);
+        assert!(scopes
+            .last()
+            .unwrap()
             .cache_manager
             .get_list_files_cache()
             .unwrap()
             .get(&key)
-            .is_none());
+            .is_some());
+        drop(scopes);
+        assert_eq!(listing.len(), 0);
+        assert_eq!(footer.len(), 0);
     }
 }

@@ -226,13 +226,9 @@ impl ChowderSession {
 
         let source = Arc::new(SourceBuilder {
             registry: Arc::new(crate::DeferredPy::decref_only(source_registry)),
-            // `read_json` is DataFusion-native (a JsonFormat `ListingTable`), so it needs to infer
-            // the JSON schema at plan time — an async op that must NOT nest a `block_on` on the
-            // query runtime (`call` runs inside it). It spawns onto the inference runtime + blocks a
-            // channel, exactly like the bare AI UDF. `runtime_env` (the ctx's) carries the
-            // registered object stores so inference reads through the same stores a scan would.
+            // Synchronous source binding must not block its own query runtime's workers.
             infer_handle: infer_rt.handle().clone(),
-            runtime_env: ctx.runtime_env(),
+            state: ctx.state_weak_ref(),
         });
         // Every reader uses the same registration seam. SourceBuilder owns the distinction
         // between modality processing and DataFusion/native file providers.
@@ -301,6 +297,7 @@ impl ChowderSession {
             })?;
 
         Ok(Self {
+            source_runtime_root: ctx.runtime_env(),
             ctx,
             rt,
             active_queries: Arc::new(ActiveQueries::default()),
@@ -364,7 +361,12 @@ impl ChowderSession {
     /// Start the public execution before Python-side source/credential/autocapture preflight. The
     /// returned Event-shaped token is passed back to `sql()` exactly once after preflight.
     fn begin_query(&self) -> PyResult<QueryExecution> {
-        QueryExecution::new(&self.active_queries, self.progress_enabled)
+        require_sync_runtime_boundary("start a nested Chowder query")?;
+        let sources = self.new_source_execution()?;
+        let execution =
+            QueryExecution::new(&self.active_queries, self.progress_enabled, sources.clone())?;
+        self.install_source_execution(sources);
+        Ok(execution)
     }
 
     /// Plan `query`, returning a dormant **streaming** `QueryStream` (which also implements the
@@ -691,6 +693,9 @@ impl ChowderSession {
             },
             |execution| execution.cancellation(),
         );
+        if let Some(execution) = &execution {
+            self.install_source_execution(execution.sources());
+        }
         let res: DFResult<()> = block_on_interruptible(py, &self.rt, &cancellation, async {
             let urls = paths
                 .iter()

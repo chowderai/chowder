@@ -221,3 +221,213 @@ def test_same_size_and_mtime_rewrite_refreshes_parquet_pruning(tmp_path: Path) -
         assert path.stat().st_size == original.st_size
         os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
         assert relation.to_arrow_table().to_pylist() == [{"v": 101}, {"v": 102}]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("selection", ["directory", "slash", "glob"])
+def test_ctas_and_insert_refresh_in_the_same_engine(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool, selection: str
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    folder = tmp_path / "data"
+    folder.mkdir()
+    root = "s3://docs/data" if remote else str(folder)
+    suffix = {"directory": "", "slash": "/", "glob": f"/*.{kind}"}[selection]
+    source = f"read_{kind}('{root}{suffix}')"
+
+    def put(name: str, values: list[int]) -> None:
+        path = folder / f"{name}.{kind}"
+        _write(path, kind, values)
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"data/{path.name}", Body=path.read_bytes())
+
+    put("a", [1])
+    with chowder.Engine() as engine:
+        engine.sql(f"CREATE TABLE t1 AS SELECT * FROM {source}").close()
+        put("b", [2])
+        engine.sql(f"CREATE TABLE t2 AS SELECT * FROM {source}").close()
+        assert engine.sql("SELECT * FROM t2 ORDER BY v").to_arrow_table().to_pylist() == [
+            {"v": 1},
+            {"v": 2},
+        ]
+        engine.sql(f"INSERT INTO t1 SELECT * FROM {source}").to_arrow_table()
+        assert engine.sql("SELECT * FROM t1 ORDER BY v").to_arrow_table().to_pylist() == [
+            {"v": 1},
+            {"v": 1},
+            {"v": 2},
+        ]
+
+
+@pytest.mark.parametrize("mode", ["select", "ctas", "insert"])
+def test_parquet_binding_and_scan_share_listing_and_footers(
+    tmp_path: Path, moto_s3, caplog, mode: str
+) -> None:
+    import logging
+
+    client, _ = moto_s3
+    path = tmp_path / "file.parquet"
+    for value in range(4):
+        _write(path, "parquet", [value])
+        client.put_object(Bucket="docs", Key=f"requests/{value}.parquet", Body=path.read_bytes())
+    query = "SELECT SUM(v) AS total FROM read_parquet('s3://docs/requests/')"
+    with chowder.Engine() as engine:
+        if mode == "insert":
+            engine.sql("CREATE TABLE totals(total BIGINT)").close()
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="werkzeug"):
+            if mode == "select":
+                assert engine.sql(query).to_arrow_table().to_pylist() == [{"total": 6}]
+            else:
+                statement = (
+                    f"CREATE TABLE totals AS {query}"
+                    if mode == "ctas"
+                    else f"INSERT INTO totals {query}"
+                )
+                engine.sql(statement).to_arrow_table()
+        messages = [record.message for record in caplog.records]
+        assert sum("GET /docs?list-type=2" in message for message in messages) == 1
+        assert not any("HEAD /docs/requests/" in message for message in messages)
+        # One footer request and one column-data request per small file.
+        assert sum("GET /docs/requests/" in message for message in messages) == 8
+        if mode != "select":
+            assert engine.sql("SELECT * FROM totals").to_arrow_table().to_pylist() == [{"total": 6}]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json"])
+@pytest.mark.parametrize("mode", ["relation", "view", "query"])
+def test_reordered_columns_follow_names_like_duckdb(tmp_path: Path, kind: str, mode: str) -> None:
+    first = tmp_path / f"a.{kind}"
+    second = tmp_path / f"b.{kind}"
+    first.write_text("a,b\n1,2\n" if kind == "csv" else '{"a":1,"b":2}\n')
+    source = f"read_{kind}('{tmp_path}/*.{kind}')"
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        relation = engine.sql(f"SELECT a,b FROM {source} ORDER BY a")
+        assert relation.to_arrow_table().to_pylist() == [{"a": 1, "b": 2}]
+        reference.sql(f"SELECT a,b FROM {source} ORDER BY a").fetchall()
+        if mode == "view":
+            engine.sql(f"CREATE VIEW reordered AS SELECT a,b FROM {source}").close()
+        second.write_text("b,a\n20,10\n" if kind == "csv" else '{"b":20,"a":10}\n')
+        expected = [
+            {"a": a, "b": b}
+            for a, b in reference.sql(f"SELECT a,b FROM {source} ORDER BY a").fetchall()
+        ]
+        result = (
+            relation
+            if mode == "relation"
+            else engine.sql(
+                "SELECT * FROM reordered ORDER BY a"
+                if mode == "view"
+                else f"SELECT a,b FROM {source} ORDER BY a"
+            )
+        )
+        assert (
+            result.to_arrow_table().to_pylist()
+            == expected
+            == [{"a": 1, "b": 2}, {"a": 10, "b": 20}]
+        )
+        assert engine.sql(f"SELECT COUNT(*) AS n FROM {source}").to_arrow_table().to_pylist() == [
+            {"n": 2}
+        ]
+        assert engine.sql(f"SELECT a FROM {source} WHERE b=20").to_arrow_table().to_pylist() == [
+            {"a": 10}
+        ]
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_csv_header_mapping_supports_large_and_multiline_headers(
+    tmp_path: Path, quoted: bool
+) -> None:
+    import csv
+
+    name = 'quoted,"\n日本' if quoted else "x" * 20000
+    path = tmp_path / "file.csv"
+
+    def write(names: list[str], values: list[int]) -> None:
+        with path.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(names)
+            writer.writerow(values)
+
+    write([name, "b"], [1, 2])
+    with chowder.Engine() as engine:
+        relation = engine.read_csv(path)
+        assert relation.to_arrow_table().to_pylist() == [{name: 1, "b": 2}]
+        write(["b", name], [20, 10])
+        assert relation.to_arrow_table().to_pylist() == [{name: 10, "b": 20}]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_naked_path_can_change_from_prefix_to_object(
+    tmp_path: Path, request: pytest.FixtureRequest, remote: bool
+) -> None:
+    import shutil
+
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    path = tmp_path / "data"
+    path.mkdir()
+    _write(path / "part.parquet", "parquet", [1])
+    if client is not None:
+        client.put_object(
+            Bucket="docs", Key="data/part.parquet", Body=(path / "part.parquet").read_bytes()
+        )
+    source = "s3://docs/data" if remote else str(path)
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT v FROM read_parquet('{source}')")
+        assert relation.to_arrow_table().to_pylist() == [{"v": 1}]
+        shutil.rmtree(path)
+        _write(path, "parquet", [2, 3])
+        if client is not None:
+            client.delete_object(Bucket="docs", Key="data/part.parquet")
+            client.put_object(Bucket="docs", Key="data", Body=path.read_bytes())
+        assert relation.to_arrow_table().to_pylist() == [{"v": 2}, {"v": 3}]
+
+
+def test_csv_missing_bound_column_fails_clearly_but_unused_columns_do_not(tmp_path: Path) -> None:
+    path = tmp_path / "data.csv"
+    path.write_text("a,b\n1,2\n")
+    with chowder.Engine() as engine:
+        full = engine.read_csv(path)
+        only_a = engine.sql(f"SELECT a FROM read_csv('{path}')")
+        assert full.to_arrow_table().to_pylist() == [{"a": 1, "b": 2}]
+        assert only_a.to_arrow_table().to_pylist() == [{"a": 1}]
+        path.write_text("c,a\n30,10\n")
+        assert only_a.to_arrow_table().to_pylist() == [{"a": 10}]
+        with pytest.raises(Exception, match=r"missing bound column.*b"):
+            full.to_arrow_table()
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_copy_refreshes_source_files_between_executions(tmp_path: Path, kind: str) -> None:
+    folder = tmp_path / "input"
+    folder.mkdir()
+    _write(folder / f"a.{kind}", kind, [1])
+    with chowder.Engine() as engine:
+        for index, expected in enumerate(([1], [1, 2])):
+            if index:
+                _write(folder / f"b.{kind}", kind, [2])
+            output = tmp_path / f"output-{index}"
+            engine.sql(
+                f"COPY (SELECT v FROM read_{kind}('{folder}/')) TO '{output}' STORED AS PARQUET"
+            ).to_arrow_table()
+            assert sorted(pq.read_table(output).column("v").to_pylist()) == expected
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_explicit_files_use_one_head_for_each_execution(
+    tmp_path: Path, moto_s3, caplog, kind: str
+) -> None:
+    import logging
+
+    client, _ = moto_s3
+    path = tmp_path / "file"
+    _write(path, kind, [1])
+    client.put_object(Bucket="docs", Key="explicit", Body=path.read_bytes())
+    with chowder.Engine() as engine, caplog.at_level(logging.INFO, logger="werkzeug"):
+        caplog.clear()
+        relation = engine.sql(f"SELECT v FROM read_{kind}('s3://docs/explicit')")
+        for index in range(2):
+            if index:
+                caplog.clear()
+            assert relation.to_arrow_table().to_pylist() == [{"v": 1}]
+            assert sum("HEAD /docs/explicit " in record.message for record in caplog.records) == 1

@@ -49,6 +49,7 @@ mod media_video_sampling;
 mod media_video_sessions;
 mod model_cache;
 mod model_manager;
+mod named_csv;
 mod onnx_session;
 mod similarity;
 mod tabular_source;

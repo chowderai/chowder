@@ -16,6 +16,8 @@ datafusion-datasource-json = "54"
 arrow = "58"
 async-trait = "0.1"
 futures = "0.3"
+parking_lot = "0.12"
+csv = "1"
 bytes = "1"
 # Native media consumes the shared Rust source cursor. Wheels bundle the pinned
 # FFmpeg/JPEG libraries; source builds provide the matching FFMPEG_DIR prefix

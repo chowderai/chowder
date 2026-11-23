@@ -130,6 +130,7 @@ pub(super) struct ActiveQuery {
 pub(crate) struct QueryExecution {
     cancellation: Arc<QueryCancellation>,
     active: Mutex<Option<ActiveQuery>>,
+    sources: Arc<crate::tabular_source::ExecutionSources>,
 }
 
 /// A read-only query's plan-time relation. `Relation` keeps this handle and executes the same
@@ -156,12 +157,14 @@ impl QueryExecution {
     pub(super) fn new(
         active_queries: &Arc<ActiveQueries>,
         progress_enabled: bool,
+        sources: Arc<crate::tabular_source::ExecutionSources>,
     ) -> PyResult<Self> {
         let cancellation = Arc::new(QueryCancellation::new(progress_enabled));
         let active = active_queries.register(&cancellation)?;
         Ok(Self {
             cancellation,
             active: Mutex::new(Some(active)),
+            sources,
         })
     }
 
@@ -178,6 +181,10 @@ impl QueryExecution {
     /// Borrow preflight authority without consuming the guard later transferred to SQL.
     pub(super) fn cancellation(&self) -> Arc<QueryCancellation> {
         self.cancellation.clone()
+    }
+
+    pub(super) fn sources(&self) -> Arc<crate::tabular_source::ExecutionSources> {
+        self.sources.clone()
     }
 }
 

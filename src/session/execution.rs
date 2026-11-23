@@ -96,13 +96,6 @@ pub(super) fn prepare_query_state(
     mut query_state: SessionState,
     cancellation: &Arc<QueryCancellation>,
 ) -> DFResult<SessionState> {
-    let runtime = super::source_cache::fresh_source_runtime(query_state.runtime_env())?;
-    let session_id = query_state.session_id().to_owned();
-    query_state =
-        datafusion::execution::session_state::SessionStateBuilder::new_from_existing(query_state)
-            .with_session_id(session_id)
-            .with_runtime_env(runtime)
-            .build();
     let mut query_config = query_state.config().clone();
     crate::query_cancel::install_in_config(query_config.options_mut(), cancellation.clone());
     let query_config = query_config.with_extension(cancellation.clone());
@@ -283,6 +276,7 @@ fn logical_uses_counted_udf(plan: &LogicalPlan) -> bool {
 #[pyclass(name = "ChowderSession", module = "chowder._native")]
 pub(crate) struct ChowderSession {
     pub(super) ctx: SessionContext,
+    pub(super) source_runtime_root: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
     pub(super) rt: Arc<SafeRuntime>,
     /// Every execution currently being planned or drained by this session. `interrupt()` flips
     /// the shared per-execution token; the blocking bridge observes it at a bounded interval and
@@ -314,6 +308,35 @@ pub(crate) struct ChowderSession {
 }
 
 impl ChowderSession {
+    pub(super) fn new_source_execution(
+        &self,
+    ) -> PyResult<Arc<crate::tabular_source::ExecutionSources>> {
+        let runtime = super::source_cache::scoped_runtime(&self.source_runtime_root)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Arc::new(crate::tabular_source::ExecutionSources::new(
+            runtime,
+        )))
+    }
+
+    pub(super) fn install_source_execution(
+        &self,
+        sources: Arc<crate::tabular_source::ExecutionSources>,
+    ) {
+        let state_ref = self.ctx.state_ref();
+        let mut state = state_ref.write();
+        let session_id = state.session_id().to_owned();
+        let config = state.config().clone().with_extension(sources.clone());
+        let mut next =
+            datafusion::execution::session_state::SessionStateBuilder::new_from_existing(
+                state.clone(),
+            )
+            .with_session_id(session_id)
+            .with_runtime_env(sources.runtime.clone())
+            .build();
+        // Cloning a state skips catalog creation; keep the user's public settings unchanged.
+        *next.config_mut() = config;
+        *state = next;
+    }
     /// Complete the native half of abandoned-AI teardown before running Python finalizers.
     /// `JoinHandle::abort()` only requests cancellation; awaiting the retained handles proves Tokio
     /// has dropped every task future and its runtime clone. Waiting with the GIL detached prevents
@@ -336,10 +359,15 @@ impl ChowderSession {
         execution: Option<PyRef<'_, QueryExecution>>,
     ) -> PyResult<(Arc<QueryCancellation>, ActiveQuery)> {
         match execution {
-            Some(execution) => execution.take(),
+            Some(execution) => {
+                let result = execution.take()?;
+                self.install_source_execution(execution.sources());
+                Ok(result)
+            }
             None => {
                 let cancellation = Arc::new(QueryCancellation::new(self.progress_enabled));
                 let active = self.active_queries.register(&cancellation)?;
+                self.install_source_execution(self.new_source_execution()?);
                 Ok((cancellation, active))
             }
         }

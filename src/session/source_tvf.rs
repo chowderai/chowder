@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use datafusion::catalog::{MemorySchemaProvider, SchemaProvider, TableFunctionImpl, TableProvider};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
-use datafusion::execution::runtime_env::RuntimeEnv;
-use datafusion::execution::session_state::SessionStateBuilder;
+use datafusion::execution::session_state::SessionState;
 use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
+#[cfg(test)]
 use futures::StreamExt;
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
@@ -91,9 +91,8 @@ pub(super) struct SourceBuilder {
     /// inference: `provider` runs at plan time INSIDE the query `block_on`, so it spawns the async
     /// `infer_schema` here + blocks a channel rather than nesting a `block_on`.
     pub(super) infer_handle: Handle,
-    /// The session's `RuntimeEnv` (its object-store registry), so `read_json`'s inference state
-    /// reads through the same stores a scan would.
-    pub(super) runtime_env: Arc<RuntimeEnv>,
+    /// Weak ownership avoids a cycle through the session's registered source functions.
+    pub(super) state: std::sync::Weak<parking_lot::RwLock<SessionState>>,
 }
 
 impl SourceBuilder {
@@ -112,9 +111,14 @@ impl SourceBuilder {
             if kind == "mcap" {
                 return build_native_mcap_table(&self.registry, glob);
             }
+            let session = self
+                .state
+                .upgrade()
+                .ok_or_else(|| exec_datafusion_err!("source session has closed"))?;
+            let state = session.read().clone();
             return build_native_listing_table(
                 &self.infer_handle,
-                self.runtime_env.clone(),
+                state,
                 &self.registry,
                 kind,
                 glob,
@@ -188,7 +192,7 @@ pub(super) fn native_file_format(
 /// downstream — schema inference, streaming, pushdown — is identical to a local / s3 read.
 fn build_native_listing_table(
     infer_handle: &Handle,
-    runtime_env: Arc<RuntimeEnv>,
+    state: SessionState,
     registry: &Py<PyAny>,
     kind: &str,
     glob: &str,
@@ -225,11 +229,6 @@ fn build_native_listing_table(
     let options = ListingOptions::new(file_format).with_file_extension("");
     let kind = kind.to_owned();
 
-    // Inference shares registered stores but must not reuse another binding's file metadata.
-    let state = SessionStateBuilder::new()
-        .with_runtime_env(super::source_cache::fresh_source_runtime(&runtime_env)?)
-        .with_default_features()
-        .build();
     // Spawn onto the inference runtime + block a channel — NOT `block_on` (we're already inside the
     // query runtime's, and nesting would panic). For a glob we LIST first: a glob matching no files
     // yields an empty result (0 rows, SQL convention — never an "inference failed" error), and only a
@@ -270,6 +269,7 @@ fn build_native_listing_table(
     }
 }
 
+#[cfg(test)]
 struct SelectedTabularSource {
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
     // A discovery snapshot is shared by schema inference and physical scan planning.
@@ -285,39 +285,26 @@ async fn infer_native_tabular_table(
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
     use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 
-    let selected = if check_glob {
-        filter_native_tabular_directory(state, kind, urls).await?
-    } else {
-        SelectedTabularSource { urls, files: None }
-    };
-    if let Some(mut files) = selected.files {
-        // Match DataFusion's exclusion of empty files from both inference and scans.
-        files.retain(|file| file.size > 0);
-        if files.is_empty() {
+    if check_glob {
+        let source = crate::tabular_source::TabularSource::new(kind, urls[0].clone())?;
+        let snapshot = source.discover(state).await?;
+        if snapshot.files.is_empty() {
             return Ok(None);
         }
-        let store = state
-            .runtime_env()
-            .object_store(selected.urls[0].object_store())?;
-        let schema = options.format.infer_schema(state, &store, &files).await?;
+        let store = state.runtime_env().object_store(urls[0].object_store())?;
+        let format_state = source.format_state(state)?;
+        let schema = options
+            .format
+            .infer_schema(&format_state, &store, &snapshot.files)
+            .await?;
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
-            crate::tabular_source::DirectorySource::new(kind, selected.urls[0].clone())?,
+            source,
             options.format,
             options.target_partitions,
         ))));
     }
-    // Explicit files, globs and HF retain their existing resolution and inference behavior.
-    if check_glob {
-        let url = &selected.urls[0];
-        let store = state.runtime_env().object_store(url.object_store())?;
-        let mut files = url.list_all_files(state, store.as_ref(), "").await?;
-        if files.next().await.transpose()?.is_none() {
-            return Ok(None);
-        }
-    }
-    let config =
-        ListingTableConfig::new_with_multi_paths(selected.urls).with_listing_options(options);
+    let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
     Ok(Some(Arc::new(ListingTable::try_new(
         config.infer_schema(state).await?,
     )?)))
@@ -327,53 +314,17 @@ async fn infer_native_tabular_table(
 /// object to a directory prefix. Retain metadata so scans can reuse the selected recursive file set.
 /// Explicit files/globs keep their selection behavior.
 /// HF directories have already been filtered by the Python resolver and do not call this helper.
+#[cfg(test)]
 async fn filter_native_tabular_directory(
     state: &datafusion::execution::SessionState,
     kind: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
 ) -> DFResult<SelectedTabularSource> {
-    use datafusion::datasource::listing::ListingTableUrl;
-    use object_store::ObjectStoreExt;
-
-    crate::tabular_source::directory_extensions(kind)?;
-    let url = &urls[0]; // Non-HF resolution always returns one URL.
-    if url.get_glob().is_some() {
-        return Ok(SelectedTabularSource { urls, files: None });
-    }
-    if !url.is_collection() {
-        let store = state.runtime_env().object_store(url.object_store())?;
-        let metadata = store.head(url.prefix()).await;
-        match metadata {
-            Ok(_) => {
-                // ListingTable refreshes explicit-file metadata on each scan of a saved relation.
-                return Ok(SelectedTabularSource { urls, files: None });
-            }
-            Err(object_store::Error::NotFound { .. }) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-
-    let directory_url = if url.is_collection() {
-        url.clone()
-    } else {
-        // Treat the missing object as a directory prefix without bypassing the listing cache.
-        let mut directory = url.get_url().clone();
-        directory
-            .path_segments_mut()
-            .map_err(|_| exec_datafusion_err!("cannot set directory path in {url}"))?
-            .push("");
-        let mut directory = ListingTableUrl::try_new(directory, None)?;
-        if let Some(table_ref) = url.get_table_ref() {
-            directory = directory.with_table_ref(table_ref.clone());
-        }
-        directory
-    };
-    let metadata = crate::tabular_source::DirectorySource::new(kind, directory_url.clone())?
-        .discover(state)
-        .await?;
+    let source = crate::tabular_source::TabularSource::new(kind, urls[0].clone())?;
+    let snapshot = source.discover(state).await?;
     Ok(SelectedTabularSource {
-        urls: vec![directory_url],
-        files: Some(metadata),
+        urls,
+        files: Some(snapshot.files.clone()),
     })
 }
 
@@ -388,10 +339,27 @@ fn resolve_native_source_urls(
 ) -> DFResult<(Vec<datafusion::datasource::listing::ListingTableUrl>, bool)> {
     let parse_url = |url: &str| {
         parse_native_listing_url(url)
-            .map(|url| {
-                // DF's listing-cache key omits the object-store authority.
+            .and_then(|mut url| {
+                // Keep the original naked-path meaning even when DataFusion canonicalizes a local directory.
+                if matches!(kind, "csv" | "json" | "parquet")
+                    && url.get_glob().is_none()
+                    && url.get_url().scheme() == "file"
+                    && url.get_url().path() != "/"
+                    && !glob.ends_with('/')
+                    && !glob.ends_with('\\')
+                    && url.is_collection()
+                {
+                    let mut original = url.get_url().clone();
+                    original
+                        .path_segments_mut()
+                        .map_err(|_| exec_datafusion_err!("cannot set source path in {url}"))?
+                        .pop_if_empty();
+                    url =
+                        datafusion::datasource::listing::ListingTableUrl::try_new(original, None)?;
+                }
+                // DataFusion's listing-cache key omits the object-store authority.
                 let scope = url.object_store().as_str().to_owned();
-                url.with_table_ref(datafusion::common::TableReference::bare(scope))
+                Ok(url.with_table_ref(datafusion::common::TableReference::bare(scope)))
             })
             .map_err(|error| exec_datafusion_err!("{fn_name}: bad path {url:?}: {error}"))
     };
@@ -1162,6 +1130,57 @@ mod tabular_directory_metadata_tests {
     }
 
     #[tokio::test]
+    async fn snapshots_survive_listing_eviction_and_refresh_in_the_next_execution() {
+        let store = Arc::new(CountedStore::default());
+        store
+            .inner
+            .put(&Path::from("folder/a.json"), payload("json").into())
+            .await
+            .unwrap();
+        let ctx = SessionContext::new();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        ctx.runtime_env()
+            .cache_manager
+            .get_list_files_cache()
+            .unwrap()
+            .update_cache_limit(1);
+        let scope = Arc::new(crate::tabular_source::ExecutionSources::new(
+            ctx.runtime_env(),
+        ));
+        let mut state = ctx.state();
+        *state.config_mut() = state.config().clone().with_extension(scope);
+        let source = crate::tabular_source::TabularSource::new(
+            "json",
+            parse_native_listing_url("memory://bucket/folder/").unwrap(),
+        )
+        .unwrap();
+        let first = source.discover(&state).await.unwrap();
+        store
+            .inner
+            .put(&Path::from("folder/b.json"), payload("json").into())
+            .await
+            .unwrap();
+        ctx.runtime_env()
+            .cache_manager
+            .get_list_files_cache()
+            .unwrap()
+            .clear();
+        let again = source.discover(&state).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(again.files.len(), 1);
+        assert_eq!(store.lists.load(Ordering::Relaxed), 1);
+        assert!(
+            ctx.runtime_env().memory_pool.reserved() > 0,
+            "snapshots must be charged to the shared pool"
+        );
+        *state.config_mut() = state.config().clone().with_extension(Arc::new(
+            crate::tabular_source::ExecutionSources::new(ctx.runtime_env()),
+        ));
+        assert_eq!(source.discover(&state).await.unwrap().files.len(), 2);
+        assert_eq!(store.lists.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
     async fn literal_file_refreshes_metadata_on_each_scan() {
         for kind in ["csv", "json", "parquet"] {
             let store = Arc::new(CountedStore {
@@ -1243,7 +1262,7 @@ mod tabular_directory_metadata_tests {
                 "data",
                 Arc::new(crate::tabular_source::TabularTable::new(
                     schema.clone(),
-                    crate::tabular_source::DirectorySource::new(
+                    crate::tabular_source::TabularSource::new(
                         kind,
                         parse_native_listing_url("memory://bucket/folder/").unwrap(),
                     )
@@ -1261,6 +1280,21 @@ mod tabular_directory_metadata_tests {
                 .await
                 .unwrap();
             assert_eq!(plan.schema(), schema);
+            fn scanned_files(plan: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) -> usize {
+                let own = plan.downcast_ref::<datafusion_datasource::source::DataSourceExec>()
+                    .and_then(|exec|exec.data_source().downcast_ref::<datafusion_datasource::file_scan_config::FileScanConfig>())
+                    .map_or(0,|config|config.file_groups.iter().map(|group|group.len()).sum());
+                own + plan
+                    .children()
+                    .iter()
+                    .map(|child| scanned_files(child))
+                    .sum::<usize>()
+            }
+            assert_eq!(
+                scanned_files(&plan),
+                20_000,
+                "the plan must retain every selected file"
+            );
             assert_eq!(store.heads.load(Ordering::Relaxed), 0, "{kind}");
             assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
         }
