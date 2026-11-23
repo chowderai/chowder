@@ -493,7 +493,7 @@ class _StubBackedServer:
                 raw = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
                 req = json.loads(raw or b"{}")
                 # Distinguish chat modes by real wire fields: response_format for constrained,
-                # logprobs alone for Boolean, neither for free-form. Count all as completions
+                # a one-token budget for Boolean, otherwise free-form. Count all as completions
                 # and update finer transport counters under the handler lock.
                 kind = "embed" if self.path.startswith("/v1/embeddings") else "completion"
                 transport = None if kind == "embed" else _completion_transport(req)
