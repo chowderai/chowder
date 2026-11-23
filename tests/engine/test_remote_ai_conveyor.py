@@ -587,12 +587,14 @@ def test_nested_ai_pipeline_replenishes_before_upstream_eof(tmp_path, monkeypatc
     release, upstream_tail, downstream_row = (threading.Event() for _ in range(3))
 
     def gate(kind, request):
-        document = _extract_document(_message_content(request))
-        if request.get("logprobs") and document == "row-11":
+        prompt = _message_content(request)
+        document = _extract_document(prompt)
+        # Both stages request logprobs, so that flag cannot identify the pipeline stage.
+        if "keep?" in prompt and document == "row-11":
             upstream_tail.set()
             if not release.wait(5):
                 raise TimeoutError("test did not release upstream tail")
-        elif not request.get("logprobs") and document == "row-2":
+        elif "describe" in prompt and document == "row-2":
             downstream_row.set()
 
     mock = _StubBackedServer(ask=YesAsk(), reject_request=gate, delay=0.02)

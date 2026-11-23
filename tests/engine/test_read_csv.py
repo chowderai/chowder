@@ -264,6 +264,9 @@ def test_native_store_resolves_credentials_once_per_authority(monkeypatch) -> No
         return {}
 
     engine = object.__new__(Engine)
+    from chowder.engine._s3 import S3Access
+
+    engine._s3_access = S3Access()
     engine._native_stores_registered = {}
     engine._session = RecordingSession()
     monkeypatch.setattr(_backends, "_resolve_remote_config", resolve)

@@ -2452,14 +2452,15 @@ def test_resolve_remote_config_returns_profile_creds(monkeypatch) -> None:
     assert dict(os.environ) == snapshot, "credentials must NOT leak into os.environ"
 
 
-def test_resolve_remote_config_no_creds_fails_fast(monkeypatch) -> None:
-    """No creds anywhere → a clear, immediate error (not a slow IMDS storm in execution)."""
+def test_resolve_remote_config_no_creds_disables_signing(monkeypatch) -> None:
     from chowder.engine import _backends
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.setattr(_backends, "_aws_creds_from_botocore", lambda: None)
-    with pytest.raises(RuntimeError, match="no AWS credentials found"):
-        _backends._resolve_remote_config("s3://b/x.pdf")
+    assert _backends._resolve_remote_config("s3://b/x.pdf") == {
+        "aws_skip_signature": "true",
+        "chowder_s3_anonymous": "fallback",
+    }
 
 
 def test_resolve_remote_config_env_creds_skip_botocore(monkeypatch) -> None:

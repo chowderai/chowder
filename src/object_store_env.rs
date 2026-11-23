@@ -12,6 +12,8 @@ use object_store::{ObjectStore, RetryConfig};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::PyErr;
 
+mod s3;
+
 /// Map an object_store error — a build failure (credential/config) or a runtime
 /// `list`/`get`/`head`/range — to Python `OSError` (`PyIOError`).
 ///
@@ -27,14 +29,9 @@ pub(crate) fn store_err(e: object_store::Error) -> PyErr {
     PyIOError::new_err(format!("object-store: {e}"))
 }
 
-/// Retry policy for Chowder's interactive engine: three retries within a bounded window.
-/// The retry window must exceed object_store's 30-second
-/// default whole-request timeout; otherwise one timed-out attempt exhausts a 30-second retry budget
-/// before the configured retries can happen. This is for genuine TRANSIENT failures (S3 `503
-/// SlowDown` throttling, timeouts, etc.); a missing-credentials read does NOT reach here —
-/// credentials are resolved eagerly up front (`engine/_backends._resolve_remote_config`,
-/// botocore's full chain) and a true no-creds case fails fast in Python before the store is ever
-/// built, so there is no IMDS probe.
+/// Retry transient failures up to three times within a bounded window.
+/// The budget exceeds object_store's default 30-second request timeout so a
+/// single timeout does not exhaust it before retries can run.
 fn interactive_retry() -> RetryConfig {
     RetryConfig {
         max_retries: 3,
@@ -51,12 +48,20 @@ pub(crate) fn build_object_store(
     authority: &str,
     config: &HashMap<String, String>,
 ) -> Result<Arc<dyn ObjectStore>, PyErr> {
+    build_object_store_with_probe(scheme, authority, config, None)
+}
+
+/// Record S3 listing denials for directory detection.
+pub(crate) fn build_object_store_with_probe(
+    scheme: &str,
+    authority: &str,
+    config: &HashMap<String, String>,
+    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Arc<dyn ObjectStore>, PyErr> {
     use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
     use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
     use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
     use object_store::http::HttpBuilder;
-    // s3/gs/az share `from_env().with_url().with_retry()` + applying `config` via their own
-    // `ConfigKey` — only the builder/key types differ.
     macro_rules! from_env_store {
         ($b:ty, $k:ty) => {{
             let mut builder = <$b>::from_env()
@@ -73,7 +78,75 @@ pub(crate) fn build_object_store(
         }};
     }
     Ok(match scheme {
-        "s3" => from_env_store!(AmazonS3Builder, AmazonS3ConfigKey),
+        "s3" => {
+            let mut builder = AmazonS3Builder::from_env()
+                .with_url(authority)
+                .with_http_connector(crate::source_io::SourceConnector)
+                .with_retry(interactive_retry());
+            for (key, value) in config {
+                if key.starts_with("chowder_s3_") {
+                    continue;
+                }
+                let key = key
+                    .parse::<AmazonS3ConfigKey>()
+                    .map_err(|error| PyValueError::new_err(format!("S3 config key: {error}")))?;
+                builder = builder.with_config(key, value);
+            }
+            let anonymous = if builder
+                .get_config_value(&AmazonS3ConfigKey::SkipSignature)
+                .as_deref()
+                .is_some_and(|value| {
+                    matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "on" | "yes" | "y"
+                    )
+                }) {
+                use object_store::{aws::AwsCredential, StaticCredentialProvider};
+                let region = builder
+                    .get_config_value(&AmazonS3ConfigKey::Region)
+                    .unwrap_or_else(|| "us-east-1".into());
+                let custom_endpoint = builder
+                    .get_config_value(&AmazonS3ConfigKey::Endpoint)
+                    .is_some()
+                    || builder
+                        .get_config_value(&AmazonS3ConfigKey::S3Endpoint)
+                        .is_some();
+                // Ignore even partial/stale environment credentials when signing is disabled.
+                builder = builder.with_credentials(Arc::new(StaticCredentialProvider::new(
+                    AwsCredential {
+                        key_id: String::new(),
+                        secret_key: String::new(),
+                        token: None,
+                    },
+                )));
+                Some(s3::AnonymousS3Policy {
+                    bucket: authority.trim_start_matches("s3://").to_owned(),
+                    initial_region: region,
+                    discover_region: !custom_endpoint,
+                    forced: config.get("chowder_s3_anonymous").map(String::as_str)
+                        != Some("fallback"),
+                    reader: config
+                        .get("chowder_s3_reader")
+                        .cloned()
+                        .unwrap_or_else(|| "S3 source".into()),
+                })
+            } else {
+                None
+            };
+            let current_object = anonymous.is_some();
+            if current_object || denied.is_some() {
+                builder = builder.with_http_connector(s3::S3Connector {
+                    anonymous,
+                    probe: denied,
+                });
+            }
+            let store: Arc<dyn ObjectStore> = Arc::new(builder.build().map_err(store_err)?);
+            if current_object {
+                crate::object_version::current_object_store(store)
+            } else {
+                store
+            }
+        }
         "gs" => from_env_store!(GoogleCloudStorageBuilder, GoogleConfigKey),
         // Mirror engine/_backends._AZURE_SCHEMES so every routed Azure spelling is accepted.
         "az" | "abfs" | "abfss" | "adl" | "azure" => {
