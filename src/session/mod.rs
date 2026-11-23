@@ -11,6 +11,7 @@ mod lifecycle;
 mod media_flight;
 mod optimizer;
 mod python;
+mod source_cache;
 mod source_tvf;
 mod stream;
 

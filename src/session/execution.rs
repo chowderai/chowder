@@ -95,13 +95,20 @@ where
 pub(super) fn prepare_query_state(
     mut query_state: SessionState,
     cancellation: &Arc<QueryCancellation>,
-) -> SessionState {
+) -> DFResult<SessionState> {
+    let runtime = super::source_cache::fresh_source_runtime(query_state.runtime_env())?;
+    let session_id = query_state.session_id().to_owned();
+    query_state =
+        datafusion::execution::session_state::SessionStateBuilder::new_from_existing(query_state)
+            .with_session_id(session_id)
+            .with_runtime_env(runtime)
+            .build();
     let mut query_config = query_state.config().clone();
     crate::query_cancel::install_in_config(query_config.options_mut(), cancellation.clone());
     let query_config = query_config.with_extension(cancellation.clone());
     *query_state.config_mut() = query_config;
     query_state.mark_start_execution();
-    query_state
+    Ok(query_state)
 }
 
 /// Build and format the physical plan shared by SQL diagnostics and `Relation.explain()`.
@@ -110,7 +117,7 @@ pub(super) async fn build_physical_plan_string(
     logical_plan: LogicalPlan,
     cancellation: &Arc<QueryCancellation>,
 ) -> DFResult<String> {
-    let query_state = prepare_query_state(query_state, cancellation);
+    let query_state = prepare_query_state(query_state, cancellation)?;
     let dataframe = DataFrame::new(query_state, logical_plan);
     let plan = dataframe.create_physical_plan().await?;
     Ok(format!(
@@ -355,7 +362,7 @@ impl ChowderSession {
         Py<crate::source_progress::QuerySourceProgress>,
     )> {
         let built = block_on_interruptible(py, &self.rt, cancellation, async {
-            let query_state = prepare_query_state(query_state, cancellation);
+            let query_state = prepare_query_state(query_state, cancellation)?;
             let df = DataFrame::new(query_state, logical_plan);
             let used_counted =
                 cancellation.progress_enabled() && logical_uses_counted_udf(df.logical_plan());

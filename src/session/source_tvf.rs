@@ -12,7 +12,7 @@ use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
@@ -225,9 +225,9 @@ fn build_native_listing_table(
     let options = ListingOptions::new(file_format).with_file_extension("");
     let kind = kind.to_owned();
 
-    // A default session state sharing the ctx's RuntimeEnv sees the same object stores a scan would.
+    // Inference shares registered stores but must not reuse another binding's file metadata.
     let state = SessionStateBuilder::new()
-        .with_runtime_env(runtime_env)
+        .with_runtime_env(super::source_cache::fresh_source_runtime(&runtime_env)?)
         .with_default_features()
         .build();
     // Spawn onto the inference runtime + block a channel — NOT `block_on` (we're already inside the
@@ -302,9 +302,8 @@ async fn infer_native_tabular_table(
         let schema = options.format.infer_schema(state, &store, &files).await?;
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
-            selected.urls[0].object_store(),
+            crate::tabular_source::DirectorySource::new(kind, selected.urls[0].clone())?,
             options.format,
-            files,
             options.target_partitions,
         ))));
     }
@@ -336,17 +335,7 @@ async fn filter_native_tabular_directory(
     use datafusion::datasource::listing::ListingTableUrl;
     use object_store::ObjectStoreExt;
 
-    // Keep directory extensions in sync with Python's _source_kinds.py.
-    let extensions: &[&str] = match kind {
-        "csv" => &["csv"],
-        "json" => &["json", "jsonl"],
-        "parquet" => &["parquet"],
-        other => {
-            return Err(exec_datafusion_err!(
-                "unsupported tabular source kind {other:?}"
-            ))
-        }
-    };
+    crate::tabular_source::directory_extensions(kind)?;
     let url = &urls[0]; // Non-HF resolution always returns one URL.
     if url.get_glob().is_some() {
         return Ok(SelectedTabularSource { urls, files: None });
@@ -379,45 +368,11 @@ async fn filter_native_tabular_directory(
         }
         directory
     };
-    let mut directory_state = state.clone();
-    directory_state
-        .config_mut()
-        .options_mut()
-        .execution
-        .listing_table_ignore_subdirectory = false;
-    let store = state.runtime_env().object_store(url.object_store())?;
-    let mut files = directory_url
-        .list_all_files(&directory_state, store.as_ref(), "")
+    let metadata = crate::tabular_source::DirectorySource::new(kind, directory_url.clone())?
+        .discover(state)
         .await?;
-    let mut metadata = Vec::new();
-    while let Some(file) = files.try_next().await? {
-        if !file.location.extension().is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-        }) {
-            continue;
-        }
-        let relative = file
-            .location
-            .as_ref()
-            .strip_prefix(url.prefix().as_ref())
-            .unwrap_or_default()
-            .trim_start_matches('/');
-        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
-        // ListingTable already traversed Hive partition folders, including underscore names.
-        if filename.starts_with('.')
-            || directories
-                .split('/')
-                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
-        {
-            continue;
-        }
-        metadata.push(file);
-    }
-    drop(files);
     Ok(SelectedTabularSource {
-        urls,
+        urls: vec![directory_url],
         files: Some(metadata),
     })
 }
@@ -433,6 +388,11 @@ fn resolve_native_source_urls(
 ) -> DFResult<(Vec<datafusion::datasource::listing::ListingTableUrl>, bool)> {
     let parse_url = |url: &str| {
         parse_native_listing_url(url)
+            .map(|url| {
+                // DF's listing-cache key omits the object-store authority.
+                let scope = url.object_store().as_str().to_owned();
+                url.with_table_ref(datafusion::common::TableReference::bare(scope))
+            })
             .map_err(|error| exec_datafusion_err!("{fn_name}: bad path {url:?}: {error}"))
     };
     if glob.starts_with("hf://") {
@@ -967,6 +927,7 @@ mod tabular_directory_metadata_tests {
         heads: AtomicUsize,
         lists: AtomicUsize,
         allow_heads: bool,
+        listed: Option<Vec<ObjectMeta>>,
     }
 
     impl fmt::Display for CountedStore {
@@ -1015,6 +976,9 @@ mod tabular_directory_metadata_tests {
             prefix: Option<&Path>,
         ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
             self.lists.fetch_add(1, Ordering::Relaxed);
+            if let Some(files) = &self.listed {
+                return futures::stream::iter(files.clone().into_iter().map(Ok)).boxed();
+            }
             self.inner.list(prefix)
         }
         async fn list_with_delimiter(
@@ -1255,14 +1219,11 @@ mod tabular_directory_metadata_tests {
     }
 
     #[tokio::test]
-    async fn planning_twenty_thousand_discovered_files_needs_no_metadata_requests() {
+    async fn planning_twenty_thousand_files_uses_one_listing_and_no_heads() {
         use datafusion::arrow::datatypes::{DataType, Field, Schema};
-        use datafusion::execution::object_store::ObjectStoreUrl;
 
         for kind in ["csv", "json", "parquet"] {
-            let store = Arc::new(CountedStore::default());
             let ctx = SessionContext::new();
-            ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
                 .map(|index| ObjectMeta {
@@ -1273,13 +1234,21 @@ mod tabular_directory_metadata_tests {
                     last_modified: std::time::SystemTime::UNIX_EPOCH.into(),
                 })
                 .collect();
+            let store = Arc::new(CountedStore {
+                listed: Some(files),
+                ..Default::default()
+            });
+            ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
             ctx.register_table(
                 "data",
                 Arc::new(crate::tabular_source::TabularTable::new(
                     schema.clone(),
-                    ObjectStoreUrl::parse("memory://bucket").unwrap(),
+                    crate::tabular_source::DirectorySource::new(
+                        kind,
+                        parse_native_listing_url("memory://bucket/folder/").unwrap(),
+                    )
+                    .unwrap(),
                     native_file_format(kind).unwrap(),
-                    files,
                     4,
                 )),
             )
@@ -1293,7 +1262,7 @@ mod tabular_directory_metadata_tests {
                 .unwrap();
             assert_eq!(plan.schema(), schema);
             assert_eq!(store.heads.load(Ordering::Relaxed), 0, "{kind}");
-            assert_eq!(store.lists.load(Ordering::Relaxed), 0, "{kind}");
+            assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
         }
     }
 }
