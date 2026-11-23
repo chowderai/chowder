@@ -129,8 +129,7 @@ pub(super) struct ActiveQuery {
 #[pyclass(name = "_QueryExecution", module = "chowder._native")]
 pub(crate) struct QueryExecution {
     cancellation: Arc<QueryCancellation>,
-    active: Mutex<Option<ActiveQuery>>,
-    sources: Arc<crate::tabular_source::ExecutionSources>,
+    active: Mutex<Option<(ActiveQuery, Arc<crate::tabular_source::ExecutionSources>)>>,
 }
 
 /// A read-only query's plan-time relation. `Relation` keeps this handle and executes the same
@@ -163,19 +162,24 @@ impl QueryExecution {
         let active = active_queries.register(&cancellation)?;
         Ok(Self {
             cancellation,
-            active: Mutex::new(Some(active)),
-            sources,
+            active: Mutex::new(Some((active, sources))),
         })
     }
 
-    pub(super) fn take(&self) -> PyResult<(Arc<QueryCancellation>, ActiveQuery)> {
-        let active = self
+    pub(super) fn take(
+        &self,
+    ) -> PyResult<(
+        Arc<QueryCancellation>,
+        ActiveQuery,
+        Arc<crate::tabular_source::ExecutionSources>,
+    )> {
+        let (active, sources) = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
             .ok_or_else(|| PyRuntimeError::new_err("query execution token was already consumed"))?;
-        Ok((self.cancellation.clone(), active))
+        Ok((self.cancellation.clone(), active, sources))
     }
 
     /// Borrow preflight authority without consuming the guard later transferred to SQL.
@@ -183,8 +187,13 @@ impl QueryExecution {
         self.cancellation.clone()
     }
 
-    pub(super) fn sources(&self) -> Arc<crate::tabular_source::ExecutionSources> {
-        self.sources.clone()
+    pub(super) fn sources(&self) -> PyResult<Arc<crate::tabular_source::ExecutionSources>> {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, sources)| sources.clone())
+            .ok_or_else(|| PyRuntimeError::new_err("query execution token was already consumed"))
     }
 }
 
@@ -216,6 +225,30 @@ impl Drop for QueryExecution {
             // abandoned Python object). Wake cooperative work before unregistering the execution.
             self.cancellation.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod source_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn consumed_progress_token_does_not_retain_source_scope() {
+        let queries = Arc::new(ActiveQueries::default());
+        let sources = Arc::new(crate::tabular_source::ExecutionSources::new(Arc::new(
+            datafusion::execution::runtime_env::RuntimeEnv::default(),
+        )));
+        let weak = Arc::downgrade(&sources);
+        let token = QueryExecution::new(&queries, false, sources).unwrap();
+        let (_, guard, transferred) = token.take().unwrap();
+        assert!(weak.upgrade().is_some());
+        drop(transferred);
+        assert!(weak.upgrade().is_none());
+        assert!(
+            !token.is_set(),
+            "the token remains usable for cancellation/progress"
+        );
+        drop(guard);
     }
 }
 

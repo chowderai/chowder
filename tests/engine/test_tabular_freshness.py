@@ -11,6 +11,100 @@ import pyarrow.parquet as pq
 import pytest
 
 
+def test_prepared_statements_persist_across_executions(tmp_path: Path) -> None:
+    path = tmp_path / "intervening.csv"
+    _write(path, "csv", [7])
+    with chowder.Engine() as engine:
+        engine.sql("PREPARE constant AS SELECT 42 AS answer").to_arrow_table()
+        engine.sql("PREPARE parameterized(INT) AS SELECT $1 + 1 AS answer").to_arrow_table()
+        for value in (1, 41):
+            assert engine.sql("EXECUTE constant").to_arrow_table().to_pylist() == [{"answer": 42}]
+            assert engine.read_csv(path).to_arrow_table().to_pylist() == [{"v": 7}]
+            assert engine.sql(f"EXECUTE parameterized({value})").to_arrow_table().to_pylist() == [
+                {"answer": value + 1}
+            ]
+        engine.sql("DEALLOCATE constant").to_arrow_table()
+        with pytest.raises(Exception, match="Prepared statement 'constant' does not exist"):
+            engine.sql("EXECUTE constant")
+        assert engine.sql("EXECUTE parameterized(9)").to_arrow_table().to_pylist() == [
+            {"answer": 10}
+        ]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_prepared_sources_refresh_without_losing_statement(tmp_path: Path, kind: str) -> None:
+    _write(tmp_path / f"a.{kind}", kind, [1])
+    with chowder.Engine() as engine:
+        engine.sql(
+            f"PREPARE files AS SELECT v FROM read_{kind}('{tmp_path}/') ORDER BY v"
+        ).to_arrow_table()
+        assert engine.sql("EXECUTE files").to_arrow_table().to_pylist() == [{"v": 1}]
+        _write(tmp_path / f"b.{kind}", kind, [2])
+        assert engine.sql("EXECUTE files").to_arrow_table().to_pylist() == [{"v": 1}, {"v": 2}]
+        _write(tmp_path / f"a.{kind}", kind, list(range(1000)))
+        assert engine.sql("EXECUTE files").to_arrow_table().num_rows == 1001
+
+
+@pytest.mark.parametrize("mode", ["query", "relation", "ctas"])
+def test_sql_runtime_memory_limit_persists_and_can_be_reset(mode: str) -> None:
+    query = "SELECT i, count(*) FROM generate_series(1, 10000) AS t(i) GROUP BY i"
+    with chowder.Engine() as engine:
+        relation = engine.sql(query) if mode == "relation" else None
+        if relation is not None:
+            relation.to_arrow_table()
+        engine.sql("SET datafusion.runtime.memory_limit = '1K'").to_arrow_table()
+        with pytest.raises(Exception, match="pool_size: 1024"):
+            result = (
+                relation
+                if relation is not None
+                else engine.sql(f"CREATE TABLE bounded AS {query}" if mode == "ctas" else query)
+            )
+            result.to_arrow_table()
+        engine.sql("RESET datafusion.runtime.memory_limit").to_arrow_table()
+        result = relation if relation is not None else engine.sql(query)
+        assert result.to_arrow_table().num_rows == 10000
+
+
+@pytest.mark.parametrize("selection", ["file", "glob", "directory"])
+@pytest.mark.parametrize("collect_statistics", [True, False])
+def test_parquet_statistics_enable_metadata_counts_and_refresh(
+    tmp_path: Path, selection: str, collect_statistics: bool
+) -> None:
+    path = tmp_path / "a.parquet"
+    _write(path, "parquet", [1, 2, 3])
+    source = {"file": str(path), "glob": f"{tmp_path}/*.parquet", "directory": f"{tmp_path}/"}[
+        selection
+    ]
+    with chowder.Engine() as engine:
+        engine.sql(
+            f"SET datafusion.execution.collect_statistics = {str(collect_statistics).lower()}"
+        ).to_arrow_table()
+        relation = engine.sql(f"SELECT COUNT(*) AS n FROM read_parquet('{source}')")
+        for values in ([1, 2, 3], list(range(1000)), [7]):
+            _write(path, "parquet", values)
+            plan = relation.explain()
+            assert ("DataSourceExec" not in plan) == collect_statistics, plan
+            assert relation.to_arrow_table().to_pylist() == [{"n": len(values)}]
+
+
+def test_parquet_statistics_keep_bound_schemas_independent(tmp_path: Path) -> None:
+    path = tmp_path / "changing.parquet"
+    pq.write_table(pa.table({"v": [1, 2, 3]}), path)
+    with chowder.Engine() as engine:
+        saved = engine.read_parquet(path)
+        assert saved.to_arrow_table().num_rows == 3
+        pq.write_table(pa.table({"extra": [10, 20, 30], "v": [1, 2, 3]}), path)
+        result = engine.sql(
+            f"SELECT saved.v, fresh.extra FROM saved "
+            f"JOIN read_parquet('{path}') fresh ON saved.v = fresh.v ORDER BY saved.v"
+        )
+        assert result.to_arrow_table().to_pylist() == [
+            {"v": 1, "extra": 10},
+            {"v": 2, "extra": 20},
+            {"v": 3, "extra": 30},
+        ]
+
+
 def _write(path: Path, kind: str, values: list[int]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if kind == "csv":
@@ -260,24 +354,27 @@ def test_ctas_and_insert_refresh_in_the_same_engine(
 
 
 @pytest.mark.parametrize("mode", ["select", "ctas", "insert"])
+@pytest.mark.parametrize("aggregate", ["sum", "count"])
 def test_parquet_binding_and_scan_share_listing_and_footers(
-    tmp_path: Path, moto_s3, caplog, mode: str
+    tmp_path: Path, moto_s3, caplog, mode: str, aggregate: str
 ) -> None:
     import logging
 
     client, _ = moto_s3
     path = tmp_path / "file.parquet"
     for value in range(4):
-        _write(path, "parquet", [value])
+        _write(path, "parquet", [value, value + 10, value + 30])
         client.put_object(Bucket="docs", Key=f"requests/{value}.parquet", Body=path.read_bytes())
-    query = "SELECT SUM(v) AS total FROM read_parquet('s3://docs/requests/')"
+    expression = "SUM(v)" if aggregate == "sum" else "COUNT(*)"
+    total = 178 if aggregate == "sum" else 12
+    query = f"SELECT {expression} AS total FROM read_parquet('s3://docs/requests/')"
     with chowder.Engine() as engine:
         if mode == "insert":
             engine.sql("CREATE TABLE totals(total BIGINT)").close()
         caplog.clear()
         with caplog.at_level(logging.INFO, logger="werkzeug"):
             if mode == "select":
-                assert engine.sql(query).to_arrow_table().to_pylist() == [{"total": 6}]
+                assert engine.sql(query).to_arrow_table().to_pylist() == [{"total": total}]
             else:
                 statement = (
                     f"CREATE TABLE totals AS {query}"
@@ -288,10 +385,14 @@ def test_parquet_binding_and_scan_share_listing_and_footers(
         messages = [record.message for record in caplog.records]
         assert sum("GET /docs?list-type=2" in message for message in messages) == 1
         assert not any("HEAD /docs/requests/" in message for message in messages)
-        # One footer request and one column-data request per small file.
-        assert sum("GET /docs/requests/" in message for message in messages) == 8
+        # Metadata-only counts need just the four footers; sums also read column data.
+        assert sum("GET /docs/requests/" in message for message in messages) == (
+            8 if aggregate == "sum" else 4
+        )
         if mode != "select":
-            assert engine.sql("SELECT * FROM totals").to_arrow_table().to_pylist() == [{"total": 6}]
+            assert engine.sql("SELECT * FROM totals").to_arrow_table().to_pylist() == [
+                {"total": total}
+            ]
 
 
 @pytest.mark.parametrize("kind", ["csv", "json"])

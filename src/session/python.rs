@@ -199,10 +199,9 @@ impl ChowderSession {
             .with_physical_optimizer_rules(physical_rules)
             // The ONLY DF54 seam that can plan our custom `Extension` node: a QueryPlanner carrying the
             // KnnJoin ExtensionPlanner (the default query planner has none).
-            .with_query_planner(Arc::new(crate::knn_join::KnnQueryPlanner::new(
-                knn_cache.clone(),
-                knn_join_mode,
-            )))
+            .with_query_planner(Arc::new(super::source_cache::SourceQueryPlanner(Arc::new(
+                crate::knn_join::KnnQueryPlanner::new(knn_cache.clone(), knn_join_mode),
+            ))))
             .build();
         let mut ctx = SessionContext::new_with_state(state);
 
@@ -297,7 +296,6 @@ impl ChowderSession {
             })?;
 
         Ok(Self {
-            source_runtime_root: ctx.runtime_env(),
             ctx,
             rt,
             active_queries: Arc::new(ActiveQueries::default()),
@@ -363,10 +361,7 @@ impl ChowderSession {
     fn begin_query(&self) -> PyResult<QueryExecution> {
         require_sync_runtime_boundary("start a nested Chowder query")?;
         let sources = self.new_source_execution()?;
-        let execution =
-            QueryExecution::new(&self.active_queries, self.progress_enabled, sources.clone())?;
-        self.install_source_execution(sources);
-        Ok(execution)
+        QueryExecution::new(&self.active_queries, self.progress_enabled, sources)
     }
 
     /// Plan `query`, returning a dormant **streaming** `QueryStream` (which also implements the
@@ -392,19 +387,24 @@ impl ChowderSession {
         // `reclaim_generators` below for prompt release. Both entry points are GIL-held and outside
         // a GC clear phase. Cheap no-op when nothing was deferred.
         self.reclaim_deferred_python(py);
-        let (cancellation, planning) = self.take_execution(execution)?;
+        let (cancellation, planning, sources) = self.take_execution(execution)?;
         let result = (|| {
             // Logical planning and eager statements use the real session so DDL and SET/RESET keep
             // their ordinary persistent semantics. Read-only results retain the already-bound plan
             // for reruns and relation composition; statement results expose only this pending run.
             let planned = block_on_interruptible(py, &self.rt, &cancellation, async {
-                crate::dialect::plan_query(&self.ctx, &query).await
+                super::source_cache::with_sources(
+                    sources.clone(),
+                    crate::dialect::plan_query(&self.ctx, &query),
+                )
+                .await
             })?
             .ok_or_else(|| cancellation.take_pyerr())?
             .map_err(|error| map_query_error(&error, &cancellation, SqlErrorPhase::Planning))?;
             let read_only = planned.read_only;
             let composable = planned.composable;
             let (query_state, logical_plan) = planned.dataframe.into_parts();
+            let query_state = super::source_cache::execution_state(query_state, sources);
             let query_plan = read_only.then(|| QueryPlan {
                 logical_plan: logical_plan.clone(),
                 composable,
@@ -439,8 +439,9 @@ impl ChowderSession {
         require_sync_runtime_boundary("execute a nested Chowder query")?;
         self.reclaim_deferred_python(py);
         let logical_plan = plan.logical_plan.clone();
-        let (cancellation, planning) = self.take_execution(execution)?;
-        let result = self.execute_logical_plan(py, self.ctx.state(), logical_plan, &cancellation);
+        let (cancellation, planning, sources) = self.take_execution(execution)?;
+        let state = super::source_cache::execution_state(self.ctx.state(), sources);
+        let result = self.execute_logical_plan(py, state, logical_plan, &cancellation);
         drop(planning);
         result
     }
@@ -485,11 +486,16 @@ impl ChowderSession {
     /// nested `Runtime::block_on`.
     fn physical_plan_string(&self, py: Python<'_>, query: String) -> PyResult<String> {
         require_sync_runtime_boundary("plan a nested Chowder query")?;
-        let (cancellation, planning) = self.take_execution(None)?;
+        let (cancellation, planning, sources) = self.take_execution(None)?;
         let result = (|| {
             let built = block_on_interruptible(py, &self.rt, &cancellation, async {
-                let planned = crate::dialect::plan_query(&self.ctx, &query).await?;
+                let planned = super::source_cache::with_sources(
+                    sources.clone(),
+                    crate::dialect::plan_query(&self.ctx, &query),
+                )
+                .await?;
                 let (query_state, logical_plan) = planned.dataframe.into_parts();
+                let query_state = super::source_cache::execution_state(query_state, sources);
                 build_physical_plan_string(query_state, logical_plan, &cancellation).await
             })?
             .ok_or_else(|| cancellation.take_pyerr())?;
@@ -512,13 +518,17 @@ impl ChowderSession {
     ) -> PyResult<String> {
         require_sync_runtime_boundary("plan a nested Chowder query")?;
         let logical_plan = plan.logical_plan.clone();
-        let (cancellation, planning) = self.take_execution(execution)?;
+        let (cancellation, planning, sources) = self.take_execution(execution)?;
         let result = (|| {
             let built = block_on_interruptible(
                 py,
                 &self.rt,
                 &cancellation,
-                build_physical_plan_string(self.ctx.state(), logical_plan, &cancellation),
+                build_physical_plan_string(
+                    super::source_cache::execution_state(self.ctx.state(), sources),
+                    logical_plan,
+                    &cancellation,
+                ),
             )?
             .ok_or_else(|| cancellation.take_pyerr())?;
             built.map_err(|error| map_query_error(&error, &cancellation, SqlErrorPhase::Planning))
@@ -693,9 +703,16 @@ impl ChowderSession {
             },
             |execution| execution.cancellation(),
         );
-        if let Some(execution) = &execution {
-            self.install_source_execution(execution.sources());
-        }
+        let sources = execution.as_ref().map_or_else(
+            || {
+                Ok(standalone
+                    .as_ref()
+                    .expect("standalone registration scope")
+                    .2
+                    .clone())
+            },
+            |execution| execution.sources(),
+        )?;
         let res: DFResult<()> = block_on_interruptible(py, &self.rt, &cancellation, async {
             let urls = paths
                 .iter()
@@ -713,7 +730,7 @@ impl ChowderSession {
             // tabular path) needn't fetch the schema itself. JSON/CSV can sample records and
             // inference may examine multiple files. A non-empty schema is honored as-is.
             let config = if fs.fields().is_empty() {
-                let state = self.ctx.state();
+                let state = super::source_cache::execution_state(self.ctx.state(), sources);
                 base.infer_schema(&state).await?
             } else {
                 base.with_schema(fs)

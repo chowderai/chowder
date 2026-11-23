@@ -115,7 +115,10 @@ impl SourceBuilder {
                 .state
                 .upgrade()
                 .ok_or_else(|| exec_datafusion_err!("source session has closed"))?;
-            let state = session.read().clone();
+            let mut state = session.read().clone();
+            if let Some(sources) = super::source_cache::current_sources() {
+                state = super::source_cache::execution_state(state, sources);
+            }
             return build_native_listing_table(
                 &self.infer_handle,
                 state,
@@ -1181,6 +1184,68 @@ mod tabular_directory_metadata_tests {
     }
 
     #[tokio::test]
+    async fn completed_execution_releases_sources_without_another_query() {
+        use crate::session::source_cache::{scoped_runtime, with_sources, SourceQueryPlanner};
+        use datafusion::execution::session_state::SessionStateBuilder;
+
+        let state = SessionStateBuilder::new()
+            .with_default_features()
+            .with_query_planner(Arc::new(SourceQueryPlanner(
+                SessionContext::new().state().query_planner().clone(),
+            )))
+            .build();
+        let ctx = SessionContext::new_with_state(state);
+        let store = Arc::new(CountedStore::default());
+        store
+            .inner
+            .put(&Path::from("folder/a.csv"), payload("csv").into())
+            .await
+            .unwrap();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store);
+        let runtime = ctx.runtime_env();
+        let sources = Arc::new(crate::tabular_source::ExecutionSources::new(
+            scoped_runtime(&runtime).unwrap(),
+        ));
+        let weak = Arc::downgrade(&sources);
+        let query_state =
+            crate::session::source_cache::execution_state(ctx.state(), sources.clone());
+        let table = infer_native_tabular_table(
+            &query_state,
+            "csv",
+            vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
+            true,
+            ListingOptions::new(native_file_format("csv").unwrap()).with_file_extension(""),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ctx.register_table("files", table).unwrap();
+        drop(query_state);
+        assert!(runtime.memory_pool.reserved() > 0);
+        let batches = with_sources(sources, async {
+            ctx.sql("SELECT * FROM files")
+                .await
+                .unwrap()
+                .collect()
+                .await
+                .unwrap()
+        })
+        .await;
+        assert!(!batches.is_empty());
+        assert!(
+            weak.upgrade().is_none(),
+            "an idle session must not own the completed source scope"
+        );
+        assert_eq!(runtime.memory_pool.reserved(), 0);
+        assert!(Arc::ptr_eq(&runtime, &ctx.runtime_env()));
+        assert!(ctx
+            .state()
+            .config()
+            .get_extension::<crate::tabular_source::ExecutionSources>()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn literal_file_refreshes_metadata_on_each_scan() {
         for kind in ["csv", "json", "parquet"] {
             let store = Arc::new(CountedStore {
@@ -1242,7 +1307,10 @@ mod tabular_directory_metadata_tests {
         use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
         for kind in ["csv", "json", "parquet"] {
-            let ctx = SessionContext::new();
+            // Synthetic listing entries isolate discovery; statistics tests use real Parquet files.
+            let ctx = SessionContext::new_with_config(
+                datafusion::prelude::SessionConfig::new().with_collect_statistics(false),
+            );
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
                 .map(|index| ObjectMeta {

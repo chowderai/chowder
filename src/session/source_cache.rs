@@ -15,6 +15,63 @@ use datafusion::execution::cache::{CacheAccessor, ListFilesEntry, TableScopedPat
 use datafusion::execution::runtime_env::RuntimeEnv;
 use object_store::path::Path;
 
+use crate::tabular_source::ExecutionSources;
+use datafusion::execution::context::QueryPlanner;
+use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
+use datafusion::logical_expr::LogicalPlan;
+use datafusion::physical_plan::ExecutionPlan;
+
+tokio::task_local! {
+    /// Bridges synchronous TVF binding and DataFusion's eager statement planning.
+    static PLANNING_SOURCES: Arc<ExecutionSources>;
+}
+
+pub(crate) async fn with_sources<T>(
+    sources: Arc<ExecutionSources>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    PLANNING_SOURCES.scope(sources, future).await
+}
+
+pub(crate) fn current_sources() -> Option<Arc<ExecutionSources>> {
+    PLANNING_SOURCES.try_with(Arc::clone).ok()
+}
+
+/// Only query-owned clones are rebuilt; the session retains prepared plans and SQL settings.
+pub(crate) fn execution_state(state: SessionState, sources: Arc<ExecutionSources>) -> SessionState {
+    let session_id = state.session_id().to_owned();
+    let config = state.config().clone().with_extension(sources.clone());
+    let mut next = SessionStateBuilder::new_from_existing(state)
+        .with_session_id(session_id)
+        .with_runtime_env(sources.runtime.clone())
+        .build();
+    *next.config_mut() = config;
+    next
+}
+
+/// Eager CTAS planning starts from the persistent context, so inject its execution scope here
+/// before DataFusion distributes physical planning across workers.
+#[derive(Debug)]
+pub(crate) struct SourceQueryPlanner(pub(crate) Arc<dyn QueryPlanner + Send + Sync>);
+
+#[async_trait::async_trait]
+impl QueryPlanner for SourceQueryPlanner {
+    async fn create_physical_plan(
+        &self,
+        logical_plan: &LogicalPlan,
+        state: &SessionState,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let scoped = if state.config().get_extension::<ExecutionSources>().is_none() {
+            current_sources().map(|sources| execution_state(state.clone(), sources))
+        } else {
+            None
+        };
+        self.0
+            .create_physical_plan(logical_plan, scoped.as_ref().unwrap_or(state))
+            .await
+    }
+}
+
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
 trait ScopedKey: Clone + Eq + Hash + Send + Sync {
