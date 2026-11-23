@@ -333,8 +333,19 @@ async fn filter_native_tabular_directory(
     kind: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
 ) -> DFResult<SelectedTabularSource> {
+    use datafusion::datasource::listing::ListingTableUrl;
     use object_store::ObjectStoreExt;
 
+    let extensions: &[&str] = match kind {
+        "csv" => &["csv"],
+        "json" => &["json", "jsonl"],
+        "parquet" => &["parquet"],
+        other => {
+            return Err(exec_datafusion_err!(
+                "unsupported tabular source kind {other:?}"
+            ))
+        }
+    };
     let url = &urls[0]; // Non-HF resolution always returns one URL.
     if url.get_glob().is_some() {
         return Ok(SelectedTabularSource { urls, files: None });
@@ -354,11 +365,20 @@ async fn filter_native_tabular_directory(
         }
     }
 
-    let extensions: &[&str] = match kind {
-        "csv" => &["csv"],
-        "json" => &["json", "jsonl"],
-        "parquet" => &["parquet"],
-        _ => unreachable!("only tabular native readers use directory filtering"),
+    let directory_url = if url.is_collection() {
+        url.clone()
+    } else {
+        // Treat the missing object as a directory prefix without bypassing the listing cache.
+        let mut directory = url.get_url().clone();
+        directory
+            .path_segments_mut()
+            .map_err(|_| exec_datafusion_err!("cannot set directory path in {url}"))?
+            .push("");
+        let mut directory = ListingTableUrl::try_new(directory, None)?;
+        if let Some(table_ref) = url.get_table_ref() {
+            directory = directory.with_table_ref(table_ref.clone());
+        }
+        directory
     };
     let mut directory_state = state.clone();
     directory_state
@@ -367,7 +387,7 @@ async fn filter_native_tabular_directory(
         .execution
         .listing_table_ignore_subdirectory = false;
     let store = state.runtime_env().object_store(url.object_store())?;
-    let mut files = url
+    let mut files = directory_url
         .list_all_files(&directory_state, store.as_ref(), "")
         .await?;
     let mut metadata = Vec::new();
@@ -385,9 +405,12 @@ async fn filter_native_tabular_directory(
             .strip_prefix(url.prefix().as_ref())
             .unwrap_or_default()
             .trim_start_matches('/');
-        if relative
-            .split('/')
-            .any(|part| part.starts_with('.') || part.starts_with('_'))
+        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        // ListingTable already traversed Hive partition folders, including underscore names.
+        if filename.starts_with('.')
+            || directories
+                .split('/')
+                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
         {
             continue;
         }
@@ -775,6 +798,22 @@ mod native_source_url_tests {
     use super::*;
 
     #[tokio::test]
+    async fn unsupported_tabular_kind_returns_an_error_before_io() {
+        let ctx = datafusion::prelude::SessionContext::new();
+        let error = filter_native_tabular_directory(
+            &ctx.state(),
+            "unsupported",
+            vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
+        )
+        .await
+        .err()
+        .expect("unsupported kind must return an error");
+        assert!(error
+            .to_string()
+            .contains("unsupported tabular source kind"));
+    }
+
+    #[tokio::test]
     async fn tabular_object_store_directories_filter_extensions_but_explicit_selections_do_not() {
         use datafusion::prelude::SessionContext;
         use object_store::{memory::InMemory, path::Path, ObjectStoreExt};
@@ -797,6 +836,12 @@ mod native_source_url_tests {
             "folder/_metadata.csv",
             "folder/_metadata.json",
             "folder/_metadata.parquet",
+            "folder/nested/_kept.csv",
+            "folder/nested/_kept.json",
+            "folder/nested/_kept.parquet",
+            "folder/_partition=one/part.csv",
+            "folder/_partition=one/part.json",
+            "folder/_partition=one/part.parquet",
         ];
         for path in paths {
             store
@@ -823,14 +868,15 @@ mod native_source_url_tests {
                     .collect::<Vec<_>>();
                 found.sort();
                 let second_extension = if kind == "json" { "JSONL" } else { kind };
-                assert_eq!(
-                    found,
-                    vec![
-                        format!("folder/a.{kind}"),
-                        format!("folder/nested/b.{}", second_extension.to_ascii_uppercase()),
-                    ],
-                    "{kind}: {source}",
-                );
+                let mut expected = vec![
+                    format!("folder/a.{kind}"),
+                    format!("folder/nested/b.{}", second_extension.to_ascii_uppercase()),
+                    format!("folder/_metadata.{kind}"),
+                    format!("folder/nested/_kept.{kind}"),
+                    format!("folder/_partition=one/part.{kind}"),
+                ];
+                expected.sort();
+                assert_eq!(found, expected, "{kind}: {source}",);
             }
             for source in [
                 "memory://bucket/folder/notes.txt",
@@ -1085,6 +1131,69 @@ mod tabular_directory_metadata_tests {
                     1,
                     "{kind}: {count} files"
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_probe_uses_one_head_per_query_and_preserves_listing_cache() {
+        use datafusion::execution::cache::TableScopedPath;
+
+        for kind in ["csv", "json", "parquet"] {
+            for trailing_slash in [false, true] {
+                let store = Arc::new(CountedStore {
+                    allow_heads: true,
+                    ..Default::default()
+                });
+                store
+                    .inner
+                    .put(
+                        &Path::parse(format!("folder % 日本/data.{kind}")).unwrap(),
+                        payload(kind).into(),
+                    )
+                    .await
+                    .unwrap();
+                let ctx = SessionContext::new();
+                ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+                let mut source = Url::parse("memory://bucket").unwrap();
+                source.path_segments_mut().unwrap().push("folder % 日本");
+                if trailing_slash {
+                    source.path_segments_mut().unwrap().push("");
+                }
+                let url = parse_native_listing_url(source.as_str())
+                    .unwrap()
+                    .with_table_ref("listing_scope".into());
+                let cache_key = TableScopedPath {
+                    table: url.get_table_ref().clone(),
+                    path: url.prefix().clone(),
+                };
+                for _ in 0..2 {
+                    let table = infer_native_tabular_table(
+                        &ctx.state(),
+                        kind,
+                        vec![url.clone()],
+                        true,
+                        ListingOptions::new(native_file_format(kind).unwrap())
+                            .with_file_extension(""),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert!(table.schema().field_with_name("v").is_ok());
+                    assert!(ctx
+                        .runtime_env()
+                        .cache_manager
+                        .get_list_files_cache()
+                        .unwrap()
+                        .get(&cache_key)
+                        .is_some());
+                }
+                assert_eq!(
+                    store.heads.load(Ordering::Relaxed),
+                    if trailing_slash { 0 } else { 2 },
+                    "{kind}"
+                );
+                assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
             }
         }
     }

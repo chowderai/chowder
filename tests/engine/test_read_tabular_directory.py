@@ -52,7 +52,7 @@ def test_mixed_directory_filters_by_format(tmp_path: Path, kind: str, spelling: 
     with chowder.Engine() as engine:
         rows = engine.sql(f"SELECT v FROM read_{kind}('{source}') ORDER BY v").to_arrow_table()
     assert rows.to_pylist() == [
-        {"v": v} for v in ([1, 2, 3, 4, 5] if kind == "json" else [1, 2, 5])
+        {"v": v} for v in ([1, 2, 3, 4, 5, 99] if kind == "json" else [1, 2, 5, 99])
     ]
 
 
@@ -75,6 +75,9 @@ def test_object_store_mixed_directory(
         (f"a.{kind}", 1),
         (f"nested/b.{kind.upper()}", 2),
         (f"nested/a space % 日本.{kind}", 3),
+        (f"_b.{kind}", 4),
+        (f"nested/_c.{kind}", 5),
+        (f"_partition=one/_d.{kind}", 6),
         (f"_delta_log/checkpoint.{kind}", 99),
         (f"_temporary/part.{kind}", 99),
         (f"nested/_temporary/part.{kind}", 99),
@@ -87,8 +90,48 @@ def test_object_store_mixed_directory(
         rows = engine.sql(
             f"SELECT v FROM read_{kind}('s3://docs/folder{suffix}') ORDER BY v"
         ).to_arrow_table()
-    assert rows.to_pylist() == [{"v": 1}, {"v": 2}, {"v": 3}]
+    assert rows.to_pylist() == [{"v": value} for value in range(1, 7)]
     assert not any("HEAD /docs/folder/" in record.message for record in caplog.records)
+    assert sum("HEAD /docs/folder" in record.message for record in caplog.records) == (
+        0 if suffix else 1
+    )
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_directory_keeps_underscore_files_and_hive_partitions(
+    tmp_path: Path, kind: str, suffix: str
+) -> None:
+    for name, value in [
+        (f"a.{kind}", 1),
+        (f"_b.{kind}", 2),
+        (f"nested/_c.{kind}", 3),
+        (f"_partition=one/_d.{kind}", 4),
+        (f"_archive/c.{kind}", 99),
+        (f"nested/_temporary/part.{kind}", 99),
+    ]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, kind, value)
+    with chowder.Engine() as engine:
+        rows = engine.sql(
+            f"SELECT v FROM read_{kind}('{tmp_path}{suffix}') ORDER BY v"
+        ).to_arrow_table()
+    assert rows.to_pylist() == [{"v": value} for value in range(1, 5)]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_without_slash_probes_only_once(
+    tmp_path: Path, moto_s3, kind: str, caplog
+) -> None:
+    client, _ = moto_s3
+    path = tmp_path / "fixture"
+    _write(path, kind, 1)
+    client.put_object(Bucket="docs", Key=f"probe/data.{kind}", Body=path.read_bytes())
+    with caplog.at_level(logging.INFO, logger="werkzeug"), chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_{kind}('s3://docs/probe')").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 1}]
+    assert sum("HEAD /docs/probe" in record.message for record in caplog.records) == 1
 
 
 def test_json_directory_with_only_jsonl(tmp_path: Path) -> None:
