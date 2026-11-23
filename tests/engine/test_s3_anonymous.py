@@ -74,6 +74,21 @@ def test_invalid_skip_signature_remains_a_configuration_error_and_preview_is_bou
         _preview_remote_config("s3://bucket/doc.pdf")
 
 
+def test_false_skip_signature_allows_automatic_fallback(clean_aws, monkeypatch):
+    monkeypatch.setenv("AWS_SKIP_SIGNATURE", "false")
+    monkeypatch.setattr(_backends, "_aws_creds_from_botocore", lambda: None)
+    assert _backends._aws_config() == {
+        "aws_skip_signature": "true",
+        "chowder_s3_anonymous": "fallback",
+    }
+
+
+def test_unknown_registry_kind_preserves_backend_value_error():
+    registry = _backends.SourceRegistry(_backends.LocalBackend(cache_dir=None))
+    with pytest.raises(ValueError, match="unknown source kind"):
+        registry.make("unknown", "data.any")
+
+
 @pytest.mark.parametrize("forced", [False, True])
 def test_anonymous_access_retains_profile_region(clean_aws, monkeypatch, tmp_path, forced):
     (tmp_path / "config").write_text("[default]\nregion = ap-southeast-2\n")
@@ -279,7 +294,8 @@ def s3_peer(clean_aws, monkeypatch):
                   <ETag>"fixture"</ETag><Size>{len(image.getvalue())}</Size></Contents>
                 </ListBucketResult>""".encode()
             if payload is None:
-                self.send_response(404 if "missing" in self.path else 403)
+                missing_object = "missing" in self.path and "?list-type=" not in self.path
+                self.send_response(404 if missing_object else 403)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -304,6 +320,14 @@ def s3_peer(clean_aws, monkeypatch):
                 self.wfile.write(payload)
 
         do_HEAD = do_GET
+
+        def do_PUT(self):
+            requests.append(
+                (self.command, self.path, {k.lower(): v for k, v in self.headers.items()})
+            )
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def log_message(self, *_args):
             pass
@@ -494,6 +518,38 @@ def test_missing_objects_keep_not_found_diagnostic(s3_peer):
     with pytest.raises(OSError, match=r"(?i)(not found|404)") as error:
         source.head("s3://bucket/missing.jpg")
     assert "anonymous access" not in str(error.value)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_denied_listing_keeps_original_error_when_marker_head_is_missing(
+    s3_peer, monkeypatch, signed
+):
+    from chowder._native import RemoteSource
+
+    if signed:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    uri = "s3://bucket/missing-folder"
+    message = "403 Forbidden" if signed else "No AWS credentials found"
+    with pytest.raises(OSError, match=message) as error:
+        RemoteSource.is_dir(uri, _backends._resolve_remote_config(uri))
+    assert "not found" not in str(error.value).lower()
+    assert any(method == "HEAD" and path == "/bucket/missing-folder" for method, path, _ in s3_peer)
+
+
+def test_credential_service_denial_does_not_retry_as_object_head(s3_peer):
+    from chowder._native import RemoteSource
+
+    config = {
+        "aws_skip_signature": "false",
+        "aws_metadata_endpoint": os.environ["AWS_ENDPOINT"],
+        "aws_imdsv1_fallback": "false",
+    }
+    with pytest.raises(OSError, match="403"):
+        RemoteSource.is_dir("s3://bucket/report.pdf", config)
+    assert len(s3_peer) == 1, "credential denial incorrectly triggered another lookup via HEAD"
+    method, path, _ = s3_peer[0]
+    assert method == "PUT" and path.endswith("/latest/api/token")
 
 
 @pytest.mark.parametrize("signed", [False, True])

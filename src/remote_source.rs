@@ -73,24 +73,6 @@ fn parse_key(raw: &str) -> PyResult<OsPath> {
     OsPath::parse(raw).map_err(|e| PyValueError::new_err(format!("invalid object key: {e}")))
 }
 
-fn access_denied(error: &object_store::Error) -> bool {
-    if matches!(error, object_store::Error::PermissionDenied { .. }) {
-        return true;
-    }
-    // Anonymous diagnostics retain a PermissionDenied I/O cause at the HTTP connector seam.
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(error) = cause {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
-        {
-            return true;
-        }
-        cause = error.source();
-    }
-    false
-}
-
 /// The longest literal (wildcard-free) directory prefix of the bucket-relative glob, narrowing
 /// `ObjectStore::list`. E.g. `2024/reports/*.pdf` → `2024/reports/`; `*.pdf` → ``.
 fn list_prefix(key_glob: &str) -> String {
@@ -239,11 +221,11 @@ impl RemoteSource {
             match stream.next().await {
                 Some(Ok(_)) => Ok(true),
                 Some(Err(error))
-                    if literal_s3
-                        && (access_denied(&error)
-                            || denied.load(std::sync::atomic::Ordering::Relaxed)) =>
+                    if literal_s3 && denied.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
-                    store.head(&prefix).await.map_err(store_err)?;
+                    // HEAD is only an escape hatch for a readable object. A failed HEAD
+                    // cannot explain a denied directory listing (there may be no marker).
+                    store.head(&prefix).await.map_err(|_| store_err(error))?;
                     Ok(false)
                 }
                 Some(Err(error)) => Err(store_err(error)),

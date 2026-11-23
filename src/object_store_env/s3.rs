@@ -16,6 +16,14 @@ use url::Url;
 type RegionKey = (String, String);
 static REGIONS: OnceLock<Mutex<HashMap<RegionKey, String>>> = OnceLock::new();
 
+fn listing_request(request: &HttpRequest) -> bool {
+    request.method() == Method::GET
+        && request.uri().query().is_some_and(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .any(|(key, value)| key == "list-type" && value == "2")
+        })
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct AccessProbeConnector(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
 
@@ -37,8 +45,11 @@ struct AccessProbeService {
 #[async_trait]
 impl HttpService for AccessProbeService {
     async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        // The builder also uses this connector for STS/ECS/IMDS credential requests.
+        // Only a denied ListObjectsV2 request permits the object-HEAD fallback.
+        let listing = listing_request(&request);
         let response = self.inner.execute(request).await?;
-        if response.status() == StatusCode::FORBIDDEN {
+        if listing && response.status() == StatusCode::FORBIDDEN {
             self.denied
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -53,6 +64,7 @@ pub(super) struct AnonymousS3Connector {
     pub discover_region: bool,
     pub forced: bool,
     pub reader: String,
+    pub probe: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl HttpConnector for AnonymousS3Connector {
@@ -177,6 +189,7 @@ fn regional_request(request: &mut HttpRequest, region: &str, bucket: &str) -> bo
 #[async_trait]
 impl HttpService for AnonymousS3Service {
     async fn call(&self, mut request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let listing = listing_request(&request);
         let unsigned_read = !request.headers().contains_key(AUTHORIZATION)
             && matches!(*request.method(), Method::GET | Method::HEAD);
         if !unsigned_read {
@@ -211,6 +224,9 @@ impl HttpService for AnonymousS3Service {
             }
         }
         if response.status() == StatusCode::FORBIDDEN {
+            if let Some(probe) = self.policy.probe.as_ref().filter(|_| listing) {
+                probe.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             return Err(self.policy.denied());
         }
         // In particular, keep 404/NoSuchBucket and transient provider failures unchanged.
@@ -258,6 +274,7 @@ mod tests {
             discover_region: true,
             forced: false,
             reader: "read_images".into(),
+            probe: None,
         }
     }
 
@@ -273,6 +290,7 @@ mod tests {
                 denied: denied.clone(),
             };
             let mut req = request("https://s3.us-east-1.amazonaws.com/bucket?list-type=2");
+            *req.method_mut() = Method::GET;
             req.headers_mut()
                 .insert(AUTHORIZATION, "signed".parse().unwrap());
             let response = service.call(req).await.unwrap();
@@ -280,6 +298,83 @@ mod tests {
             assert_eq!(
                 denied.load(std::sync::atomic::Ordering::Relaxed),
                 status == StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn access_probe_ignores_credential_and_non_listing_denials() {
+        for (method, uri) in [
+            (
+                Method::GET,
+                "https://sts.us-east-1.amazonaws.com/?Action=AssumeRole",
+            ),
+            (Method::GET, "http://169.254.170.2/credentials"),
+            (Method::PUT, "http://169.254.169.254/latest/api/token"),
+            (
+                Method::GET,
+                "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+            ),
+            (
+                Method::HEAD,
+                "https://s3.us-east-1.amazonaws.com/bucket/key",
+            ),
+        ] {
+            let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let service = AccessProbeService {
+                inner: HttpClient::new(Peer {
+                    requests: Arc::new(Mutex::new(Vec::new())),
+                    status: StatusCode::FORBIDDEN,
+                }),
+                denied: denied.clone(),
+            };
+            let mut req = request(uri);
+            *req.method_mut() = method;
+            assert_eq!(
+                service.call(req).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+            assert!(!denied.load(std::sync::atomic::Ordering::Relaxed), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn anonymous_probe_records_only_denied_listings() {
+        for (method, uri, expected) in [
+            (
+                Method::HEAD,
+                "https://s3.us-east-1.amazonaws.com/bucket/key",
+                false,
+            ),
+            (
+                Method::GET,
+                "https://s3.us-east-1.amazonaws.com/bucket?list-type=2",
+                true,
+            ),
+            (
+                Method::GET,
+                "https://sts.us-east-1.amazonaws.com/?Action=AssumeRole",
+                false,
+            ),
+        ] {
+            let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut policy = policy("anonymous-probe");
+            policy.discover_region = false;
+            policy.probe = Some(denied.clone());
+            let service = AnonymousS3Service {
+                inner: HttpClient::new(Peer {
+                    requests: Arc::new(Mutex::new(Vec::new())),
+                    status: StatusCode::FORBIDDEN,
+                }),
+                policy,
+            };
+            let mut req = request(uri);
+            *req.method_mut() = method;
+            assert!(service.call(req).await.is_err());
+            assert_eq!(
+                denied.load(std::sync::atomic::Ordering::Relaxed),
+                expected,
+                "{uri}"
             );
         }
     }

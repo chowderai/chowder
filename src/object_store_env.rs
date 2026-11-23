@@ -90,8 +90,8 @@ pub(crate) fn build_object_store_with_probe(
                 .with_url(authority)
                 .with_http_connector(crate::source_io::SourceConnector)
                 .with_retry(interactive_retry());
-            if let Some(denied) = denied {
-                builder = builder.with_http_connector(s3::AccessProbeConnector(denied));
+            if let Some(denied) = &denied {
+                builder = builder.with_http_connector(s3::AccessProbeConnector(denied.clone()));
             }
             for (key, value) in config {
                 if key.starts_with("chowder_s3_") {
@@ -130,6 +130,7 @@ pub(crate) fn build_object_store_with_probe(
                         token: None,
                     })))
                     .with_http_connector(s3::AnonymousS3Connector {
+                        probe: denied,
                         bucket: authority.trim_start_matches("s3://").to_owned(),
                         initial_region: region,
                         discover_region: !custom_endpoint,

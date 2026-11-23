@@ -149,7 +149,7 @@ class SourceRegistry:
         # ignored by document/image. Passed for every kind so the Rust seam stays uniform.
         from chowder.arrow._source_kinds import READ_FN_BY_KIND
 
-        with self._s3_access.scope(READ_FN_BY_KIND[kind]):
+        with self._s3_access.scope(READ_FN_BY_KIND.get(kind, kind)):
             return self._backend.make_provider(kind, glob, window_s)
 
     def resolve_hf_source(self, kind: str, glob: str) -> list[str]:
@@ -290,7 +290,11 @@ def _resolve_remote_config(glob: str) -> dict[str, str]:
 
 
 def _aws_config() -> dict[str, str]:
-    """Use the credential chain, or explicitly disable signing when it finds nothing."""
+    """Use the credential chain with unsigned fallback when it finds nothing.
+
+    AWS_SKIP_SIGNATURE=true forces unsigned access. False leaves the normal chain and
+    automatic fallback policy in effect; it does not require authenticated requests.
+    """
     from chowder.engine._s3 import current
 
     skip = os.environ.get("AWS_SKIP_SIGNATURE", "false").lower()
