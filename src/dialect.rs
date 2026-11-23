@@ -20,16 +20,19 @@
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
 use datafusion::logical_expr::expr::ScalarFunction;
+use datafusion::logical_expr::logical_plan::DescribeTable;
 use datafusion::logical_expr::utils::{expand_qualified_wildcard, expand_wildcard};
 use datafusion::logical_expr::{Expr as LogicalExpr, LogicalPlan};
 use datafusion::prelude::{DataFrame, SessionContext};
 use datafusion::sql::parser::{CopyToSource, Statement as DFStatement};
 use datafusion::sql::sqlparser::ast::{
-    visit_expressions_mut, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Value,
+    visit_expressions_mut, DescribeAlias, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
+    ObjectName, Statement as SqlStatement, Value,
 };
 use datafusion::sql::sqlparser::dialect::{dialect_from_str, Dialect, GenericDialect};
 use datafusion::sql::sqlparser::parser::Parser;
@@ -228,6 +231,21 @@ fn reset_chowder_option(ctx: &SessionContext, plan: LogicalPlan) -> DFResult<Log
 /// Keep this boundary separate from `execute_logical_plan`, which can execute DDL/DML side
 /// effects: planning a CTAS must not create its table or repeat the statement's side effects.
 async fn build_plan(ctx: &SessionContext, stmt: DFStatement) -> DFResult<LogicalPlan> {
+    // DataFusion's DESCRIBE query snapshots the schema during SQL planning and
+    // discards the input plan. Keep the query until Chowder's rewrites have run.
+    let (stmt, describe_query) = match stmt {
+        DFStatement::Statement(statement) => match *statement {
+            SqlStatement::Explain {
+                describe_alias: DescribeAlias::Describe | DescribeAlias::Desc,
+                statement,
+                ..
+            } if matches!(statement.as_ref(), SqlStatement::Query(_)) => {
+                (DFStatement::Statement(statement), true)
+            }
+            statement => (DFStatement::Statement(Box::new(statement)), false),
+        },
+        stmt => (stmt, false),
+    };
     let state = ctx.state();
     let plan = state.statement_to_plan(stmt).await?;
     // Logical pass (UNoptimized plan, before projection pushdown): lower `neighbors()`'s mandatory
@@ -236,7 +254,14 @@ async fn build_plan(ctx: &SessionContext, stmt: DFStatement) -> DFResult<Logical
     // referenced so pushdown keeps them on the scan for `KnnGraphExec` to nest. A no-op for every
     // non-`neighbors` query. Then establish self-kNN relation boundaries before
     // the analyzer/optimizer can treat the placeholders as row-local functions.
-    crate::knn::lower_self_knn(expand_neighbors_projection(plan)?)
+    let plan = crate::knn::lower_self_knn(expand_neighbors_projection(plan)?)?;
+    if describe_query {
+        return Ok(LogicalPlan::DescribeTable(DescribeTable {
+            schema: Arc::new(plan.schema().as_arrow().clone()),
+            output_schema: Arc::new(LogicalPlan::describe_schema().try_into()?),
+        }));
+    }
+    Ok(plan)
 }
 
 fn is_neighbors_function(function: &ScalarFunction) -> bool {
@@ -312,28 +337,27 @@ fn neighbors_nest_columns(proj: &LogicalExpr, input: &LogicalPlan) -> DFResult<V
 /// reach — a JOIN condition with ambiguous relation ownership. Scalar subqueries recurse
 /// through `map_subqueries`.
 fn expand_neighbors_projection(plan: LogicalPlan) -> DFResult<LogicalPlan> {
-    plan.transform_up(|node| {
-        // Recurse the whole pass into any subquery plans nested in this node's exprs (scalar / IN /
-        // EXISTS): a `*`/`(cols)` there lowers against the SUBQUERY's schema, bottom-up within it, so
-        // `neighbors()` composes inside a subquery just as it does in the main query.
-        let subq = node.map_subqueries(|p| expand_neighbors_projection(p).map(Transformed::yes))?;
-        let subq_changed = subq.transformed;
-        let node = subq.data;
+    expand_neighbors_in_plan(plan).map(|result| result.data)
+}
 
-        // Single-input only — a join's two schemas make `*` genuinely ambiguous, so it's rejected
-        // there (that's an ill-defined query, not an incompleteness).
-        if node.inputs().len() != 1 {
-            for e in node.expressions() {
-                reject_unexpanded_neighbors(&e)?;
-            }
-            return if subq_changed {
-                Ok(Transformed::yes(node.recompute_schema()?))
-            } else {
-                Ok(Transformed::no(node))
-            };
+fn expand_neighbors_in_plan(plan: LogicalPlan) -> DFResult<Transformed<LogicalPlan>> {
+    // Track input changes explicitly so parents such as UNNEST can refresh their
+    // schemas even when they contain no neighbors() call themselves.
+    let children = plan.map_children(expand_neighbors_in_plan)?;
+    let subqueries = children.data.map_subqueries(expand_neighbors_in_plan)?;
+    let input_changed = children.transformed || subqueries.transformed;
+    let node = subqueries.data;
+
+    // Single-input only — a join's two schemas make `*` genuinely ambiguous, so it's rejected
+    // there (that's an ill-defined query, not an incompleteness).
+    let mapped = if node.inputs().len() != 1 {
+        for e in node.expressions() {
+            reject_unexpanded_neighbors(&e)?;
         }
+        Transformed::no(node)
+    } else {
         let input = node.inputs()[0].clone();
-        let mapped = node.map_expressions(|e| {
+        node.map_expressions(|e| {
             let original_name = e.name_for_alias()?;
             let t = expand_neighbors_in_expr(e, &input)?;
             if t.transformed {
@@ -342,16 +366,13 @@ fn expand_neighbors_projection(plan: LogicalPlan) -> DFResult<LogicalPlan> {
             } else {
                 Ok(t)
             }
-        })?;
-        // Recompute if EITHER this node's own exprs or a nested subquery changed (the subquery's
-        // output type propagates up through this node's schema).
-        if mapped.transformed || subq_changed {
-            Ok(Transformed::yes(mapped.data.recompute_schema()?))
-        } else {
-            Ok(Transformed::no(mapped.data))
-        }
-    })
-    .map(|t| t.data)
+        })?
+    };
+    if mapped.transformed || input_changed {
+        Ok(Transformed::yes(mapped.data.recompute_schema()?))
+    } else {
+        Ok(Transformed::no(mapped.data))
+    }
 }
 
 /// Lower every `neighbors(embedding, k, <projection>)` call inside `expr` to
