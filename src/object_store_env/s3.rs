@@ -24,65 +24,41 @@ fn listing_request(request: &HttpRequest) -> bool {
         })
 }
 
+/// One transport boundary for S3-only response policy. Signed requests retain the
+/// upstream client; unsigned reads additionally use the optional anonymous policy.
 #[derive(Debug, Clone)]
-pub(super) struct AccessProbeConnector(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(super) struct S3Connector {
+    pub anonymous: Option<AnonymousS3Policy>,
+    pub probe: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
 
-impl HttpConnector for AccessProbeConnector {
+impl HttpConnector for S3Connector {
     fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
-        Ok(HttpClient::new(AccessProbeService {
+        Ok(HttpClient::new(S3Service {
             inner: crate::source_io::SourceConnector.connect(options)?,
-            denied: self.0.clone(),
+            anonymous: self.anonymous.clone(),
+            probe: self.probe.clone(),
         }))
     }
 }
 
 #[derive(Debug)]
-struct AccessProbeService {
+struct S3Service {
     inner: HttpClient,
-    denied: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-#[async_trait]
-impl HttpService for AccessProbeService {
-    async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        // The builder also uses this connector for STS/ECS/IMDS credential requests.
-        // Only a denied ListObjectsV2 request permits the object-HEAD fallback.
-        let listing = listing_request(&request);
-        let response = self.inner.execute(request).await?;
-        if listing && response.status() == StatusCode::FORBIDDEN {
-            self.denied
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        Ok(response)
-    }
+    anonymous: Option<AnonymousS3Policy>,
+    probe: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct AnonymousS3Connector {
+pub(super) struct AnonymousS3Policy {
     pub bucket: String,
     pub initial_region: String,
     pub discover_region: bool,
     pub forced: bool,
     pub reader: String,
-    pub probe: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl HttpConnector for AnonymousS3Connector {
-    fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
-        Ok(HttpClient::new(AnonymousS3Service {
-            inner: crate::source_io::SourceConnector.connect(options)?,
-            policy: self.clone(),
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct AnonymousS3Service {
-    inner: HttpClient,
-    policy: AnonymousS3Connector,
-}
-
-impl AnonymousS3Connector {
+impl AnonymousS3Policy {
     fn key(&self) -> RegionKey {
         (self.bucket.clone(), self.initial_region.clone())
     }
@@ -187,49 +163,58 @@ fn regional_request(request: &mut HttpRequest, region: &str, bucket: &str) -> bo
 }
 
 #[async_trait]
-impl HttpService for AnonymousS3Service {
+impl HttpService for S3Service {
     async fn call(&self, mut request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        // Credential requests use this connector too. Only ListObjectsV2 denials
+        // authorize the directory probe's HEAD fallback.
         let listing = listing_request(&request);
         let unsigned_read = !request.headers().contains_key(AUTHORIZATION)
             && matches!(*request.method(), Method::GET | Method::HEAD);
-        if !unsigned_read {
-            return self.inner.execute(request).await;
-        }
-        if let Some(region) = self.policy.region() {
-            regional_request(&mut request, &region, &self.policy.bucket);
-        }
-        let mut retry = read_request(&request);
-        let mut response = self.inner.execute(request).await?;
-        if self.policy.discover_region
-            && matches!(
-                response.status(),
-                StatusCode::MOVED_PERMANENTLY | StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN
-            )
-        {
-            if let Some(region) = response
-                .headers()
-                .get("x-amz-bucket-region")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
+        let anonymous = self.anonymous.as_ref().filter(|_| unsigned_read);
+        let response = if let Some(policy) = anonymous {
+            if let Some(region) = policy.region() {
+                regional_request(&mut request, &region, &policy.bucket);
+            }
+            let mut retry = read_request(&request);
+            let mut response = self.inner.execute(request).await?;
+            if policy.discover_region
+                && matches!(
+                    response.status(),
+                    StatusCode::MOVED_PERMANENTLY | StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN
+                )
             {
-                let previous = retry.uri().clone();
-                if regional_request(&mut retry, &region, &self.policy.bucket)
-                    && *retry.uri() != previous
+                if let Some(region) = response
+                    .headers()
+                    .get("x-amz-bucket-region")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
                 {
-                    // A 403 region hint is addressing information, not proof that the object
-                    // is private. Retry the object itself without requiring ListBucket access.
-                    self.policy.remember(&region);
-                    response = self.inner.execute(retry).await?;
+                    let previous = retry.uri().clone();
+                    if regional_request(&mut retry, &region, &policy.bucket)
+                        && *retry.uri() != previous
+                    {
+                        // A 403 region hint is addressing information, not evidence
+                        // that an object is private. Retry without requiring ListBucket.
+                        policy.remember(&region);
+                        response = self.inner.execute(retry).await?;
+                    }
                 }
             }
-        }
+            response
+        } else {
+            self.inner.execute(request).await?
+        };
+        // Observe only the final response: a regional retry may have recovered
+        // from an initial 403. Signed responses are returned unchanged.
         if response.status() == StatusCode::FORBIDDEN {
-            if let Some(probe) = self.policy.probe.as_ref().filter(|_| listing) {
+            if let Some(probe) = self.probe.as_ref().filter(|_| listing) {
                 probe.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            return Err(self.policy.denied());
+            if let Some(policy) = anonymous {
+                return Err(policy.denied());
+            }
         }
-        // In particular, keep 404/NoSuchBucket and transient provider failures unchanged.
+        // Preserve 404/NoSuchBucket and transient provider failures.
         Ok(response)
     }
 }
@@ -267,14 +252,13 @@ mod tests {
         }
     }
 
-    fn policy(bucket: &str) -> AnonymousS3Connector {
-        AnonymousS3Connector {
+    fn policy(bucket: &str) -> AnonymousS3Policy {
+        AnonymousS3Policy {
             bucket: bucket.into(),
             initial_region: "us-east-1".into(),
             discover_region: true,
             forced: false,
             reader: "read_images".into(),
-            probe: None,
         }
     }
 
@@ -282,12 +266,13 @@ mod tests {
     async fn access_probe_preserves_response_and_records_only_forbidden() {
         for status in [StatusCode::FORBIDDEN, StatusCode::SERVICE_UNAVAILABLE] {
             let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let service = AccessProbeService {
+            let service = S3Service {
                 inner: HttpClient::new(Peer {
                     requests: Arc::new(Mutex::new(Vec::new())),
                     status,
                 }),
-                denied: denied.clone(),
+                anonymous: None,
+                probe: Some(denied.clone()),
             };
             let mut req = request("https://s3.us-east-1.amazonaws.com/bucket?list-type=2");
             *req.method_mut() = Method::GET;
@@ -321,12 +306,13 @@ mod tests {
             ),
         ] {
             let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let service = AccessProbeService {
+            let service = S3Service {
                 inner: HttpClient::new(Peer {
                     requests: Arc::new(Mutex::new(Vec::new())),
                     status: StatusCode::FORBIDDEN,
                 }),
-                denied: denied.clone(),
+                anonymous: None,
+                probe: Some(denied.clone()),
             };
             let mut req = request(uri);
             *req.method_mut() = method;
@@ -360,13 +346,13 @@ mod tests {
             let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut policy = policy("anonymous-probe");
             policy.discover_region = false;
-            policy.probe = Some(denied.clone());
-            let service = AnonymousS3Service {
+            let service = S3Service {
                 inner: HttpClient::new(Peer {
                     requests: Arc::new(Mutex::new(Vec::new())),
                     status: StatusCode::FORBIDDEN,
                 }),
-                policy,
+                anonymous: Some(policy),
+                probe: Some(denied.clone()),
             };
             let mut req = request(uri);
             *req.method_mut() = method;
@@ -397,21 +383,25 @@ mod tests {
         .enumerate()
         {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let service = AnonymousS3Service {
+            let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let service = S3Service {
                 inner: HttpClient::new(Peer {
                     requests: calls.clone(),
                     status,
                 }),
-                policy: policy(&format!("region-unit-{index}")),
+                anonymous: Some(policy(&format!("region-unit-{index}"))),
+                probe: Some(denied.clone()),
             };
-            let uri = "https://s3.us-east-1.amazonaws.com/bucket/key%20name?versionId=123";
-            assert!(service
-                .call(request(uri))
-                .await
-                .unwrap()
-                .status()
-                .is_success());
-            service.call(request(uri)).await.unwrap();
+            let uri = "https://s3.us-east-1.amazonaws.com/bucket?list-type=2&prefix=key%20name";
+            for _ in 0..2 {
+                let mut req = request(uri);
+                *req.method_mut() = Method::GET;
+                assert!(service.call(req).await.unwrap().status().is_success());
+            }
+            assert!(
+                !denied.load(std::sync::atomic::Ordering::Relaxed),
+                "a recovered region redirect must not count as an access denial"
+            );
             let calls = calls.lock().unwrap();
             assert_eq!(calls.len(), 3);
             assert_eq!(calls[0], uri);
@@ -425,15 +415,21 @@ mod tests {
         for signed in [false, true] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let mut policy = policy("custom-unit");
-            policy.discover_region = false;
-            let service = AnonymousS3Service {
+            policy.discover_region = signed;
+            let service = S3Service {
                 inner: HttpClient::new(Peer {
                     requests: calls.clone(),
                     status: StatusCode::MOVED_PERMANENTLY,
                 }),
-                policy,
+                anonymous: Some(policy),
+                probe: None,
             };
-            let mut req = request("http://localhost:9000/bucket/key");
+            let uri = if signed {
+                "https://s3.us-east-1.amazonaws.com/bucket/key"
+            } else {
+                "http://localhost:9000/bucket/key"
+            };
+            let mut req = request(uri);
             if signed {
                 req.headers_mut()
                     .insert(AUTHORIZATION, "signed".parse().unwrap());
@@ -443,6 +439,7 @@ mod tests {
                 StatusCode::MOVED_PERMANENTLY
             );
             assert_eq!(calls.lock().unwrap().len(), 1);
+            assert_eq!(calls.lock().unwrap()[0], uri);
         }
     }
 

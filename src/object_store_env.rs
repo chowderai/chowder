@@ -90,9 +90,6 @@ pub(crate) fn build_object_store_with_probe(
                 .with_url(authority)
                 .with_http_connector(crate::source_io::SourceConnector)
                 .with_retry(interactive_retry());
-            if let Some(denied) = &denied {
-                builder = builder.with_http_connector(s3::AccessProbeConnector(denied.clone()));
-            }
             for (key, value) in config {
                 if key.starts_with("chowder_s3_") {
                     continue;
@@ -102,7 +99,7 @@ pub(crate) fn build_object_store_with_probe(
                     .map_err(|error| PyValueError::new_err(format!("S3 config key: {error}")))?;
                 builder = builder.with_config(key, value);
             }
-            if builder
+            let anonymous = if builder
                 .get_config_value(&AmazonS3ConfigKey::SkipSignature)
                 .as_deref()
                 .is_some_and(|value| {
@@ -110,8 +107,7 @@ pub(crate) fn build_object_store_with_probe(
                         value.to_ascii_lowercase().as_str(),
                         "true" | "1" | "on" | "yes" | "y"
                     )
-                })
-            {
+                }) {
                 use object_store::{aws::AwsCredential, StaticCredentialProvider};
                 let region = builder
                     .get_config_value(&AmazonS3ConfigKey::Region)
@@ -123,24 +119,32 @@ pub(crate) fn build_object_store_with_probe(
                         .get_config_value(&AmazonS3ConfigKey::S3Endpoint)
                         .is_some();
                 // Ignore even partial/stale environment credentials when signing is disabled.
-                builder = builder
-                    .with_credentials(Arc::new(StaticCredentialProvider::new(AwsCredential {
+                builder = builder.with_credentials(Arc::new(StaticCredentialProvider::new(
+                    AwsCredential {
                         key_id: String::new(),
                         secret_key: String::new(),
                         token: None,
-                    })))
-                    .with_http_connector(s3::AnonymousS3Connector {
-                        probe: denied,
-                        bucket: authority.trim_start_matches("s3://").to_owned(),
-                        initial_region: region,
-                        discover_region: !custom_endpoint,
-                        forced: config.get("chowder_s3_anonymous").map(String::as_str)
-                            != Some("fallback"),
-                        reader: config
-                            .get("chowder_s3_reader")
-                            .cloned()
-                            .unwrap_or_else(|| "S3 source".into()),
-                    });
+                    },
+                )));
+                Some(s3::AnonymousS3Policy {
+                    bucket: authority.trim_start_matches("s3://").to_owned(),
+                    initial_region: region,
+                    discover_region: !custom_endpoint,
+                    forced: config.get("chowder_s3_anonymous").map(String::as_str)
+                        != Some("fallback"),
+                    reader: config
+                        .get("chowder_s3_reader")
+                        .cloned()
+                        .unwrap_or_else(|| "S3 source".into()),
+                })
+            } else {
+                None
+            };
+            if anonymous.is_some() || denied.is_some() {
+                builder = builder.with_http_connector(s3::S3Connector {
+                    anonymous,
+                    probe: denied,
+                });
             }
             Arc::new(builder.build().map_err(store_err)?)
         }

@@ -152,8 +152,9 @@ def test_missing_credentials_are_retried_next_query(clean_aws, monkeypatch):
         assert _backends._aws_config() == {}
 
 
-def test_new_profile_file_invalidates_negative_lookup(clean_aws, monkeypatch, tmp_path):
-    monkeypatch.setattr(_s3, "_execution_id", lambda: 1)
+def test_new_profile_file_is_visible_on_next_query(clean_aws, monkeypatch, tmp_path):
+    execution = [1]
+    monkeypatch.setattr(_s3, "_execution_id", lambda: execution[0])
     calls = []
 
     def lookup():
@@ -163,6 +164,9 @@ def test_new_profile_file_invalidates_negative_lookup(clean_aws, monkeypatch, tm
     access = _s3.S3Access()
     access.credentials(lookup)
     (tmp_path / "credentials").write_text("[default]\n")
+    access.credentials(lookup)
+    assert len(calls) == 1
+    execution[0] = 2
     access.credentials(lookup)
     assert len(calls) == 2
 

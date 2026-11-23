@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from pathlib import Path
 
 _log = logging.getLogger(__name__)
 _CONTEXT: ContextVar[tuple[S3Access, str] | None] = ContextVar("chowder_s3_access", default=None)
@@ -21,7 +18,7 @@ class S3Access:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._missing: OrderedDict[tuple[int, str], dict[str, str] | None] = OrderedDict()
+        self._missing: OrderedDict[int, dict[str, str] | None] = OrderedDict()
         self._logged: set[tuple[str, str]] = set()
 
     @contextmanager
@@ -33,24 +30,9 @@ class S3Access:
             _CONTEXT.reset(token)
 
     def credentials(self, lookup: Callable[[], dict[str, str] | None]) -> dict[str, str] | None:
-        settings: list[object] = []
-        settings.extend(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_")))
-        for variable, default in [
-            ("AWS_CONFIG_FILE", "~/.aws/config"),
-            ("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"),
-        ]:
-            path = Path(os.environ.get(variable, default)).expanduser()
-            try:
-                stat = path.stat()
-                settings.append((str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino))
-            except FileNotFoundError:
-                settings.append((str(path), None))
-        execution = _execution_id()
-        key = (
-            (execution, hashlib.sha256(repr(settings).encode()).hexdigest())
-            if execution is not None
-            else None
-        )
+        # One query observes one missing-credential result. New queries always retry,
+        # so there is no cross-query cache to invalidate with environment/file fingerprints.
+        key = _execution_id()
         if key is not None:
             with self._lock:
                 if key in self._missing:
