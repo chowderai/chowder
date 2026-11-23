@@ -192,6 +192,7 @@ class SourceRegistry:
 def _aws_creds_from_botocore() -> dict[str, str] | None:
     """Resolve AWS credentials through botocore, including profiles and SSO.
 
+    object_store does not load shared AWS profiles; botocore bridges that gap.
     Return object_store config. A missing chain returns anonymous config with
     the configured region, or None without a region; provider errors propagate.
     """
@@ -649,7 +650,7 @@ def _build_object_store_provider(
     # by normalizing it to object_store's native `abfss://container@account…` form. ``to_source``
     # maps each object's URI back to the user's form for the ``source`` column.
     glob, to_source = _normalize_azure_uri(glob)
-    # Resolve once during planning to avoid repeated credential lookups while streaming.
+    # Resolve once during planning; anonymous S3 config prevents a second IMDS lookup during reads.
     config = _resolve_remote_config(glob)
     from chowder.arrow._source_kinds import DOCUMENT_EXTS
 

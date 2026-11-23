@@ -1,4 +1,4 @@
-"""Query-scoped S3 credential lookup and anonymous-access logging."""
+"""Client-owned S3 credential lookup state, never forwarded to compute servers."""
 
 from __future__ import annotations
 

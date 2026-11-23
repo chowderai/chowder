@@ -107,7 +107,7 @@ impl AnonymousS3Policy {
     }
 }
 
-// Unsigned GET/HEAD requests can be replayed: they have no body or host-bound signature.
+// Only GET/HEAD reads are replayable here because the SDK sends them with empty bodies.
 fn read_request(request: &HttpRequest) -> HttpRequest {
     let mut copy = HttpRequest::new(HttpRequestBody::empty());
     *copy.method_mut() = request.method().clone();
@@ -166,6 +166,8 @@ impl HttpService for S3Service {
         // The SDK also sends credential requests here. Only ListObjectsV2 denials
         // enable the directory probe's HEAD fallback.
         let listing = listing_request(&request);
+        // Never replay signed requests across hosts: signatures are host-bound,
+        // and authorization headers must stay with their intended endpoint.
         let unsigned_read = !request.headers().contains_key(AUTHORIZATION)
             && matches!(*request.method(), Method::GET | Method::HEAD);
         let anonymous = self.anonymous.as_ref().filter(|_| unsigned_read);
