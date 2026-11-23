@@ -105,8 +105,7 @@ fn missing_or_denied(error: &object_store::Error) -> bool {
     ) {
         return true;
     }
-    // Anonymous denial diagnostics travel through the HTTP client's error chain.
-    // Inspect the typed PermissionDenied cause, never provider-specific strings.
+    // Anonymous HTTP denials retain a typed PermissionDenied cause.
     let mut cause = std::error::Error::source(error);
     while let Some(error) = cause {
         if let Some(error) = error.downcast_ref::<std::io::Error>() {
@@ -216,16 +215,10 @@ impl RemoteSource {
         })
     }
 
-    /// Whether `glob` names an object-store DIRECTORY — a key prefix with ≥1 child. Object stores
-    /// have no real directories, so a prefix IS a directory iff something lives under it: one `list`
-    /// of `<key>/` (the trailing slash lists CHILDREN, not string-prefix siblings), bounded to the
-    /// first key. This is the object-store analog of `HfFileSystem.isdir` / a filesystem `is_dir`,
-    /// so the Python bare-directory recursion (`read_documents('s3://b/dir/')`) can tell a folder
-    /// (→ recursive read) from a single object (→ HEAD) by a real STAT, never a name heuristic. The
-    /// bucket root (empty key) is always a directory. If S3 denies listing, a successful HEAD
-    /// still allows GetObject-only public access. A listed directory takes precedence over an
-    /// object at the same key, preserving object-store prefix semantics.
-    /// No parse; the GIL is released for the wait.
+    /// Detect a directory by listing its children; bucket roots are always directories.
+    ///
+    /// Listed children take precedence over an object at the same key. For S3 paths
+    /// without a trailing slash, a denied LIST can fall back to HEAD for GetObject-only access.
     #[staticmethod]
     #[pyo3(signature = (glob, config=None))]
     fn is_dir(
@@ -249,8 +242,7 @@ impl RemoteSource {
                 Some(Err(error))
                     if literal_s3 && denied.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
-                    // A missing or denied marker cannot explain the listing denial.
-                    // Transient HEAD failures are distinct and must remain visible.
+                    // A missing or denied marker must not replace the directory's listing error.
                     match store.head(&prefix).await {
                         Ok(_) => Ok(false),
                         Err(head) if missing_or_denied(&head) => Err(store_err(error)),

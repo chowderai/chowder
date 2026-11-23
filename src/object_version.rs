@@ -100,8 +100,7 @@ enum SourceReads {
     LocalFile,
     /// Remote format readers supply their own GetOptions; validate each response.
     Requested,
-    /// Current-object access need not grant permission to read specific S3 versions.
-    /// Expose a strong ETag identity instead when one is available.
+    /// Use strong ETags for anonymous current-object discovery.
     CurrentObject,
     /// Upstream helpers without base GetOptions inherit this listed identity.
     Pinned(ObjectMeta),
@@ -122,11 +121,9 @@ pub(crate) fn source_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> 
     })
 }
 
-/// Anonymous S3 current-object discovery uses GetObject permissions, not
-/// GetObjectVersion. Select the strong ETag before metadata reaches readers and
-/// caches, so requests and response validation agree on the same identity.
-/// Explicit version requests are still honored; without a strong ETag we retain
-/// the version rather than silently weakening change detection.
+/// Use strong ETags for anonymous S3 current objects to avoid requiring GetObjectVersion.
+/// Select the identity before metadata reaches readers and caches. Explicit version
+/// requests and objects without strong ETags retain version semantics.
 pub(crate) fn current_object_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> {
     Arc::new(SourceStore {
         inner,

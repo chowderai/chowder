@@ -589,8 +589,7 @@ def test_nested_ai_pipeline_replenishes_before_upstream_eof(tmp_path, monkeypatc
     def gate(kind, request):
         prompt = _message_content(request)
         document = _extract_document(prompt)
-        # Both Boolean and text inference request logprobs for confidence.
-        # Identify these two logical stages by their distinct questions.
+        # Both stages request logprobs, so that flag cannot identify the pipeline stage.
         if "keep?" in prompt and document == "row-11":
             upstream_tail.set()
             if not release.wait(5):

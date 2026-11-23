@@ -1,5 +1,4 @@
-//! Anonymous S3 reads retain upstream signing, retries, and source range validation.
-//! Only unsigned GET/HEAD requests may change regional endpoints, once per operation.
+//! S3 response policy layered over the shared source HTTP client.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -24,8 +23,6 @@ fn listing_request(request: &HttpRequest) -> bool {
         })
 }
 
-/// One transport boundary for S3-only response policy. Signed requests retain the
-/// upstream client; unsigned reads additionally use the optional anonymous policy.
 #[derive(Debug, Clone)]
 pub(super) struct S3Connector {
     pub anonymous: Option<AnonymousS3Policy>,
@@ -78,7 +75,6 @@ impl AnonymousS3Policy {
 
     fn remember(&self, region: &str) {
         let mut regions = REGIONS.get_or_init(Default::default).lock().unwrap();
-        // Bound process-wide addressing metadata; no credentials or negative results are cached.
         if regions.len() >= 256 {
             regions.clear();
         }
@@ -111,8 +107,7 @@ impl AnonymousS3Policy {
     }
 }
 
-// GET (including ListObjects) and HEAD have empty bodies. Rebuild only these unsigned requests;
-// copying a signed request to another host would invalidate its signature and leak credentials.
+// Unsigned GET/HEAD requests can be replayed: they have no body or host-bound signature.
 fn read_request(request: &HttpRequest) -> HttpRequest {
     let mut copy = HttpRequest::new(HttpRequestBody::empty());
     *copy.method_mut() = request.method().clone();
@@ -144,8 +139,7 @@ fn regional_request(request: &mut HttpRequest, region: &str, bucket: &str) -> bo
     } else {
         return false;
     };
-    // Bucket names can themselves contain "s3." or ".s3.". Use the configured bucket,
-    // checking virtual hosting before the service-host spelling.
+    // Match the configured bucket first: bucket names can themselves contain "s3.".
     let virtual_hosted = host.starts_with(&format!("{bucket}.s3."));
     if !virtual_hosted && !host.starts_with("s3.") {
         return false;
@@ -169,8 +163,8 @@ fn regional_request(request: &mut HttpRequest, region: &str, bucket: &str) -> bo
 #[async_trait]
 impl HttpService for S3Service {
     async fn call(&self, mut request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        // Credential requests use this connector too. Only ListObjectsV2 denials
-        // authorize the directory probe's HEAD fallback.
+        // The SDK also sends credential requests here. Only ListObjectsV2 denials
+        // enable the directory probe's HEAD fallback.
         let listing = listing_request(&request);
         let unsigned_read = !request.headers().contains_key(AUTHORIZATION)
             && matches!(*request.method(), Method::GET | Method::HEAD);
@@ -197,8 +191,7 @@ impl HttpService for S3Service {
                     if regional_request(&mut retry, &region, &policy.bucket)
                         && *retry.uri() != previous
                     {
-                        // A 403 region hint is addressing information, not evidence
-                        // that an object is private. Retry without requiring ListBucket.
+                        // A 403 can carry a region redirect even for a public object.
                         policy.remember(&region);
                         response = self.inner.execute(retry).await?;
                     }
@@ -208,8 +201,7 @@ impl HttpService for S3Service {
         } else {
             self.inner.execute(request).await?
         };
-        // Observe only the final response: a regional retry may have recovered
-        // from an initial 403. Signed responses are returned unchanged.
+        // A successful region retry must not be recorded as a denied listing.
         if response.status() == StatusCode::FORBIDDEN {
             if let Some(probe) = self.probe.as_ref().filter(|_| listing) {
                 probe.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -218,7 +210,6 @@ impl HttpService for S3Service {
                 return Err(policy.denied());
             }
         }
-        // Preserve 404/NoSuchBucket and transient provider failures.
         Ok(response)
     }
 }

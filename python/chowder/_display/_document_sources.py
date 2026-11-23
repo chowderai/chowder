@@ -24,8 +24,7 @@ def _preview_remote_config(source: str) -> dict[str, str]:
         return _resolve_remote_config(source)
     except (BotoCoreError, ClientError, ValueError) as error:
         # Expired SSO sessions and failed credential refreshes are preview failures as well.
-        # Invalid boolean values are configuration errors; retain the safe,
-        # key-specific explanation without copying arbitrary provider messages.
+        # Only Chowder's configuration messages are safe to include in preview errors.
         detail = f": {error}" if isinstance(error, _S3ConfigurationError) else ""
         raise OSError(f"remote source credentials unavailable{detail}") from error
 

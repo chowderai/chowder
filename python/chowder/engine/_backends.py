@@ -190,20 +190,14 @@ class SourceRegistry:
 
 
 def _aws_creds_from_botocore() -> dict[str, str] | None:
-    """The active AWS credentials via botocore's full provider chain — env → ``~/.aws`` profile →
-    SSO → ECS → IMDS — as **object_store config keys** (``aws_access_key_id`` …). A missing chain
-    returns unsigned config with the profile region, or ``None`` if no region is configured.
+    """Resolve AWS credentials through botocore, including profiles and SSO.
 
-    object_store (chowder's remote-I/O stack) reads creds from **env vars + IMDS only** — not
-    ``~/.aws/credentials`` — so a user's ``aws configure`` profile is invisible to it (the gap
-    DuckDB's ``aws`` extension closes via the AWS SDK chain). botocore is that same chain; the keys
-    here are handed to object_store's builder verbatim. Raises ``ModuleNotFoundError`` if botocore
-    isn't installed."""
+    Return object_store config. A missing chain returns anonymous config with
+    the configured region, or None without a region; provider errors propagate.
+    """
     import botocore.session  # type: ignore[import-untyped]
 
     session = botocore.session.Session()
-    # Only an unavailable IMDS endpoint means "no instance credentials". Other provider
-    # failures (SSO, assume-role, credential_process, partial credentials) must stay actionable.
     from botocore.exceptions import (  # type: ignore[import-untyped]
         ConnectTimeoutError,
         EndpointConnectionError,
@@ -211,6 +205,7 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
         ReadTimeoutError,
     )
 
+    # Allow fallback for unavailable IMDS; preserve actionable profile/SSO errors.
     for provider in session.get_component("credential_provider").providers:
         if provider.METHOD == "iam-role":
             load = provider.load
@@ -231,7 +226,6 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
     region = session.get_config_variable("region")
     if creds is None:
         region = os.environ.get("AWS_REGION") or region
-        # Region selection is useful even when the chain found no credentials.
         return (
             {
                 "aws_skip_signature": "true",
@@ -254,19 +248,10 @@ def _aws_creds_from_botocore() -> dict[str, str] | None:
 
 
 def _resolve_remote_config(glob: str) -> dict[str, str]:
-    """Resolve object_store credential config for a remote glob, the way the AWS/Azure CLIs and
-    DuckDB do — returned EXPLICITLY for the store builder (never written to ``os.environ``), fresh
-    per build (no process-global state) so a refreshed token propagates. Empty dict = object_store's
-    ``from_env`` resolves it natively.
+    """Resolve per-source credentials without mutating ``os.environ``.
 
-    Per-backend, by *who can resolve what* (object_store reads env creds for all; the CLI/profile
-    login differs):
-    - ``s3://`` — botocore bridges the profile/SSO chain; a missing credential result selects
-      unsigned access, while provider failures remain errors. See :func:`_aws_config`.
-    - ``az://`` etc. — object_store uses ``az login`` only with ``azure_use_azure_cli``, flipped on
-      when the CLI is present. See :func:`_azure_config`.
-    - ``gs://`` — object_store reads gcloud ADC (well-known file + GOOGLE_*) natively → empty.
-    - ``http(s)`` / local — no creds."""
+    An empty config delegates credential resolution to object_store.
+    """
     if glob.startswith("s3://"):
         from chowder.engine._s3 import current
 
@@ -290,7 +275,7 @@ def _resolve_remote_config(glob: str) -> dict[str, str]:
 
 
 class _S3ConfigurationError(ValueError):
-    """A safe, key-specific S3 configuration explanation for acquisition errors."""
+    """S3 configuration error whose message is safe for source previews."""
 
 
 def _aws_config() -> dict[str, str]:
@@ -310,8 +295,7 @@ def _aws_config() -> dict[str, str]:
         config = {"aws_skip_signature": "true", "chowder_s3_anonymous": "forced"}
         region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
         if not region:
-            # Read only addressing settings. Forced unsigned access must not discover or
-            # refresh credentials, or require an otherwise usable credential profile.
+            # Resolve only the region so forced anonymous access bypasses credential discovery.
             try:
                 import botocore.session
                 from botocore.exceptions import BotoCoreError
@@ -665,9 +649,7 @@ def _build_object_store_provider(
     # by normalizing it to object_store's native `abfss://container@account…` form. ``to_source``
     # maps each object's URI back to the user's form for the ``source`` column.
     glob, to_source = _normalize_azure_uri(glob)
-    # Resolve credentials at plan time: profiles/SSO reach the native store, while a missing
-    # result explicitly selects anonymous access without another native IMDS lookup.
-    # The resolved config is passed EXPLICITLY to the store (no os.environ mutation).
+    # Resolve once during planning to avoid repeated credential lookups while streaming.
     config = _resolve_remote_config(glob)
     from chowder.arrow._source_kinds import DOCUMENT_EXTS
 

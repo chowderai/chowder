@@ -29,14 +29,9 @@ pub(crate) fn store_err(e: object_store::Error) -> PyErr {
     PyIOError::new_err(format!("object-store: {e}"))
 }
 
-/// Retry policy for Chowder's interactive engine: three retries within a bounded window.
-/// The retry window must exceed object_store's 30-second
-/// default whole-request timeout; otherwise one timed-out attempt exhausts a 30-second retry budget
-/// before the configured retries can happen. This is for genuine TRANSIENT failures (S3 `503
-/// SlowDown` throttling, timeouts, etc.); a missing-credentials read does NOT reach here —
-/// credentials are resolved eagerly up front (`engine/_backends._resolve_remote_config`,
-/// botocore's full chain). A true no-creds case explicitly disables signing, so the store
-/// never performs a second IMDS probe.
+/// Retry transient failures up to three times within a bounded window.
+/// The budget exceeds object_store's default 30-second request timeout so a
+/// single timeout does not exhaust it before retries can run.
 fn interactive_retry() -> RetryConfig {
     RetryConfig {
         max_retries: 3,
@@ -56,8 +51,7 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
-/// A directory probe can distinguish a denied S3 LIST from other failures without parsing
-/// object_store's private retry-error strings or modifying signed request/response semantics.
+/// Record S3 listing denials for directory detection.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,
     authority: &str,
@@ -68,7 +62,6 @@ pub(crate) fn build_object_store_with_probe(
     use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
     use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
     use object_store::http::HttpBuilder;
-    // Google/Azure share builder setup; S3 additionally configures anonymous reads below.
     macro_rules! from_env_store {
         ($b:ty, $k:ty) => {{
             let mut builder = <$b>::from_env()

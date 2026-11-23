@@ -1,4 +1,4 @@
-"""Engine-owned S3 lookup policy; never sent to a compute server."""
+"""Query-scoped S3 credential lookup and anonymous-access logging."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _CONTEXT: ContextVar[tuple[S3Access, str] | None] = ContextVar("chowder_s3_acces
 
 
 class S3Access:
-    """Reuse missing credentials within one query, never across queries or after failures."""
+    """Cache credential misses within a query; retry next query and never cache provider errors."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -30,8 +30,6 @@ class S3Access:
             _CONTEXT.reset(token)
 
     def credentials(self, lookup: Callable[[], dict[str, str] | None]) -> dict[str, str] | None:
-        # One query observes one missing-credential result. New queries always retry,
-        # so there is no cross-query cache to invalidate with environment/file fingerprints.
         key = _execution_id()
         if key is not None:
             with self._lock:
@@ -39,7 +37,7 @@ class S3Access:
                     result = self._missing[key]
                     self._missing.move_to_end(key)
                     return None if result is None else dict(result)
-        # Network/provider work must never hold the engine-wide bookkeeping lock.
+        # Provider lookup can block; keep it outside the engine-wide bookkeeping lock.
         result = lookup()
         if key is not None:
             with self._lock:

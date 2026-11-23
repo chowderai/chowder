@@ -1,4 +1,4 @@
-"""S3 signing policy and client-owned unsigned reads, without AWS or model downloads."""
+"""S3 credential policy and source-read integration tests."""
 
 from __future__ import annotations
 
@@ -232,7 +232,7 @@ def test_anonymous_logs_once_per_engine_bucket_and_mode(clean_aws, monkeypatch, 
 
 
 def test_unavailable_imds_total_lookup_is_bounded(clean_aws, monkeypatch):
-    """Exercise botocore's real default token + role timeouts, not a mocked None."""
+    """Exercise botocore's real timeout/retry path."""
     release = threading.Event()
     calls = []
 
@@ -281,7 +281,7 @@ def test_explicit_imds_configuration_is_preserved(clean_aws, monkeypatch):
 
 @pytest.fixture
 def s3_peer(clean_aws, monkeypatch):
-    """A public-object S3 endpoint: no ListBucket permission, with real range responses."""
+    """S3 endpoint with ranged reads and prefix-specific listing permissions."""
     image = io.BytesIO()
     Image.new("RGB", (16, 12), "red").save(image, format="JPEG")
     parquet = io.BytesIO()

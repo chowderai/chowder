@@ -944,7 +944,6 @@ class Engine:
             stores_by_authority.setdefault(authority, store_uri)
 
         for authority, store_uri in sorted(stores_by_authority.items()):
-            # Check credentials per query and authority; only misses within this query are reused.
             if store_uri.startswith("s3://"):
                 readers = [
                     READ_FN_BY_KIND[kind]
@@ -956,8 +955,7 @@ class Engine:
                 ]
                 with self._s3_access.scope(" / ".join(readers) or "S3 source"):
                     config = _resolve_remote_config(store_uri)
-                # The store is shared across readers/queries. Native TVFs supply their own
-                # error context; do not freeze a query's reader label into the cached client.
+                # Reader labels belong to calls; bucket clients are shared across readers/queries.
                 config = {key: value for key, value in config.items() if key != "chowder_s3_reader"}
             else:
                 config = _resolve_remote_config(store_uri)
@@ -1379,9 +1377,7 @@ class Engine:
                     config = {
                         key: value for key, value in config.items() if key != "chowder_s3_reader"
                     }
-                    # Only S3 resolves credential material into this config. Other
-                    # backends may refresh credentials in files outside the environment;
-                    # retain their existing per-registration client construction.
+                    # Other backends can refresh credentials from files the fingerprint omits.
                     if scheme == "s3":
                         store_authority = f"{scheme}://{authority}"
                         fingerprint = _config_fingerprint(config, scheme=scheme)

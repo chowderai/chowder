@@ -2453,7 +2453,6 @@ def test_resolve_remote_config_returns_profile_creds(monkeypatch) -> None:
 
 
 def test_resolve_remote_config_no_creds_disables_signing(monkeypatch) -> None:
-    """No credentials explicitly selects unsigned I/O instead of probing IMDS again."""
     from chowder.engine import _backends
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
