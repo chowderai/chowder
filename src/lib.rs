@@ -51,6 +51,7 @@ mod model_cache;
 mod model_manager;
 mod onnx_session;
 mod similarity;
+mod tabular_source;
 mod text_lines;
 mod text_scan;
 mod text_source;

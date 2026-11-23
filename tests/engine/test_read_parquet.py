@@ -14,6 +14,7 @@ from pathlib import Path
 import chowder
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 
 def _write(path: Path, table: pa.Table, **kw) -> None:
@@ -217,8 +218,10 @@ def test_read_parquet_hf_empty_resolution_is_empty(tmp_path: Path, monkeypatch) 
     assert tbl.num_rows == 0
 
 
+@pytest.mark.parametrize("directory", [False, True])
 def test_read_parquet_orders_multi_file_struct_projection_by_an_unselected_column(
     tmp_path: Path,
+    directory: bool,
 ) -> None:
     """The ``read_json`` sort-pushdown case for Parquet, whose files do carry statistics: two
     files, two struct fields projected, ``ORDER BY`` a column that isn't selected. DataFusion 54.0
@@ -231,11 +234,12 @@ def test_read_parquet_orders_multi_file_struct_projection_by_an_unselected_colum
         pa.table({"fields": [{"route": "embed", "start": "y"}], "message": ["a"]}),
         tmp_path / "2.parquet",
     )
+    source = f"{tmp_path}/" if directory else f"{tmp_path}/*.parquet"
     with chowder.Engine() as engine:
         rows = (
             engine.sql(
                 "SELECT fields.route AS r, fields.start AS s "
-                f"FROM read_parquet('{tmp_path}/*.parquet') ORDER BY message"
+                f"FROM read_parquet('{source}') ORDER BY message"
             )
             .to_arrow_table()
             .to_pylist()

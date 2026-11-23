@@ -12,7 +12,7 @@ use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
@@ -74,7 +74,7 @@ fn literal_f64(expr: &Expr) -> Option<f64> {
 
 /// The SINGLE source-provider builder, shared by every source surface (the `read_*(glob)` table
 /// functions AND the bare-path `FROM '/docs/*.pdf'` schema provider) so a kind's forms can't
-/// diverge. Structured formats retain DataFusion listing tables; text and MCAP have native
+/// diverge. Structured formats use DataFusion file sources; text and MCAP have native
 /// fixed-schema providers; every other kind uses the Python registry's streaming provider.
 ///
 /// Sources are read by the client in every execution mode: a remote engine moves *compute*
@@ -168,8 +168,7 @@ pub(super) fn native_file_format(
 }
 
 /// Build a DataFusion-native tabular source (`read_json` / `read_csv` / `read_parquet`): a
-/// `ListingTable` over `glob` with the `kind`'s `FileFormat` (`JsonFormat` for NDJSON, `CsvFormat`
-/// for header-row CSV, `ParquetFormat` for Parquet). Schema is INFERRED — each JSON key / CSV column
+/// scan using the `kind`'s `FileFormat`. Schema is INFERRED — each JSON key / CSV column
 /// / Parquet column becomes a typed column (json: nested objects/arrays → struct/list columns too;
 /// parquet: the file's own typed schema) — and projection, predicate, and `LIMIT` pushdown all come
 /// from the engine (parquet additionally prunes row groups by its statistics — free predicate
@@ -195,16 +194,14 @@ fn build_native_listing_table(
     glob: &str,
 ) -> DFResult<Arc<dyn TableProvider>> {
     use datafusion::arrow::datatypes::Schema;
-    use datafusion::datasource::listing::{ListingOptions, ListingTable, ListingTableConfig};
+    use datafusion::datasource::listing::ListingOptions;
     use datafusion::datasource::MemTable;
 
     if kind == "text" {
         return build_native_text_table(registry, glob);
     }
 
-    // json / csv share every seam (list → infer → ListingTable); only the FileFormat differs, and
-    // that comes from the one shared `native_file_format` authority. The read-fn name is regular for
-    // both (`read_{kind}`), so it labels errors without a lookup table.
+    // The format factory keeps schema inference and scan decoding consistent.
     let file_format = native_file_format(kind)?;
     let fn_name = format!("read_{kind}");
 
@@ -222,12 +219,11 @@ fn build_native_listing_table(
         return empty_table();
     }
 
-    // `file_extension = ""`: the glob / paths already select the files (and read_json reads both
-    // `.json` and `.jsonl`, which a single-extension filter couldn't match).
+    // Explicit files/globs select their own files. Bare directories get format-specific
+    // discovery below; a global extension filter would change explicit selections and cannot
+    // represent both `.json` and `.jsonl`.
     let options = ListingOptions::new(file_format).with_file_extension("");
-    // The single glob URL to list for a no-match check (non-hf only; hf is already an explicit set).
-    let check_url = check_glob.then(|| urls[0].clone());
-    let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
+    let kind = kind.to_owned();
 
     // A default session state sharing the ctx's RuntimeEnv sees the same object stores a scan would.
     let state = SessionStateBuilder::new()
@@ -237,23 +233,11 @@ fn build_native_listing_table(
     // Spawn onto the inference runtime + block a channel — NOT `block_on` (we're already inside the
     // query runtime's, and nesting would panic). For a glob we LIST first: a glob matching no files
     // yields an empty result (0 rows, SQL convention — never an "inference failed" error), and only a
-    // non-empty match runs `infer_schema` (so an invalid-JSON error still surfaces — read_json reads
-    // valid JSON). `infer_schema` consumes the config and returns it with the resolved schema.
+    // non-empty match runs schema inference, preserving errors from invalid matching data.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
-        let out: DFResult<Option<ListingTableConfig>> = async {
-            if let Some(url) = check_url {
-                let store = state.runtime_env().object_store(url.object_store())?;
-                let mut files = url.list_all_files(&state, store.as_ref(), "").await?;
-                if files.next().await.transpose()?.is_none() {
-                    return Ok(None);
-                }
-                drop(files);
-            }
-            Ok(Some(config.infer_schema(&state).await?))
-        }
-        .await;
+        let out = infer_native_tabular_table(&state, &kind, urls, check_glob, options).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -281,9 +265,161 @@ fn build_native_listing_table(
         .map_err(|e| exec_datafusion_err!("{fn_name}: reading {glob:?} failed: {e}"))?;
 
     match inferred {
-        Some(config) => Ok(Arc::new(ListingTable::try_new(config)?)),
+        Some(table) => Ok(table),
         None => empty_table(),
     }
+}
+
+struct SelectedTabularSource {
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    // A discovery snapshot is shared by schema inference and physical scan planning.
+    files: Option<Vec<object_store::ObjectMeta>>,
+}
+
+async fn infer_native_tabular_table(
+    state: &datafusion::execution::SessionState,
+    kind: &str,
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    check_glob: bool,
+    options: datafusion::datasource::listing::ListingOptions,
+) -> DFResult<Option<Arc<dyn TableProvider>>> {
+    use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
+
+    let selected = if check_glob {
+        filter_native_tabular_directory(state, kind, urls).await?
+    } else {
+        SelectedTabularSource { urls, files: None }
+    };
+    if let Some(mut files) = selected.files {
+        // Match DataFusion's exclusion of empty files from both inference and scans.
+        files.retain(|file| file.size > 0);
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let store = state
+            .runtime_env()
+            .object_store(selected.urls[0].object_store())?;
+        let schema = options.format.infer_schema(state, &store, &files).await?;
+        return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
+            schema,
+            selected.urls[0].object_store(),
+            options.format,
+            files,
+            options.target_partitions,
+        ))));
+    }
+    // Explicit files, globs and HF retain their existing resolution and inference behavior.
+    if check_glob {
+        let url = &selected.urls[0];
+        let store = state.runtime_env().object_store(url.object_store())?;
+        let mut files = url.list_all_files(state, store.as_ref(), "").await?;
+        if files.next().await.transpose()?.is_none() {
+            return Ok(None);
+        }
+    }
+    let config =
+        ListingTableConfig::new_with_multi_paths(selected.urls).with_listing_options(options);
+    Ok(Some(Arc::new(ListingTable::try_new(
+        config.infer_schema(state).await?,
+    )?)))
+}
+
+/// Select extensions only for bare directories, including DataFusion's fallback from a missing
+/// object to a directory prefix. Retain metadata so scans can reuse the selected recursive file set.
+/// Explicit files/globs keep their selection behavior.
+/// HF directories have already been filtered by the Python resolver and do not call this helper.
+async fn filter_native_tabular_directory(
+    state: &datafusion::execution::SessionState,
+    kind: &str,
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+) -> DFResult<SelectedTabularSource> {
+    use datafusion::datasource::listing::ListingTableUrl;
+    use object_store::ObjectStoreExt;
+
+    // Keep directory extensions in sync with Python's _source_kinds.py.
+    let extensions: &[&str] = match kind {
+        "csv" => &["csv"],
+        "json" => &["json", "jsonl"],
+        "parquet" => &["parquet"],
+        other => {
+            return Err(exec_datafusion_err!(
+                "unsupported tabular source kind {other:?}"
+            ))
+        }
+    };
+    let url = &urls[0]; // Non-HF resolution always returns one URL.
+    if url.get_glob().is_some() {
+        return Ok(SelectedTabularSource { urls, files: None });
+    }
+    if !url.is_collection() {
+        let store = state.runtime_env().object_store(url.object_store())?;
+        let metadata = store.head(url.prefix()).await;
+        match metadata {
+            Ok(_) => {
+                // ListingTable refreshes explicit-file metadata on each scan of a saved relation.
+                return Ok(SelectedTabularSource { urls, files: None });
+            }
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let directory_url = if url.is_collection() {
+        url.clone()
+    } else {
+        // Treat the missing object as a directory prefix without bypassing the listing cache.
+        let mut directory = url.get_url().clone();
+        directory
+            .path_segments_mut()
+            .map_err(|_| exec_datafusion_err!("cannot set directory path in {url}"))?
+            .push("");
+        let mut directory = ListingTableUrl::try_new(directory, None)?;
+        if let Some(table_ref) = url.get_table_ref() {
+            directory = directory.with_table_ref(table_ref.clone());
+        }
+        directory
+    };
+    let mut directory_state = state.clone();
+    directory_state
+        .config_mut()
+        .options_mut()
+        .execution
+        .listing_table_ignore_subdirectory = false;
+    let store = state.runtime_env().object_store(url.object_store())?;
+    let mut files = directory_url
+        .list_all_files(&directory_state, store.as_ref(), "")
+        .await?;
+    let mut metadata = Vec::new();
+    while let Some(file) = files.try_next().await? {
+        if !file.location.extension().is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        }) {
+            continue;
+        }
+        let relative = file
+            .location
+            .as_ref()
+            .strip_prefix(url.prefix().as_ref())
+            .unwrap_or_default()
+            .trim_start_matches('/');
+        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        // ListingTable already traversed Hive partition folders, including underscore names.
+        if filename.starts_with('.')
+            || directories
+                .split('/')
+                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
+        {
+            continue;
+        }
+        metadata.push(file);
+    }
+    drop(files);
+    Ok(SelectedTabularSource {
+        urls,
+        files: Some(metadata),
+    })
 }
 
 /// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
@@ -660,6 +796,105 @@ impl SchemaProvider for GlobSchemaProvider {
 mod native_source_url_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn unsupported_tabular_kind_returns_an_error_before_io() {
+        let ctx = datafusion::prelude::SessionContext::new();
+        let error = filter_native_tabular_directory(
+            &ctx.state(),
+            "unsupported",
+            vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
+        )
+        .await
+        .err()
+        .expect("unsupported kind must return an error");
+        assert!(error
+            .to_string()
+            .contains("unsupported tabular source kind"));
+    }
+
+    #[tokio::test]
+    async fn tabular_object_store_directories_filter_extensions_but_explicit_selections_do_not() {
+        use datafusion::prelude::SessionContext;
+        use object_store::{memory::InMemory, path::Path, ObjectStoreExt};
+
+        let ctx = SessionContext::new();
+        let store = Arc::new(InMemory::new());
+        let paths = [
+            "folder/a.csv",
+            "folder/nested/b.CSV",
+            "folder/a.json",
+            "folder/nested/b.JSONL",
+            "folder/a.parquet",
+            "folder/nested/b.PARQUET",
+            "folder/notes.txt",
+            "folder/a.json.bak",
+            "folder/nested/data",
+            "folder/_delta_log/checkpoint.parquet",
+            "folder/_temporary/part.csv",
+            "folder/nested/_temporary/part.json",
+            "folder/_metadata.csv",
+            "folder/_metadata.json",
+            "folder/_metadata.parquet",
+            "folder/nested/_kept.csv",
+            "folder/nested/_kept.json",
+            "folder/nested/_kept.parquet",
+            "folder/_partition=one/part.csv",
+            "folder/_partition=one/part.json",
+            "folder/_partition=one/part.parquet",
+        ];
+        for path in paths {
+            store
+                .put(&Path::from(path), bytes::Bytes::from_static(b"data").into())
+                .await
+                .unwrap();
+        }
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let state = ctx.state();
+        for kind in ["csv", "json", "parquet"] {
+            for source in ["memory://bucket/folder", "memory://bucket/folder/"] {
+                let selected = filter_native_tabular_directory(
+                    &state,
+                    kind,
+                    vec![parse_native_listing_url(source).unwrap()],
+                )
+                .await
+                .unwrap();
+                let mut found = selected
+                    .files
+                    .unwrap()
+                    .into_iter()
+                    .map(|file| file.location.to_string())
+                    .collect::<Vec<_>>();
+                found.sort();
+                let second_extension = if kind == "json" { "JSONL" } else { kind };
+                let mut expected = vec![
+                    format!("folder/a.{kind}"),
+                    format!("folder/nested/b.{}", second_extension.to_ascii_uppercase()),
+                    format!("folder/_metadata.{kind}"),
+                    format!("folder/nested/_kept.{kind}"),
+                    format!("folder/_partition=one/part.{kind}"),
+                ];
+                expected.sort();
+                assert_eq!(found, expected, "{kind}: {source}",);
+            }
+            for source in [
+                "memory://bucket/folder/notes.txt",
+                "memory://bucket/folder/nested/data",
+                "memory://bucket/folder/*.txt",
+                "memory://bucket/folder/*",
+            ] {
+                let urls = vec![parse_native_listing_url(source).unwrap()];
+                assert_eq!(
+                    filter_native_tabular_directory(&state, kind, urls.clone())
+                        .await
+                        .unwrap()
+                        .urls,
+                    urls,
+                );
+            }
+        }
+    }
+
     #[test]
     fn scheme_url_globs_have_a_listing_prefix_and_relative_pattern() {
         let url = parse_native_listing_url("s3://docs/robot/**/*.mcap").unwrap();
@@ -709,6 +944,357 @@ mod native_source_url_tests {
         .unwrap();
         assert!(url.get_glob().is_none());
         assert_eq!(url.get_url().path(), "/run.mcap");
+    }
+}
+
+#[cfg(test)]
+mod tabular_directory_metadata_tests {
+    use super::*;
+    use datafusion::arrow::{
+        array::{ArrayRef, Int64Array},
+        record_batch::RecordBatch,
+    };
+    use datafusion::datasource::listing::ListingOptions;
+    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::prelude::SessionContext;
+    use futures::stream::BoxStream;
+    use object_store::{memory::InMemory, path::Path, *};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct CountedStore {
+        inner: InMemory,
+        heads: AtomicUsize,
+        lists: AtomicUsize,
+        allow_heads: bool,
+    }
+
+    impl fmt::Display for CountedStore {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "counted store")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for CountedStore {
+        async fn put_opts(
+            &self,
+            path: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.inner.put_opts(path, payload, opts).await
+        }
+        async fn put_multipart_opts(
+            &self,
+            path: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(path, opts).await
+        }
+        async fn get_opts(&self, path: &Path, opts: GetOptions) -> object_store::Result<GetResult> {
+            if opts.head {
+                self.heads.fetch_add(1, Ordering::Relaxed);
+                if !self.allow_heads {
+                    return Err(object_store::Error::Generic {
+                        store: "counted",
+                        source: "discovery and scan must reuse listed metadata".into(),
+                    });
+                }
+            }
+            self.inner.get_opts(path, opts).await
+        }
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.lists.fetch_add(1, Ordering::Relaxed);
+            self.inner.list(prefix)
+        }
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            opts: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, opts).await
+        }
+    }
+
+    fn payload(kind: &str) -> bytes::Bytes {
+        match kind {
+            "csv" => bytes::Bytes::from_static(b"v\n1\n"),
+            "json" => bytes::Bytes::from_static(b"{\"v\":1}\n"),
+            _ => {
+                let batch = RecordBatch::try_from_iter([(
+                    "v",
+                    Arc::new(Int64Array::from(vec![1])) as ArrayRef,
+                )])
+                .unwrap();
+                let mut buffer = Vec::new();
+                let mut writer = ArrowWriter::try_new(&mut buffer, batch.schema(), None).unwrap();
+                writer.write(&batch).unwrap();
+                writer.close().unwrap();
+                bytes::Bytes::from(buffer)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_inference_and_scan_reuse_metadata_for_zero_one_and_many_files() {
+        for kind in ["csv", "json", "parquet"] {
+            let payload = payload(kind);
+            for count in [0, 1, 40] {
+                let store = Arc::new(CountedStore::default());
+                for index in 0..count {
+                    let extension = if kind == "json" && index % 2 == 1 {
+                        "jsonl"
+                    } else {
+                        kind
+                    };
+                    let path = Path::from(format!("folder/nested/{index}.{extension}"));
+                    store
+                        .inner
+                        .put(&path, payload.clone().into())
+                        .await
+                        .unwrap();
+                }
+                // Inference must ignore unrelated and empty files just as DataFusion does.
+                store
+                    .inner
+                    .put(
+                        &Path::from("folder/notes.txt"),
+                        bytes::Bytes::from_static(b"invalid").into(),
+                    )
+                    .await
+                    .unwrap();
+                if count > 1 {
+                    store
+                        .inner
+                        .put(
+                            &Path::from(format!("folder/empty.{kind}")),
+                            bytes::Bytes::new().into(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                let ctx = SessionContext::new();
+                ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+                let options =
+                    ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension("");
+                let table = infer_native_tabular_table(
+                    &ctx.state(),
+                    kind,
+                    vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
+                    true,
+                    options,
+                )
+                .await
+                .unwrap();
+                if count == 0 {
+                    assert!(table.is_none());
+                } else {
+                    let table = table.unwrap();
+                    assert!(table.schema().field_with_name("v").is_ok());
+                    ctx.register_table("data", table).unwrap();
+                    for (query, expected) in [
+                        ("SELECT v FROM data", count),
+                        ("SELECT v FROM data LIMIT 1", 1),
+                    ] {
+                        let batches = ctx.sql(query).await.unwrap().collect().await.unwrap();
+                        assert_eq!(
+                            batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+                            expected
+                        );
+                    }
+                }
+                assert_eq!(
+                    store.heads.load(Ordering::Relaxed),
+                    0,
+                    "{kind}: {count} files"
+                );
+                assert_eq!(
+                    store.lists.load(Ordering::Relaxed),
+                    1,
+                    "{kind}: {count} files"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_probe_uses_one_head_per_query_and_preserves_listing_cache() {
+        use datafusion::execution::cache::TableScopedPath;
+
+        for kind in ["csv", "json", "parquet"] {
+            for trailing_slash in [false, true] {
+                let store = Arc::new(CountedStore {
+                    allow_heads: true,
+                    ..Default::default()
+                });
+                store
+                    .inner
+                    .put(
+                        &Path::parse(format!("folder % 日本/data.{kind}")).unwrap(),
+                        payload(kind).into(),
+                    )
+                    .await
+                    .unwrap();
+                let ctx = SessionContext::new();
+                ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+                let mut source = Url::parse("memory://bucket").unwrap();
+                source.path_segments_mut().unwrap().push("folder % 日本");
+                if trailing_slash {
+                    source.path_segments_mut().unwrap().push("");
+                }
+                let url = parse_native_listing_url(source.as_str())
+                    .unwrap()
+                    .with_table_ref("listing_scope".into());
+                let cache_key = TableScopedPath {
+                    table: url.get_table_ref().clone(),
+                    path: url.prefix().clone(),
+                };
+                for _ in 0..2 {
+                    let table = infer_native_tabular_table(
+                        &ctx.state(),
+                        kind,
+                        vec![url.clone()],
+                        true,
+                        ListingOptions::new(native_file_format(kind).unwrap())
+                            .with_file_extension(""),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert!(table.schema().field_with_name("v").is_ok());
+                    assert!(ctx
+                        .runtime_env()
+                        .cache_manager
+                        .get_list_files_cache()
+                        .unwrap()
+                        .get(&cache_key)
+                        .is_some());
+                }
+                assert_eq!(
+                    store.heads.load(Ordering::Relaxed),
+                    if trailing_slash { 0 } else { 2 },
+                    "{kind}"
+                );
+                assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn literal_file_refreshes_metadata_on_each_scan() {
+        for kind in ["csv", "json", "parquet"] {
+            let store = Arc::new(CountedStore {
+                allow_heads: true,
+                ..Default::default()
+            });
+            store
+                .inner
+                .put(&Path::from("data.unusual"), payload(kind).into())
+                .await
+                .unwrap();
+            let ctx = SessionContext::new();
+            ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+            let table = infer_native_tabular_table(
+                &ctx.state(),
+                kind,
+                vec![parse_native_listing_url("memory://bucket/data.unusual").unwrap()],
+                true,
+                ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension(""),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            ctx.register_table("data", table).unwrap();
+            let heads_before_scan = store.heads.load(Ordering::Relaxed);
+            let batches = ctx
+                .sql("SELECT v FROM data LIMIT 1")
+                .await
+                .unwrap()
+                .collect()
+                .await
+                .unwrap();
+            assert_eq!(
+                batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+                1
+            );
+            assert_eq!(
+                store.heads.load(Ordering::Relaxed),
+                heads_before_scan + 1,
+                "{kind}"
+            );
+            ctx.sql("SELECT v FROM data LIMIT 1")
+                .await
+                .unwrap()
+                .collect()
+                .await
+                .unwrap();
+            assert_eq!(
+                store.heads.load(Ordering::Relaxed),
+                heads_before_scan + 2,
+                "{kind}"
+            );
+            assert_eq!(store.lists.load(Ordering::Relaxed), 0, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn planning_twenty_thousand_discovered_files_needs_no_metadata_requests() {
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        use datafusion::execution::object_store::ObjectStoreUrl;
+
+        for kind in ["csv", "json", "parquet"] {
+            let store = Arc::new(CountedStore::default());
+            let ctx = SessionContext::new();
+            ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+            let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
+            let files = (0..20_000)
+                .map(|index| ObjectMeta {
+                    location: Path::from(format!("folder/{index}.{kind}")),
+                    size: 1,
+                    e_tag: Some(format!("etag-{index}")),
+                    version: None,
+                    last_modified: std::time::SystemTime::UNIX_EPOCH.into(),
+                })
+                .collect();
+            ctx.register_table(
+                "data",
+                Arc::new(crate::tabular_source::TabularTable::new(
+                    schema.clone(),
+                    ObjectStoreUrl::parse("memory://bucket").unwrap(),
+                    native_file_format(kind).unwrap(),
+                    files,
+                    4,
+                )),
+            )
+            .unwrap();
+            let plan = ctx
+                .sql("SELECT v FROM data LIMIT 1")
+                .await
+                .unwrap()
+                .create_physical_plan()
+                .await
+                .unwrap();
+            assert_eq!(plan.schema(), schema);
+            assert_eq!(store.heads.load(Ordering::Relaxed), 0, "{kind}");
+            assert_eq!(store.lists.load(Ordering::Relaxed), 0, "{kind}");
+        }
     }
 }
 

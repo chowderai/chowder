@@ -1,0 +1,248 @@
+"""Native tabular readers filter directories, while files and globs select explicitly."""
+
+import logging
+from pathlib import Path
+
+import chowder
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+
+def _write(path: Path, kind: str, value: int) -> None:
+    if kind == "csv":
+        path.write_text(f"v\n{value}\n")
+    elif kind == "json":
+        path.write_text(f'{{"v": {value}}}\n')
+    else:
+        pq.write_table(pa.table({"v": [value]}), path)
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("nonstandard_extension", [False, True])
+@pytest.mark.parametrize("remote", [False, True])
+def test_saved_single_file_relation_reads_replacement(
+    tmp_path: Path, moto_s3, kind: str, nonstandard_extension: bool, remote: bool
+) -> None:
+    client, _ = moto_s3
+    extension = "unusual" if nonstandard_extension else kind
+    path = tmp_path / f"data.{extension}"
+    key = f"replacement/data.{extension}"
+    source = f"s3://docs/{key}" if remote else str(path)
+
+    def replace(values: list[int]) -> None:
+        if kind == "csv":
+            path.write_text("v\n" + "".join(f"{value}\n" for value in values))
+        elif kind == "json":
+            path.write_text("".join(f'{{"v": {value}}}\n' for value in values))
+        else:
+            pq.write_table(pa.table({"v": values}), path)
+        if remote:
+            client.put_object(Bucket="docs", Key=key, Body=path.read_bytes())
+
+    replace([1, 2, 3])
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT v FROM read_{kind}('{source}') ORDER BY v")
+        for values in ([1, 2, 3], list(range(1000)), [90, 91]):
+            replace(values)
+            assert relation.to_arrow_table().to_pylist() == [{"v": value} for value in values]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("spelling", ["path", "path_slash", "uri", "uri_slash"])
+def test_mixed_directory_filters_by_format(tmp_path: Path, kind: str, spelling: str) -> None:
+    tmp_path = tmp_path / "mixed files % 日本"
+    tmp_path.mkdir()
+    _write(tmp_path / f"a.{kind}", kind, 1)
+    _write(tmp_path / f"report%20v1.{kind}", kind, 5)
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    _write(nested / f"b.{kind.upper()}", kind, 2)
+    if kind == "json":
+        _write(tmp_path / "c.jsonl", kind, 3)
+        _write(nested / "d.JSONL", kind, 4)
+    (tmp_path / "notes.txt").write_text("not tabular data\nwrong,number,of,fields\n")
+    (nested / "wrong.csv.json.bak").write_text("invalid data\n")
+    (tmp_path / f".hidden.{kind}").write_text("invalid data\n")
+    hidden = nested / ".hidden"
+    hidden.mkdir()
+    (hidden / f"data.{kind}").write_text("invalid data\n")
+    for name in [
+        f"_metadata.{kind}",
+        f"_delta_log/checkpoint.{kind}",
+        f"_temporary/part.{kind}",
+        f"nested/_temporary/part.{kind}",
+    ]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, kind, 99)
+    source = tmp_path.as_uri() if spelling.startswith("uri") else str(tmp_path)
+    if spelling.endswith("slash"):
+        source += "/"
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_{kind}('{source}') ORDER BY v").to_arrow_table()
+    assert rows.to_pylist() == [
+        {"v": v} for v in ([1, 2, 3, 4, 5, 99] if kind == "json" else [1, 2, 5, 99])
+    ]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_without_matching_files_is_empty(tmp_path: Path, kind: str) -> None:
+    (tmp_path / "notes.txt").write_text("not tabular data\n")
+    with chowder.Engine() as engine:
+        table = engine.sql(f"SELECT * FROM read_{kind}('{tmp_path}/')").to_arrow_table()
+    assert table.num_rows == 0
+    assert table.num_columns == 0
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_with_only_empty_matching_files_is_empty(tmp_path: Path, kind: str) -> None:
+    (tmp_path / f"empty.{kind}").touch()
+    with chowder.Engine() as engine:
+        table = engine.sql(f"SELECT * FROM read_{kind}('{tmp_path}/')").to_arrow_table()
+    assert table.num_rows == 0
+    assert table.num_columns == 0
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_object_store_mixed_directory(
+    tmp_path: Path, moto_s3, kind: str, suffix: str, caplog
+) -> None:
+    client, _ = moto_s3
+    for name, value in [
+        (f"a.{kind}", 1),
+        (f"nested/b.{kind.upper()}", 2),
+        (f"nested/a space % 日本.{kind}", 3),
+        (f"_b.{kind}", 4),
+        (f"nested/_c.{kind}", 5),
+        (f"_partition=one/_d.{kind}", 6),
+        (f"_delta_log/checkpoint.{kind}", 99),
+        (f"_temporary/part.{kind}", 99),
+        (f"nested/_temporary/part.{kind}", 99),
+    ]:
+        path = tmp_path / "fixture"
+        _write(path, kind, value)
+        client.put_object(Bucket="docs", Key=f"folder/{name}", Body=path.read_bytes())
+    client.put_object(Bucket="docs", Key="folder/notes.txt", Body=b"invalid data\n")
+    with caplog.at_level(logging.INFO, logger="werkzeug"), chowder.Engine() as engine:
+        rows = engine.sql(
+            f"SELECT v FROM read_{kind}('s3://docs/folder{suffix}') ORDER BY v"
+        ).to_arrow_table()
+    assert rows.to_pylist() == [{"v": value} for value in range(1, 7)]
+    assert not any("HEAD /docs/folder/" in record.message for record in caplog.records)
+    assert sum("HEAD /docs/folder" in record.message for record in caplog.records) == (
+        0 if suffix else 1
+    )
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_directory_keeps_underscore_files_and_hive_partitions(
+    tmp_path: Path, kind: str, suffix: str
+) -> None:
+    for name, value in [
+        (f"a.{kind}", 1),
+        (f"_b.{kind}", 2),
+        (f"nested/_c.{kind}", 3),
+        (f"_partition=one/_d.{kind}", 4),
+        (f"_archive/c.{kind}", 99),
+        (f"nested/_temporary/part.{kind}", 99),
+    ]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, kind, value)
+    with chowder.Engine() as engine:
+        rows = engine.sql(
+            f"SELECT v FROM read_{kind}('{tmp_path}{suffix}') ORDER BY v"
+        ).to_arrow_table()
+    assert rows.to_pylist() == [{"v": value} for value in range(1, 5)]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_without_slash_probes_only_once(
+    tmp_path: Path, moto_s3, kind: str, caplog
+) -> None:
+    client, _ = moto_s3
+    path = tmp_path / "fixture"
+    _write(path, kind, 1)
+    client.put_object(Bucket="docs", Key=f"probe/data.{kind}", Body=path.read_bytes())
+    with caplog.at_level(logging.INFO, logger="werkzeug"), chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_{kind}('s3://docs/probe')").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 1}]
+    assert sum("HEAD /docs/probe" in record.message for record in caplog.records) == 1
+
+
+def test_json_directory_with_only_jsonl(tmp_path: Path) -> None:
+    """An empty .json match must not hide the .jsonl files."""
+    _write(tmp_path / "data.jsonl", "json", 7)
+    (tmp_path / "notes.txt").write_text("invalid JSON\n")
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_json('{tmp_path}/')").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 7}]
+
+
+def test_json_directory_infers_schema_across_both_extensions(tmp_path: Path) -> None:
+    (tmp_path / "a.json").write_text('{"a": 1}\n')
+    (tmp_path / "b.jsonl").write_text('{"b": "two"}\n')
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT a, b FROM read_json('{tmp_path}/') ORDER BY a").to_arrow_table()
+    assert rows.to_pylist() == [{"a": 1, "b": None}, {"a": None, "b": "two"}]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("selection", ["data.txt", "*.txt", "*"])
+@pytest.mark.parametrize("uri", [False, True])
+def test_explicit_selection_preserves_nonstandard_extensions(
+    tmp_path: Path, kind: str, selection: str, uri: bool
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    _write(inputs / "data.txt", kind, 9)
+    base = inputs.as_uri() if uri else str(inputs)
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_{kind}('{base}/{selection}')").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 9}]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_explicit_glob_still_reads_invalid_matching_files(tmp_path: Path, kind: str) -> None:
+    _write(tmp_path / f"data.{kind}", kind, 1)
+    (tmp_path / "notes.txt").write_text("invalid data\nwrong,number,of,fields\n")
+    with chowder.Engine() as engine, pytest.raises(Exception, match=f"read_{kind}.*failed"):
+        engine.sql(f"SELECT * FROM read_{kind}('{tmp_path}/*')").to_arrow_table()
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize(
+    "selection", ["_metadata", "_temporary/data", "_temporary/*", ".hidden/data", ".hidden/*"]
+)
+def test_explicit_selection_can_read_hidden_and_tool_files(
+    tmp_path: Path, kind: str, selection: str
+) -> None:
+    for name in ["_metadata", "_temporary/data", ".hidden/data"]:
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        _write(path, kind, 7)
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_{kind}('{tmp_path}/{selection}')").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 7}]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_directory_scan_keeps_projection_filter_limit_and_hive_paths(
+    tmp_path: Path, kind: str
+) -> None:
+    for index in range(4):
+        folder = tmp_path / f"year=202{index}"
+        folder.mkdir()
+        _write(folder / f"part.{kind}", kind, index)
+    with chowder.Engine() as engine:
+        rows = engine.sql(
+            f"SELECT v + 10 AS answer FROM read_{kind}('{tmp_path}/') "
+            "WHERE v > 1 ORDER BY v LIMIT 1"
+        ).to_arrow_table()
+        plan = engine.sql(f"SELECT v FROM read_{kind}('{tmp_path}/') WHERE v > 1").explain()
+    assert rows.to_pylist() == [{"answer": 12}]
+    if kind == "parquet":
+        assert "predicate=" in plan

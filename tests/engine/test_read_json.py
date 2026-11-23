@@ -253,8 +253,9 @@ def test_read_json_hf_empty_resolution_is_empty(tmp_path: Path, monkeypatch) -> 
     ],
     ids=["disjoint-struct-keys", "same-struct-keys"],
 )
+@pytest.mark.parametrize("directory", [False, True])
 def test_read_json_orders_multi_file_struct_projection_by_an_unselected_column(
-    tmp_path: Path, first: dict[str, str], second: dict[str, str]
+    tmp_path: Path, first: dict[str, str], second: dict[str, str], directory: bool
 ) -> None:
     """Two files, two struct fields projected, ordered by a column that isn't selected. The scan
     then projects non-column expressions (``get_field``) while sort pushdown reads per-file
@@ -262,7 +263,7 @@ def test_read_json_orders_multi_file_struct_projection_by_an_unselected_column(
     The query must plan and return the rows in ``message`` order."""
     (tmp_path / "1.jsonl").write_text(json.dumps({"message": "b", "fields": first}) + "\n")
     (tmp_path / "2.jsonl").write_text(json.dumps({"message": "a", "fields": second}) + "\n")
-    glob = f"{tmp_path}/*.jsonl"
+    glob = f"{tmp_path}/" if directory else f"{tmp_path}/*.jsonl"
     with chowder.Engine() as engine:
         rows = (
             engine.sql(
