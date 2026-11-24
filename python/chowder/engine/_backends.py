@@ -404,9 +404,7 @@ def _open_remote_listing(
 
     base: str | None = None
     listable = glob.startswith(_LISTABLE_SCHEMES) and not _has_glob_magic(glob)
-    if glob.startswith(("http://", "https://")):
-        source = RemoteSource.from_url(glob, config)
-    elif listable and RemoteSource.is_dir(glob, config):
+    if listable and RemoteSource.is_dir(glob, config):
         base = glob.rstrip("/")
         source = RemoteSource(base + "/**/*", config)
     else:

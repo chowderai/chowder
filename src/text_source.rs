@@ -300,11 +300,7 @@ struct TextOpener {
 
 impl FileOpener for TextOpener {
     fn open(&self, file: PartitionedFile) -> Result<FileOpenFuture> {
-        let exact_http_store = file.extension::<Arc<dyn ObjectStore>>();
-        let uses_root_key = exact_http_store.is_some();
-        let store = exact_http_store
-            .cloned()
-            .unwrap_or_else(|| Arc::clone(&self.object_store));
+        let store = Arc::clone(&self.object_store);
         let schema = Arc::clone(&self.projected_schema);
         let batch_size = self.batch_size;
         let line_ceiling = self.line_ceiling;
@@ -312,17 +308,12 @@ impl FileOpener for TextOpener {
         let display_sources = Arc::clone(&self.display_sources);
 
         Ok(Box::pin(async move {
-            let mut meta = file.object_meta;
+            let location = file.object_meta.location.clone();
+            let pinned_store = version_pinned_store(Arc::clone(&store), file.object_meta.clone());
             let display_source = display_sources
-                .get(meta.location.as_ref())
+                .get(location.as_ref())
                 .cloned()
-                .unwrap_or_else(|| source_from_location(&object_store_url, meta.location.as_ref()));
-            if uses_root_key {
-                meta.location = object_store::path::Path::default();
-            }
-            let location = meta.location.clone();
-            let size = meta.size;
-            let pinned_store = version_pinned_store(store, meta);
+                .unwrap_or_else(|| source_from_location(&object_store_url, location.as_ref()));
             let starts_at_file_start = file.range.as_ref().is_none_or(|range| range.start == 0);
             let input: object_store::Result<BoxStream<'static, object_store::Result<Bytes>>> =
                 if let Some(range) = file.range {
@@ -341,7 +332,7 @@ impl FileOpener for TextOpener {
                         location.clone(),
                         start,
                         end,
-                        size,
+                        file.object_meta.size,
                         b'\n',
                     )
                     .await

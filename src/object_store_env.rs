@@ -121,27 +121,6 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
-/// Bind URLs whose path would be changed by object-key normalization or escaping.
-pub(crate) fn literal_http_url(source: &str) -> Option<Url> {
-    if !source.starts_with("http://") && !source.starts_with("https://") {
-        return None;
-    }
-    let url = Url::parse(source).ok()?;
-    let path = url.path();
-    (path.ends_with('/')
-        || percent_encoding::percent_decode_str(path).any(|byte| matches!(byte, b'[' | b'{')))
-    .then_some(url)
-}
-
-/// An empty object key requests the bound URL without appending escaped path segments.
-pub(crate) fn build_http_url_store(
-    mut url: Url,
-    config: &HashMap<String, String>,
-) -> Result<Arc<dyn ObjectStore>, PyErr> {
-    url.set_fragment(None);
-    build_object_store(url.scheme(), url.as_str(), config)
-}
-
 /// Record S3 listing denials for directory detection.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,
