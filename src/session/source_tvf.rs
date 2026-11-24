@@ -374,16 +374,34 @@ async fn list_native_tabular_files(
     directory_extensions: Option<&[&str]>,
 ) -> DFResult<Vec<ObjectMeta>> {
     let store = state.runtime_env().object_store(url.object_store())?;
-    // Bypass the shared listing cache while retaining DataFusion's glob matching.
-    let ignore_subdirectory = directory_extensions.is_none()
-        && state
-            .config_options()
-            .execution
-            .listing_table_ignore_subdirectory;
+    // List directly so both inference and execution see fresh object metadata.
+    let glob_options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
     let mut files = store.list(Some(url.prefix()));
     let mut metadata = Vec::new();
     while let Some(file) = files.try_next().await? {
-        if file.size == 0 || !url.contains(&file.location, ignore_subdirectory) {
+        if file.size == 0 {
+            continue;
+        }
+        if let Some(pattern) = url.get_glob() {
+            let Some(segments) = url.strip_prefix(&file.location) else {
+                continue;
+            };
+            let mut segments = segments.collect::<Vec<_>>();
+            let Some(filename) = segments.pop() else {
+                continue;
+            };
+            // Preserve DataFusion's implicit traversal of Hive partition folders.
+            segments.retain(|segment| !segment.contains('='));
+            segments.push(filename);
+            if pattern.matches_with(&segments.join("/"), glob_options) {
+                metadata.push(file);
+            }
+            continue;
+        }
+        if !url.contains(&file.location, false) {
             continue;
         }
         let Some(extensions) = directory_extensions else {
