@@ -218,7 +218,8 @@ fn build_native_listing_table(
         )?))
     };
 
-    let (urls, check_glob) = resolve_native_source_urls(registry, kind, &fn_name, glob)?;
+    let ResolvedNativeSource { urls, is_hf, .. } =
+        resolve_native_source_urls(registry, kind, &fn_name, glob)?;
     if urls.is_empty() {
         return empty_table();
     }
@@ -241,7 +242,7 @@ fn build_native_listing_table(
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
-        let out = infer_native_tabular_table(&state, &kind, urls, check_glob, options).await;
+        let out = infer_native_tabular_table(&state, &kind, urls, !is_hf, options).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -278,12 +279,12 @@ async fn infer_native_tabular_table(
     state: &datafusion::execution::SessionState,
     kind: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
-    check_glob: bool,
+    discover_direct_source: bool,
     options: datafusion::datasource::listing::ListingOptions,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
     use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 
-    if check_glob {
+    if discover_direct_source {
         let url = &urls[0]; // Non-HF resolution returns one URL.
         let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
         files.retain(|file| file.size > 0);
@@ -374,16 +375,30 @@ async fn list_native_tabular_files(
     directory_extensions: Option<&[&str]>,
 ) -> DFResult<Vec<ObjectMeta>> {
     let store = state.runtime_env().object_store(url.object_store())?;
-    // Bypass the shared listing cache while retaining DataFusion's glob matching.
-    let ignore_subdirectory = directory_extensions.is_none()
-        && state
-            .config_options()
-            .execution
-            .listing_table_ignore_subdirectory;
-    let mut files = store.list(Some(url.prefix()));
+    // Discover fresh metadata and match explicit globs against the full path below the prefix.
+    let prefix = url.prefix();
+    let relative_prefix = if prefix.as_ref().is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}/")
+    };
+    let glob_options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    let mut files = store.list(Some(prefix));
     let mut metadata = Vec::new();
     while let Some(file) = files.try_next().await? {
-        if file.size == 0 || !url.contains(&file.location, ignore_subdirectory) {
+        if file.size == 0 {
+            continue;
+        }
+        let Some(relative) = file.location.as_ref().strip_prefix(&relative_prefix) else {
+            continue;
+        };
+        if let Some(pattern) = url.get_glob() {
+            if pattern.matches_with(relative, glob_options) {
+                metadata.push(file);
+            }
             continue;
         }
         let Some(extensions) = directory_extensions else {
@@ -397,12 +412,6 @@ async fn list_native_tabular_files(
         }) {
             continue;
         }
-        let relative = file
-            .location
-            .as_ref()
-            .strip_prefix(url.prefix().as_ref())
-            .unwrap_or_default()
-            .trim_start_matches('/');
         let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
         if filename.starts_with('.')
             || directories
@@ -416,31 +425,59 @@ async fn list_native_tabular_files(
     Ok(metadata)
 }
 
-/// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
-/// the Python HF client (auth/revisions/listing), returning concrete HTTPS objects; every other
-/// scheme remains a ListingTableUrl backed by the session's object-store registry.
+struct ResolvedNativeSource {
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    is_hf: bool,
+    display_prefix: Option<String>,
+}
+
+/// HF returns concrete HTTPS files. Azure's fully qualified aliases use the same
+/// normalization here and during object store registration.
 fn resolve_native_source_urls(
     registry: &Py<PyAny>,
     kind: &str,
     fn_name: &str,
     glob: &str,
-) -> DFResult<(Vec<datafusion::datasource::listing::ListingTableUrl>, bool)> {
-    let parse_url = |url: &str| {
-        parse_native_listing_url(url)
-            .map_err(|error| exec_datafusion_err!("{fn_name}: bad path {url:?}: {error}"))
+) -> DFResult<ResolvedNativeSource> {
+    use datafusion::datasource::listing::ListingTableUrl;
+
+    let parse_url = |result: DFResult<ListingTableUrl>| {
+        result.map_err(|error| exec_datafusion_err!("{fn_name}: bad path {glob:?}: {error}"))
     };
     if glob.starts_with("hf://") {
-        let resolved = resolve_hf_source(registry, kind, glob)?;
-        Ok((
-            resolved
-                .iter()
-                .map(|url| parse_url(url))
-                .collect::<DFResult<_>>()?,
-            false,
-        ))
-    } else {
-        Ok((vec![parse_url(glob)?], true))
+        let urls = resolve_hf_source(registry, kind, glob)?
+            .iter()
+            .map(|url| parse_url(ListingTableUrl::parse(url)))
+            .collect::<DFResult<_>>()?;
+        return Ok(ResolvedNativeSource {
+            urls,
+            is_hf: true,
+            display_prefix: None,
+        });
     }
+
+    let rewrite = if glob.starts_with("az://") || glob.starts_with("azure://") {
+        Python::attach(|py| -> PyResult<Option<(String, String)>> {
+            registry
+                .bind(py)
+                .call_method1("normalize_azure_source", (glob,))?
+                .extract()
+        })
+        .map_err(|error| {
+            exec_datafusion_err!("{fn_name}: Azure source resolution failed: {error}")
+        })?
+    } else {
+        None
+    };
+    let (scan_url, display_prefix) = match &rewrite {
+        Some((scan_url, prefix)) => (scan_url.as_str(), Some(prefix.clone())),
+        None => (glob, None),
+    };
+    Ok(ResolvedNativeSource {
+        urls: vec![parse_url(parse_native_listing_url(scan_url))?],
+        is_hf: false,
+        display_prefix,
+    })
 }
 
 /// DataFusion's `ListingTableUrl::parse` intentionally recognizes globs only in filesystem paths.
@@ -523,8 +560,14 @@ fn split_url_glob(path: &str) -> Option<(&str, &str)> {
 /// no native schema-inference I/O; HF URL resolution can still list/authenticate
 /// through the Python client during construction; file listing and footer/chunk reads remain lazy in `McapTable::scan/execute`.
 fn build_native_mcap_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
-    let (urls, _) = resolve_native_source_urls(registry, "mcap", "read_mcap", glob)?;
-    Ok(Arc::new(crate::mcap::McapTable::new(urls)))
+    let ResolvedNativeSource {
+        urls,
+        display_prefix,
+        ..
+    } = resolve_native_source_urls(registry, "mcap", "read_mcap", glob)?;
+    Ok(Arc::new(
+        crate::mcap::McapTable::new(urls).with_source_prefix(display_prefix),
+    ))
 }
 
 /// Discovered text source: (scan URL, display source, size, ETag, version, last-modified-ns).
@@ -657,6 +700,26 @@ fn resolve_hf_source(registry: &Py<PyAny>, kind: &str, glob: &str) -> DFResult<V
     .map_err(|e| exec_datafusion_err!("read_{kind}: hf resolution failed for {glob:?}: {e}"))
 }
 
+/// Inspect only the URL path so signed query strings can contain glob characters.
+fn validate_http_source(source: &str) -> DFResult<()> {
+    let Some(url) = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+    else {
+        return Ok(());
+    };
+    let authority_and_path = url.split(['?', '#']).next().unwrap_or_default();
+    let path = authority_and_path
+        .split_once('/')
+        .map_or("", |(_, path)| path);
+    if path.is_empty() || path.ends_with('/') || path.contains(['*', '[', '{']) {
+        return Err(exec_datafusion_err!(
+            "HTTP sources must be a URL to a single file; globs and directories aren't supported over HTTP"
+        ));
+    }
+    Ok(())
+}
+
 impl TableFunctionImpl for PyProviderTableFn {
     fn call(&self, args: &[Expr]) -> DFResult<Arc<dyn TableProvider>> {
         let string_glob = |e: &Expr| {
@@ -687,6 +750,7 @@ impl TableFunctionImpl for PyProviderTableFn {
                 ))
             }
         };
+        validate_http_source(&glob)?;
         self.source.provider(self.kind, &glob, window_s)
     }
 }
@@ -767,6 +831,7 @@ impl SchemaProvider for GlobSchemaProvider {
         // Route the bare path to its source kind by extension, then build via the SAME SourceBuilder as
         // the matching table function — one source path per kind, local or remote. The bare-path form
         // can't carry the `window_s` arg, so video/audio use the default window.
+        validate_http_source(name)?;
         match resolve_source_kind(&self.source.registry, name)? {
             Some(kind) => Ok(Some(self.source.provider(&kind, name, None)?)),
             None => Ok(None),
@@ -924,10 +989,9 @@ mod native_source_url_tests {
 
     #[test]
     fn signed_url_query_is_not_mistaken_for_a_glob() {
-        let url = parse_native_listing_url(
-            "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1",
-        )
-        .unwrap();
+        let source = "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1";
+        validate_http_source(source).unwrap();
+        let url = parse_native_listing_url(source).unwrap();
         assert!(url.get_glob().is_none());
         assert_eq!(url.get_url().path(), "/run.mcap");
     }

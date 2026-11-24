@@ -912,7 +912,6 @@ class Engine:
         # extension-routed form). The native readers share this registration; format-specific
         # readers differ downstream, including custom text and MCAP sources.
         uris = _native_source_uris(query, NATIVE_KINDS)
-        text_uris = _native_source_uris(query, frozenset({"text"}))
 
         if any(uri.startswith(_HF_SCHEME) for uri in uris):
             # hf:// (datasets + buckets): ONE `https://huggingface.co` store (bearer token) for
@@ -934,11 +933,8 @@ class Engine:
                 continue
             if not uri.startswith(object_store_schemes):
                 continue
-            # Native text discovery normalizes DuckDB-style fully-qualified Azure URLs to the
-            # `abfss://container@account...` URL DataFusion actually scans. Register that same
-            # authority; registering only the user's `az://account.../container/...` spelling
-            # leaves the native scan with no matching object store.
-            store_uri = _normalize_azure_uri(uri)[0] if uri in text_uris else uri
+            # Native planning uses the same normalized Azure authority for scans.
+            store_uri, _ = _normalize_azure_uri(uri)
             parts = store_uri.split("/", 3)  # ["s3:", "", "bucket", "rest…"]
             authority = "/".join(parts[:3]) if len(parts) >= 3 else store_uri
             stores_by_authority.setdefault(authority, store_uri)

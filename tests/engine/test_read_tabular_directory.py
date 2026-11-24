@@ -246,3 +246,56 @@ def test_directory_scan_keeps_projection_filter_limit_and_hive_paths(
     assert rows.to_pylist() == [{"answer": 12}]
     if kind == "parquet":
         assert "predicate=" in plan
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("spelling", ["relative", "absolute", "uri", "s3"])
+def test_tabular_glob_matches_directory_segments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    kind: str,
+    spelling: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "data files"
+    extension = "jsonl" if kind == "json" else kind
+    client = request.getfixturevalue("moto_s3")[0] if spelling == "s3" else None
+    for name, value in [("root", 0), ("a/x", 1), ("a/b/y", 2), ("partition=3/z", 3)]:
+        path = root / f"{name}.{extension}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, kind, value)
+        if client is not None:
+            client.put_object(
+                Bucket="docs", Key=f"data files/{name}.{extension}", Body=path.read_bytes()
+            )
+    base = {
+        "relative": root.name,
+        "absolute": str(root),
+        "uri": root.as_uri(),
+        "s3": "s3://docs/data%20files",
+    }[spelling]
+    with chowder.Engine() as engine:
+        for pattern, values in [
+            (f"*.{extension}", [0]),
+            (f"*/*.{extension}", [1, 3]),
+            (f"**/*.{extension}", [0, 1, 2, 3]),
+            (f"**/missing.{extension}", []),
+        ]:
+            rows = engine.sql(f"SELECT * FROM read_{kind}('{base}/{pattern}')").to_arrow_table()
+            assert sorted(row["v"] for row in rows.to_pylist()) == values
+        with pytest.raises(Exception, match=r"bad path.*invalid range pattern"):
+            engine.sql(f"SELECT * FROM read_{kind}('{base}/[a/*.{extension}')")
+
+
+def test_saved_tabular_glob_refreshes_matching_files(tmp_path: Path) -> None:
+    child = tmp_path / "child"
+    child.mkdir()
+    original = child / "original.csv"
+    _write(original, "csv", 1)
+    with chowder.Engine() as engine:
+        relation = engine.read_csv(f"{tmp_path}/**/*.csv")
+        assert relation.to_arrow_table().to_pylist() == [{"v": 1}]
+        original.unlink()
+        _write(tmp_path / "new.csv", "csv", 2)
+        assert relation.to_arrow_table().to_pylist() == [{"v": 2}]

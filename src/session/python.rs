@@ -6,6 +6,7 @@ use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::{view::ViewTable, MemorySchemaProvider};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
 use datafusion::execution::context::SessionContext;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::logical_expr::registry::FunctionRegistry;
 use datafusion::prelude::SessionConfig;
@@ -188,8 +189,15 @@ impl ChowderSession {
                 }
             })
             .unwrap_or(crate::knn_join::KnnJoinMode::Auto);
+        let runtime_env = RuntimeEnvBuilder::new()
+            .with_object_store_registry(Arc::new(
+                crate::object_store_env::SourceStoreRegistry::default(),
+            ))
+            .build_arc()
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         let state = SessionStateBuilder::new()
             .with_config(config)
+            .with_runtime_env(runtime_env)
             .with_default_features()
             // One canonical Chowder SQL type vocabulary drives both Relation display and
             // DESCRIBE. DataFusion's official TypePlanner seam makes its Arrow-only spellings
