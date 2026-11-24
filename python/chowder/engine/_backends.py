@@ -177,6 +177,13 @@ class SourceRegistry:
                 self._hf_explicit_file_urls.popitem(last=False)
         return resolved
 
+    def normalize_azure_source(self, uri: str) -> tuple[str, str] | None:
+        """Return the scan URL and display prefix for a native Azure alias."""
+        if rewrite := _azure_source_rewrite(uri):
+            normalized, original_prefix, _ = rewrite
+            return normalized, original_prefix
+        return None
+
     def resolve_text_source(self, glob: str) -> list[_ResolvedTextSource]:
         """Resolve ``read_text`` to scan/display paths plus discovered object metadata.
 
@@ -358,27 +365,29 @@ def _normalize_azure_uri(glob: str) -> tuple[str, Callable[[str], str]]:
     rewritten. The short ``az://{container}/path`` (no dot in the host → account from env) and the
     already-native ``abfs[s]://…@…`` forms pass through untouched. Hand-split (not ``urllib``) so a
     glob metacharacter in the path — ``?``, ``*`` — isn't mangled as a query/fragment."""
-    identity: tuple[str, Callable[[str], str]] = (glob, lambda uri: uri)
-    scheme = next((s for s in _AZURE_REWRITE_SCHEMES if glob.startswith(s)), None)
-    if scheme is None:
-        return identity
-    authority, _, path = glob[len(scheme) :].partition("/")
-    if "@" in authority or "." not in authority:
-        return identity  # already a userinfo form, or the short container-only form (env account)
-    container, _, key = path.partition("/")
-    if not container:
-        return identity  # no container segment — let object_store surface a clear error
-    normalized = f"abfss://{container}@{authority}/{key}"
-    # Per-object URIs come back as `abfss://{container}@{authority}/{objkey}`; restore the user's
-    # `{scheme}{authority}/{container}/{objkey}` shape for the source column. (Fetching still uses
-    # the normalized URI — only the displayed `source` is mapped back.)
-    norm_prefix = f"abfss://{container}@{authority}/"
-    orig_prefix = f"{scheme}{authority}/{container}/"
+    if (rewrite := _azure_source_rewrite(glob)) is None:
+        return glob, lambda uri: uri
+    normalized, orig_prefix, norm_prefix = rewrite
 
     def to_source(uri: str) -> str:
         return orig_prefix + uri[len(norm_prefix) :] if uri.startswith(norm_prefix) else uri
 
     return normalized, to_source
+
+
+def _azure_source_rewrite(uri: str) -> tuple[str, str, str] | None:
+    scheme = next((s for s in _AZURE_REWRITE_SCHEMES if uri.startswith(s)), None)
+    if scheme is None:
+        return None
+    authority, _, path = uri[len(scheme) :].partition("/")
+    if "@" in authority or "." not in authority:
+        return None
+    container, _, key = path.partition("/")
+    if not container:
+        return None
+    orig_prefix = f"{scheme}{authority}/{container}/"
+    norm_prefix = f"abfss://{container}@{authority}/"
+    return norm_prefix + key, orig_prefix, norm_prefix
 
 
 def _open_remote_listing(

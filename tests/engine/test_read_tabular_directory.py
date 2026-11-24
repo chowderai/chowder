@@ -246,3 +246,124 @@ def test_directory_scan_keeps_projection_filter_limit_and_hive_paths(
     assert rows.to_pylist() == [{"answer": 12}]
     if kind == "parquet":
         assert "predicate=" in plan
+
+
+def _write_glob_files(root: Path, kind: str, files: list[tuple[str, int]], client=None) -> None:
+    for name, value in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write(path, kind, value)
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"{root.name}/{name}", Body=path.read_bytes())
+
+
+@pytest.mark.parametrize(
+    ("pattern", "ignore_subdirectories", "expected"),
+    [
+        ("*/part.csv", True, [1]),
+        ("*", True, [0]),
+        ("*.csv", False, [0]),
+    ],
+)
+@pytest.mark.parametrize("remote", [False, True])
+def test_csv_glob_respects_directory_boundaries(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    pattern: str,
+    ignore_subdirectories: bool,
+    expected: list[int],
+    remote: bool,
+) -> None:
+    import duckdb
+
+    root = tmp_path / "data"
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(
+        root, "csv", [("part.csv", 0), ("a/part.csv", 1), ("a/b/part.csv", 2)], client
+    )
+    base = "s3://docs/data" if remote else str(root)
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        if not ignore_subdirectories:
+            engine.sql("SET datafusion.execution.listing_table_ignore_subdirectory = false").close()
+        rows = engine.sql(f"SELECT * FROM read_csv('{base}/{pattern}')").to_arrow_table()
+        expected_rows = [{"v": value} for value in expected]
+        assert reference.execute(
+            "SELECT v FROM read_csv(?) ORDER BY v", [f"{root}/{pattern}"]
+        ).fetchall() == [(value,) for value in expected]
+        assert sorted(rows.to_pylist(), key=lambda row: row["v"]) == expected_rows
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("remote", [False, True])
+def test_tabular_recursive_and_single_segment_globs(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    kind: str,
+    remote: bool,
+) -> None:
+    import duckdb
+
+    root = tmp_path / "data files"
+    extension = "jsonl" if kind == "json" else kind
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(
+        root,
+        kind,
+        [(f"{name}.{extension}", value) for name, value in [("root", 0), ("a/x", 1), ("a/b/y", 2)]],
+        client,
+    )
+    base = "s3://docs/data%20files" if remote else str(root)
+    cases = [
+        (f"**/*.{extension}", [0, 1, 2]),
+        (f"[a]/*.{extension}", [1]),
+        (f"**/missing.{extension}", []),
+    ]
+    if not remote:
+        cases.append((f"?/*.{extension}", [1]))
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        for pattern, values in cases:
+            rows = engine.sql(f"SELECT * FROM read_{kind}('{base}/{pattern}')").to_arrow_table()
+            assert sorted(row["v"] for row in rows.to_pylist()) == values
+            if values:
+                reference_rows = reference.execute(
+                    f"SELECT v FROM read_{kind}(?) ORDER BY v", [f"{root}/{pattern}"]
+                ).fetchall()
+                assert reference_rows == [(value,) for value in values]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_parquet_glob_traverses_hive_partition_folders(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    remote: bool,
+) -> None:
+    import duckdb
+
+    root = tmp_path / "data"
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(
+        root,
+        "parquet",
+        [("year=2024/x.parquet", 1), ("year=2024/month=01/x.parquet", 2), ("regular/x.parquet", 3)],
+        client,
+    )
+    base = "s3://docs/data" if remote else str(root)
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        for pattern, expected in [
+            ("year=*/*.parquet", [1]),
+            ("year=*/month=*/*.parquet", [2]),
+            ("*/*.parquet", [1, 3]),
+        ]:
+            assert reference.execute(
+                "SELECT v FROM read_parquet(?, hive_partitioning = false) ORDER BY v",
+                [f"{root}/{pattern}"],
+            ).fetchall() == [(value,) for value in expected]
+            rows = engine.sql(
+                f"SELECT v FROM read_parquet('{base}/{pattern}') ORDER BY v"
+            ).to_arrow_table()
+            assert rows.to_pylist() == [{"v": value} for value in expected]
+
+        rows = engine.sql(
+            f"SELECT v FROM read_parquet('{base}/*.parquet') ORDER BY v"
+        ).to_arrow_table()
+        assert rows.to_pylist() == [{"v": 1}, {"v": 2}]

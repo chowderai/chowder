@@ -594,11 +594,20 @@ fn channel_metadata_fields() -> Fields {
 #[derive(Debug)]
 pub(crate) struct McapTable {
     urls: Vec<ListingTableUrl>,
+    source_prefix: Option<String>,
 }
 
 impl McapTable {
     pub(crate) fn new(urls: Vec<ListingTableUrl>) -> Self {
-        Self { urls }
+        Self {
+            urls,
+            source_prefix: None,
+        }
+    }
+
+    pub(crate) fn with_source_prefix(mut self, source_prefix: Option<String>) -> Self {
+        self.source_prefix = source_prefix;
+        self
     }
 }
 
@@ -677,7 +686,13 @@ impl TableProvider for McapTable {
             .target_partitions()
             .max(1)
             .min(source_concurrency);
-        let objects = list_mcap_objects(&self.urls, state, listing_concurrency).await?;
+        let objects = list_mcap_objects(
+            &self.urls,
+            self.source_prefix.as_deref(),
+            state,
+            listing_concurrency,
+        )
+        .await?;
         let file_count = objects.len();
 
         let mut pushed = McapFilter::default();
@@ -705,6 +720,7 @@ impl TableProvider for McapTable {
 
 async fn list_mcap_objects(
     urls: &[ListingTableUrl],
+    source_prefix: Option<&str>,
     state: &dyn Session,
     concurrency: usize,
 ) -> DFResult<Vec<McapObject>> {
@@ -719,7 +735,10 @@ async fn list_mcap_objects(
             let mut objects = Vec::new();
             while let Some(meta) = files.next().await.transpose()? {
                 let store_url_ref: &url::Url = store_url.as_ref();
-                let source = source_name(store_url_ref, &meta.location)?;
+                let source = match source_prefix {
+                    Some(prefix) => format!("{prefix}{}", meta.location),
+                    None => source_name(store_url_ref, &meta.location)?,
+                };
                 objects.push(McapObject {
                     source,
                     store: store.clone(),

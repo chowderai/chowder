@@ -5,14 +5,84 @@
 //! mutating process-global environment variables.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use datafusion::common::{internal_datafusion_err, Result as DFResult};
+use datafusion::execution::object_store::{DefaultObjectStoreRegistry, ObjectStoreRegistry};
 use object_store::{ObjectStore, RetryConfig};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::PyErr;
+use url::{Position, Url};
 
 mod s3;
+
+/// Azure ABFS URLs carry the container in the username. DataFusion's default registry
+/// ignores userinfo, which would route multiple containers on one account to the same store.
+#[derive(Default)]
+pub(crate) struct SourceStoreRegistry {
+    default: DefaultObjectStoreRegistry,
+    azure: RwLock<HashMap<String, Arc<dyn ObjectStore>>>,
+}
+
+impl std::fmt::Debug for SourceStoreRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceStoreRegistry")
+            .finish_non_exhaustive()
+    }
+}
+
+fn azure_container_authority(url: &Url) -> Option<&str> {
+    (matches!(url.scheme(), "az" | "azure" | "abfs" | "abfss" | "adl")
+        && !url.username().is_empty())
+    .then(|| &url[..Position::BeforePath])
+}
+
+impl ObjectStoreRegistry for SourceStoreRegistry {
+    fn register_store(
+        &self,
+        url: &Url,
+        store: Arc<dyn ObjectStore>,
+    ) -> Option<Arc<dyn ObjectStore>> {
+        match azure_container_authority(url) {
+            Some(authority) => self
+                .azure
+                .write()
+                .unwrap()
+                .insert(authority.to_owned(), store),
+            None => self.default.register_store(url, store),
+        }
+    }
+
+    fn deregister_store(&self, url: &Url) -> DFResult<Arc<dyn ObjectStore>> {
+        match azure_container_authority(url) {
+            Some(authority) => self
+                .azure
+                .write()
+                .unwrap()
+                .remove(authority)
+                .ok_or_else(|| {
+                    internal_datafusion_err!("No suitable object store found for {authority}")
+                }),
+            None => self.default.deregister_store(url),
+        }
+    }
+
+    fn get_store(&self, url: &Url) -> DFResult<Arc<dyn ObjectStore>> {
+        match azure_container_authority(url) {
+            Some(authority) => self
+                .azure
+                .read()
+                .unwrap()
+                .get(authority)
+                .cloned()
+                .ok_or_else(|| {
+                    internal_datafusion_err!("No suitable object store found for {authority}")
+                }),
+            None => self.default.get_store(url),
+        }
+    }
+}
 
 /// Map an object_store error — a build failure (credential/config) or a runtime
 /// `list`/`get`/`head`/range — to Python `OSError` (`PyIOError`).

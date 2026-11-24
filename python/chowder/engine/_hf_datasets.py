@@ -460,18 +460,18 @@ def _resolve_subset_split(
     if len(trailing) == 2:
         subset, split = trailing
         subset = _pick_config(index, subset, repo)
-        return subset, _pick_split(index[subset], split, repo)
+        return subset, _pick_split(index[subset], split, repo, subset)
     if not trailing:
         subset = _pick_config(index, None, repo)
-        return subset, _pick_split(index[subset], None, repo)
+        return subset, _pick_split(index[subset], None, repo, subset)
     (seg,) = trailing
     if seg in index:
-        return seg, _pick_split(index[seg], None, repo)
+        return seg, _pick_split(index[seg], None, repo, seg)
     subset = _pick_config(index, None, repo)
-    return subset, _pick_split(index[subset], seg, repo)
+    return subset, _pick_split(index[subset], seg, repo, subset)
 
 
-def _pick_split(splits: dict[str, list[str]], split: str | None, repo: str) -> str:
+def _pick_split(splits: dict[str, list[str]], split: str | None, repo: str, subset: str) -> str:
     names = list(splits)
     if split is not None:
         if split not in splits:
@@ -484,9 +484,8 @@ def _pick_split(splits: dict[str, list[str]], split: str | None, repo: str) -> s
     # Require an explicit split when several exist: train is not an author-designated
     # default, and selecting it silently would hide part of the dataset.
     raise HfDatasetError(
-        f"hf:// dataset {repo!r} has multiple splits {names}; specify one explicitly, e.g. "
-        f"hf://datasets/{repo}/{names[0]} (no split is defaulted — `train` would silently hide the "
-        f"other splits)."
+        f"hf:// dataset {repo!r} subset {subset!r} has multiple splits {names}; "
+        f"specify one explicitly, e.g. hf://datasets/{repo}/{subset}/{names[0]}"
     )
 
 
