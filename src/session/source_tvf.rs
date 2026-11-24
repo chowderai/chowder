@@ -1307,10 +1307,7 @@ mod tabular_directory_metadata_tests {
         use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
         for kind in ["csv", "json", "parquet"] {
-            // Synthetic listing entries isolate discovery; statistics tests use real Parquet files.
-            let ctx = SessionContext::new_with_config(
-                datafusion::prelude::SessionConfig::new().with_collect_statistics(false),
-            );
+            let ctx = SessionContext::new();
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
                 .map(|index| ObjectMeta {

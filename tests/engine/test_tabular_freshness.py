@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import chowder
@@ -9,6 +10,113 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+
+def _saved_parquet_runner(engine: chowder.Engine, query: str, mode: str) -> Callable[[], pa.Table]:
+    if mode == "relation":
+        return engine.sql(query).to_arrow_table
+    if mode == "view":
+        engine.sql(f"CREATE VIEW limited AS {query}").to_arrow_table()
+        return lambda: engine.sql("SELECT * FROM limited").to_arrow_table()
+    engine.sql(f"PREPARE limited AS {query}").to_arrow_table()
+    return lambda: engine.sql("EXECUTE limited").to_arrow_table()
+
+
+@pytest.mark.parametrize("mode", ["relation", "view", "prepared"])
+@pytest.mark.parametrize("selection", ["directory", "glob"])
+def test_parquet_limit_reruns_only_open_needed_files(
+    tmp_path: Path, moto_s3, caplog, mode: str, selection: str
+) -> None:
+    import logging
+    import re
+
+    client, _ = moto_s3
+    path = tmp_path / "file.parquet"
+
+    def put_all(values: list[int]) -> None:
+        _write(path, "parquet", values)
+        for index in range(20):
+            client.put_object(
+                Bucket="docs", Key=f"limited/{index:02}.parquet", Body=path.read_bytes()
+            )
+
+    put_all([7, 8, 9])
+    source = "s3://docs/limited/" + ("*.parquet" if selection == "glob" else "")
+    with chowder.Engine() as engine:
+        run = _saved_parquet_runner(engine, f"SELECT v FROM read_parquet('{source}') LIMIT 1", mode)
+        assert run().to_pylist() == [{"v": 7}]
+
+        def check(expected: int) -> None:
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="werkzeug"):
+                assert run().to_pylist() == [{"v": expected}]
+            messages = [record.message for record in caplog.records]
+            gets = [
+                match.group(1)
+                for message in messages
+                if (match := re.search(r"GET (/docs/limited/[^ ]+)", message))
+            ]
+            # Freshness needs a footer and data GET, but only for the file actually read.
+            assert len(gets) == 2, messages
+            assert len(set(gets)) == 1, messages
+            assert sum("GET /docs?list-type=2" in message for message in messages) == 1
+            assert not any("HEAD /docs/limited/" in message for message in messages)
+
+        check(7)
+        check(7)
+        put_all([90, *range(1000)])
+        check(90)
+
+
+@pytest.mark.parametrize("mode", ["relation", "view", "prepared"])
+@pytest.mark.parametrize("selection", ["directory", "glob"])
+@pytest.mark.parametrize(
+    "projection,suffix",
+    [
+        ("v", "WHERE v = 42 LIMIT 1"),
+        ("v", "ORDER BY v DESC LIMIT 3 OFFSET 1"),
+        ("v", "LIMIT 0"),
+        ("COUNT(*) AS n", "LIMIT 1"),
+    ],
+    ids=["filter", "ordered-offset", "zero", "aggregate"],
+)
+def test_parquet_limits_preserve_freshness_and_query_semantics(
+    tmp_path: Path, moto_s3, mode: str, selection: str, projection: str, suffix: str
+) -> None:
+    client, _ = moto_s3
+
+    def put(name: str, values: list[int]) -> None:
+        path = tmp_path / name
+        pq.write_table(pa.table({"v": pa.array(values, type=pa.int64())}), path)
+        client.put_object(Bucket="docs", Key=f"changing/{name}", Body=path.read_bytes())
+
+    put("a.parquet", [1, 2])
+    put("empty.parquet", [])
+    client.put_object(Bucket="docs", Key="changing/zero.parquet", Body=b"")
+    source = "s3://docs/changing/" + ("*.parquet" if selection == "glob" else "")
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        run = _saved_parquet_runner(
+            engine, f"SELECT {projection} FROM read_parquet('{source}') {suffix}", mode
+        )
+
+        def check() -> None:
+            files = ",".join(f"'{path}'" for path in sorted(tmp_path.glob("*.parquet")))
+            expected = reference.execute(
+                f"SELECT {projection} FROM read_parquet([{files}]) {suffix}"
+            ).fetchall()
+            result = run().to_pylist()
+            assert [tuple(row.values()) for row in result] == expected
+
+        check()
+        put("a.parquet", [42, *range(100, 1124)])
+        check()
+        put("new.parquet", [42, 5000])
+        check()
+        (tmp_path / "a.parquet").unlink()
+        client.delete_object(Bucket="docs", Key="changing/a.parquet")
+        check()
+        put("new.parquet", [])
+        check()
 
 
 def test_prepared_statements_persist_across_executions(tmp_path: Path) -> None:

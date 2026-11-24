@@ -274,7 +274,9 @@ impl TableProvider for TabularTable {
             .format
             .file_source(TableSchema::new(self.schema.clone(), vec![]));
         let format_state = self.source.format_state(state)?;
-        let collect_stats = self.source.kind == "parquet" && state.config().collect_statistics();
+        // Eager statistics defeat a pushed-down limit; open files only as the reader needs them.
+        let collect_stats =
+            self.source.kind == "parquet" && state.config().collect_statistics() && limit.is_none();
         let store = format_state
             .runtime_env()
             .object_store(self.source.url.object_store())?;
