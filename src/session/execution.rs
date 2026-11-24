@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use datafusion::arrow::array::RecordBatch;
+use datafusion::arrow::datatypes::{Schema, SchemaRef};
 use datafusion::common::Result as DFResult;
 use datafusion::execution::context::SessionContext;
 use datafusion::execution::session_state::SessionState;
@@ -102,6 +103,33 @@ pub(super) fn prepare_query_state(
     *query_state.config_mut() = query_config;
     query_state.mark_start_execution();
     query_state
+}
+
+/// Keep the logical plan's nullable fields when physical optimization proves this
+/// execution returns a non-null value. A later execution may no longer have that proof.
+fn relation_output_schema(physical: SchemaRef, logical: &Schema) -> SchemaRef {
+    if physical.fields().len() != logical.fields().len() {
+        return physical;
+    }
+
+    let mut widened = None;
+    for (index, (output, declared)) in physical.fields().iter().zip(logical.fields()).enumerate() {
+        if declared.is_nullable()
+            && !output.is_nullable()
+            && declared.name() == output.name()
+            && declared.data_type() == output.data_type()
+        {
+            let fields = widened.get_or_insert_with(|| physical.fields().to_vec());
+            fields[index] = Arc::new(output.as_ref().clone().with_nullable(true));
+        }
+    }
+    match widened {
+        Some(fields) => Arc::new(Schema::new_with_metadata(
+            fields,
+            physical.metadata().clone(),
+        )),
+        None => physical,
+    }
 }
 
 /// Build and format the physical plan shared by SQL diagnostics and `Relation.explain()`.
@@ -347,6 +375,7 @@ impl ChowderSession {
         py: Python<'_>,
         query_state: SessionState,
         logical_plan: LogicalPlan,
+        read_only: bool,
         cancellation: &Arc<QueryCancellation>,
     ) -> PyResult<(
         QueryStream,
@@ -354,6 +383,7 @@ impl ChowderSession {
         bool,
         Py<crate::source_progress::QuerySourceProgress>,
     )> {
+        let logical_schema = read_only.then(|| Arc::clone(logical_plan.schema()));
         let built = block_on_interruptible(py, &self.rt, cancellation, async {
             let query_state = prepare_query_state(query_state, cancellation);
             let df = DataFrame::new(query_state, logical_plan);
@@ -390,7 +420,10 @@ impl ChowderSession {
             built.ok_or_else(|| cancellation.take_pyerr())?;
         let (plan, task_ctx, used_counted, used_native_source, source_progress) = built
             .map_err(|error| map_query_error(&error, cancellation, SqlErrorPhase::Planning))?;
-        let schema = plan.schema();
+        let schema = match logical_schema {
+            Some(logical) => relation_output_schema(plan.schema(), logical.as_arrow()),
+            None => plan.schema(),
+        };
         let reader = BlockingStreamReader {
             state: PhysicalStreamState::NotStarted { plan, task_ctx },
             schema: schema.clone(),

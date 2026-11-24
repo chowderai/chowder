@@ -275,3 +275,38 @@ def test_external_parquet_integer_extrema_and_count_still_use_footer(tmp_path: P
         query = "SELECT MIN(i) AS lo, MAX(i) AS hi, COUNT(f) AS n FROM samples"
         assert engine.sql(query).to_arrow_table().to_pylist() == [{"lo": 2, "hi": 3, "n": 3}]
         assert "PlaceholderRowExec" in engine.sql(query).explain()
+
+
+@pytest.mark.parametrize("progress", [False, "json"])
+def test_saved_external_parquet_aggregate_keeps_nullable_schema(
+    tmp_path: Path, progress: bool | str
+) -> None:
+    path = tmp_path / "values.parquet"
+    _write(path, pa.table({"v": pa.array([1, 2], pa.int64())}))
+    with chowder.Engine(progress=progress) as engine:
+        engine.sql("SET datafusion.execution.collect_statistics = true").close()
+        engine.sql(f"CREATE EXTERNAL TABLE samples STORED AS PARQUET LOCATION '{path}'").close()
+        relation = engine.sql("SELECT MIN(v) AS m FROM samples")
+        assert "PlaceholderRowExec" in relation.explain()
+        first = relation.to_arrow_table()
+        schema = pa.schema([pa.field("m", pa.int64(), nullable=True)])
+        assert relation.schema == first.schema == schema
+        assert first.to_pylist() == [{"m": 1}]
+
+        replacement = tmp_path / "replacement.parquet"
+        _write(replacement, pa.table({"v": pa.array([None, None], pa.int64())}))
+        replacement.replace(path)
+
+        second = relation.to_arrow_table()
+        assert second.schema == schema
+        assert second.to_pylist() == [{"m": None}]
+
+        (batch,) = list(relation)
+        assert batch.schema == schema
+        assert batch.to_pylist() == [{"m": None}]
+
+        with pa.RecordBatchReader.from_stream(relation) as reader:
+            assert reader.schema == schema
+            streamed = reader.read_all()
+        assert streamed.schema == schema
+        assert streamed.to_pylist() == [{"m": None}]
