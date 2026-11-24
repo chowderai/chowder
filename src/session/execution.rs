@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use datafusion::arrow::array::RecordBatch;
+use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::Result as DFResult;
 use datafusion::execution::context::SessionContext;
 use datafusion::execution::session_state::SessionState;
@@ -27,6 +28,7 @@ type PlannedPhysicalQuery = (
     bool,
     bool,
     crate::source_progress::QuerySourceProgress,
+    SchemaRef,
 );
 
 enum Interruptible<T> {
@@ -368,16 +370,19 @@ impl ChowderSession {
         bool,
         Py<crate::source_progress::QuerySourceProgress>,
     )> {
-        // Statistics can fold nullable aggregates into non-null literals for one execution.
-        // The bound logical schema remains the result contract across replanning.
-        let schema = Arc::new(logical_plan.schema().as_arrow().clone());
         let built = block_on_interruptible(py, &self.rt, cancellation, async {
             let query_state = prepare_query_state(query_state, cancellation)?;
-            let df = DataFrame::new(query_state, logical_plan);
             let used_counted =
-                cancellation.progress_enabled() && logical_uses_counted_udf(df.logical_plan());
-            let task_ctx = Arc::new(df.task_ctx());
-            let plan = df.create_physical_plan().await?;
+                cancellation.progress_enabled() && logical_uses_counted_udf(&logical_plan);
+            // Resolve public names/types once, then capture nullability before physical statistics
+            // can fold aggregates into non-null literals. These are DataFusion's two planning stages.
+            let logical_plan = query_state.optimize(&logical_plan)?;
+            let schema = Arc::new(logical_plan.schema().as_arrow().clone());
+            let task_ctx = Arc::new(TaskContext::from(&query_state));
+            let plan = query_state
+                .query_planner()
+                .create_physical_plan(&logical_plan, &query_state)
+                .await?;
             // Plain tokenizer UDFs see one RecordBatch at a time. The completed physical plan is
             // the authoritative boundary for an exact whole-query denominator; publish it before
             // any stream can activate the counters. Unknown/inexact inputs remain count-ups.
@@ -401,11 +406,12 @@ impl ChowderSession {
                 used_counted,
                 used_native_source,
                 source_progress,
+                schema,
             ))
         })?;
         let built: DFResult<PlannedPhysicalQuery> =
             built.ok_or_else(|| cancellation.take_pyerr())?;
-        let (plan, task_ctx, used_counted, used_native_source, source_progress) = built
+        let (plan, task_ctx, used_counted, used_native_source, source_progress, schema) = built
             .map_err(|error| map_query_error(&error, cancellation, SqlErrorPhase::Planning))?;
         let reader = BlockingStreamReader {
             state: PhysicalStreamState::NotStarted { plan, task_ctx },

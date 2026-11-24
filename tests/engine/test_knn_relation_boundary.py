@@ -229,6 +229,7 @@ def test_ai_carried_operand_is_evaluated_for_the_neighbor_relation(tmp_path, kin
             "SELECT id, neighbors(emb, 1, id, infer(content, 'q?', BOOL).output) nn "
             f"FROM {source} ORDER BY id LIMIT 1"
         )
+        assert relation.schema.field("nn").type.value_type.names == ["similarity", "id", "col_1"]
         plan = relation.explain()
         rows = relation.to_arrow_table().to_pylist()
         assert rows[0]["nn"][0]["id"] == "c"
