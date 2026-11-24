@@ -419,7 +419,7 @@ impl ChowderSession {
                 ),
             });
             let (reader, used_counted, used_native_source, source_progress) =
-                self.execute_logical_plan(py, query_state, logical_plan, &cancellation)?;
+                self.execute_logical_plan(py, query_state, logical_plan, read_only, &cancellation)?;
             Ok((
                 reader,
                 used_counted,
@@ -446,7 +446,8 @@ impl ChowderSession {
         self.reclaim_deferred_python(py);
         let logical_plan = plan.logical_plan.clone();
         let (cancellation, planning) = self.take_execution(execution)?;
-        let result = self.execute_logical_plan(py, self.ctx.state(), logical_plan, &cancellation);
+        let result =
+            self.execute_logical_plan(py, self.ctx.state(), logical_plan, true, &cancellation);
         drop(planning);
         result
     }
