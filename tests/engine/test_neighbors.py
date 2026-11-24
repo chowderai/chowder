@@ -4,9 +4,12 @@ struct shape, self-exclusion, payload gathering, and k-clamping (src/knn/mod.rs)
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import chowder
 import pyarrow as pa
 import pytest
+from chowder._native import format_sql_types
 
 
 def _docs() -> pa.Table:
@@ -608,6 +611,37 @@ def test_knn_over_a_file_scan(tmp_path: object) -> None:
     labels = dict(zip(clu.column("id").to_pylist(), clu.column("c").to_pylist(), strict=True))
     assert labels["a"] == labels["b"] != labels["c"], "clustering is correct over a file scan"
     assert nbr.num_rows == 4, "neighbors() returns one row per input row over a file scan"
+
+
+@pytest.mark.parametrize(
+    "projection",
+    [
+        "neighbors(embedding, 1, (title, release_year))",
+        "unnest(neighbors(embedding, 1, (title, release_year)))",
+    ],
+    ids=["neighbor-list", "unnested-neighbor"],
+)
+def test_describe_matches_neighbors_result_schema(tmp_path: Path, projection: str) -> None:
+    import pyarrow.parquet as pq
+
+    movies = _docs().rename_columns(["title", "embedding"])
+    movies = movies.append_column("release_year", pa.array([2001, 2002, 2003, 2004], pa.int32()))
+    path = tmp_path / "movies.parquet"
+    pq.write_table(movies, path)
+    query = f"SELECT {projection} AS similar_movies FROM read_parquet('{path}')"
+
+    with chowder.Engine(progress=False) as engine:
+        described = engine.sql(f"DESCRIBE {query}").to_arrow_table().to_pylist()
+        schema = engine.sql(query).to_arrow_table().schema
+
+    assert described == [
+        {
+            "column_name": field.name,
+            "data_type": data_type,
+            "is_nullable": "YES" if field.nullable else "NO",
+        }
+        for field, data_type in zip(schema, format_sql_types(schema), strict=True)
+    ]
 
 
 def test_zero_vector_row_gets_null_semantics() -> None:
