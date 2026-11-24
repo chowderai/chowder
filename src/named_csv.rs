@@ -12,6 +12,7 @@ use datafusion_datasource::file_scan_config::FileScanConfig;
 use datafusion_datasource::file_stream::{FileOpenFuture, FileOpener};
 use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
 use datafusion_datasource::{source::DataSourceExec, PartitionedFile, TableSchema};
+use futures::StreamExt;
 use object_store::ObjectStore;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -135,6 +136,10 @@ impl FileOpener for NamedCsvOpener {
                 .downcast_ref::<CsvSource>()
                 .ok_or_else(|| exec_datafusion_err!("named CSV source is not CSV"))?;
             let header = read_header(&source.state, store.clone(), &file, &config, csv).await?;
+            // Blank lines contain no header record; there is nothing for a decoder to read.
+            if header.names.is_empty() {
+                return Ok(futures::stream::empty().boxed());
+            }
             let bound = source.table_schema().file_schema();
             let fields: Vec<_> = header
                 .names

@@ -14,6 +14,122 @@ import pyarrow.parquet as pq
 import pytest
 
 
+@pytest.mark.parametrize("selection", ["directory", "glob"])
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+@pytest.mark.parametrize(
+    "payload,remaining",
+    [
+        (b"", []),
+        (b"\n\n", []),
+        (b"\r\n\r\n", []),
+        (b"\r\r", []),
+        (b"\n\r\n\r\n\n", []),
+        (b"\r\n" * 6000, []),
+        (b"v\n", []),
+        (b"\n\r\nv\r\n", []),
+    ],
+    ids=[
+        "empty",
+        "lf",
+        "crlf",
+        "cr",
+        "mixed",
+        "long-blank",
+        "header-only",
+        "blank-header",
+    ],
+)
+def test_csv_no_record_files_do_not_break_saved_or_fresh_scans(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    selection: str,
+    remote: bool,
+    payload: bytes,
+    remaining: list[int],
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+
+    def write(name: str, content: bytes) -> None:
+        (tmp_path / name).write_bytes(content)
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"blank-csv/{name}", Body=content)
+
+    write("a.csv", b"v\n1\n")
+    write("b.csv", b"v\n2\n")
+    source = "s3://docs/blank-csv/" if remote else f"{tmp_path}/"
+    if selection == "glob":
+        source += "*.csv"
+    count_query = f"SELECT COUNT(*) AS n FROM read_csv('{source}')"
+    rows_query = f"SELECT v FROM read_csv('{source}') ORDER BY v"
+    with chowder.Engine() as engine:
+        count = engine.sql(count_query)
+        rows = engine.sql(rows_query)
+        assert count.to_arrow_table().to_pylist() == [{"n": 2}]
+        assert rows.to_arrow_table().to_pylist() == [{"v": 1}, {"v": 2}]
+        for content, values in [(payload, [1, *remaining]), (b"v\n3\n", [1, 3])]:
+            write("b.csv", content)
+            expected_rows = [{"v": value} for value in values]
+            assert count.to_arrow_table().to_pylist() == [{"n": len(values)}]
+            assert rows.to_arrow_table().to_pylist() == expected_rows
+            assert engine.sql(count_query).to_arrow_table().to_pylist() == [{"n": len(values)}]
+            assert engine.sql(rows_query).to_arrow_table().to_pylist() == expected_rows
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"other\n2\n", b'""\n2\n', b",other\n,2\n", b" \n2\n"],
+    ids=["other-header", "quoted-empty-header", "delimiter-header", "space-header"],
+)
+@pytest.mark.parametrize("selection", ["directory", "glob"])
+def test_csv_real_records_are_not_mistaken_for_no_header(
+    tmp_path: Path, payload: bytes, selection: str
+) -> None:
+    (tmp_path / "a.csv").write_bytes(b"v\n1\n")
+    path = tmp_path / "b.csv"
+    path.write_bytes(b"v\n2\n")
+    source = f"{tmp_path}/" + ("*.csv" if selection == "glob" else "")
+    query = f"SELECT COUNT(*) AS n FROM read_csv('{source}')"
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_csv('{source}')")
+        count = engine.sql(query)
+        assert rows.to_arrow_table().num_rows == 2
+        assert count.to_arrow_table().to_pylist() == [{"n": 2}]
+        path.write_bytes(payload)
+        assert count.to_arrow_table().to_pylist() == [{"n": 2}]
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 2}]
+        with pytest.raises(Exception, match=r"missing bound column.*v"):
+            rows.to_arrow_table()
+
+
+@pytest.mark.parametrize(
+    "payload", [b'v\n""\n', b"v\n\n2\n"], ids=["quoted-empty-record", "blank-then-record"]
+)
+def test_csv_records_with_the_bound_header_are_retained(tmp_path: Path, payload: bytes) -> None:
+    path = tmp_path / "data.csv"
+    path.write_bytes(b"v\n2\n")
+    with chowder.Engine() as engine:
+        count = engine.sql(f"SELECT COUNT(*) AS n FROM read_csv('{path}')")
+        assert count.to_arrow_table().to_pylist() == [{"n": 1}]
+        path.write_bytes(payload)
+        assert count.to_arrow_table().to_pylist() == [{"n": 1}]
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_saved_csv_header_discovery_reads_past_a_long_blank_prefix(
+    tmp_path: Path, newline: bytes
+) -> None:
+    path = tmp_path / "data.csv"
+    path.write_bytes(b"v\n2\n")
+    with chowder.Engine() as engine:
+        count = engine.sql(f"SELECT COUNT(*) AS n FROM read_csv('{path}')")
+        rows = engine.read_csv(path)
+        assert count.to_arrow_table().to_pylist() == [{"n": 1}]
+        assert rows.to_arrow_table().to_pylist() == [{"v": 2}]
+        path.write_bytes(newline * 12000 + b"v" + newline + b"3" + newline)
+        assert count.to_arrow_table().to_pylist() == [{"n": 1}]
+        assert rows.to_arrow_table().to_pylist() == [{"v": 3}]
+
+
 @pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
 @pytest.mark.parametrize("consumer", ["table", "batches", "c_stream"])
 def test_logical_schema_survives_existing_external_table_statistics(
