@@ -15,7 +15,7 @@ use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
 use datafusion_datasource::file_groups::FileGroup;
 use datafusion_datasource::file_scan_config::FileScanConfigBuilder;
 use datafusion_datasource::{PartitionedFile, TableSchema};
-use futures::{StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use object_store::ObjectMeta;
 
 pub(crate) fn directory_extensions(kind: &str) -> Result<&'static [&'static str]> {
@@ -274,79 +274,18 @@ impl TableProvider for TabularTable {
             .format
             .file_source(TableSchema::new(self.schema.clone(), vec![]));
         let format_state = self.source.format_state(state)?;
-        // Eager statistics defeat a pushed-down limit; open files only as the reader needs them.
-        let collect_stats =
-            self.source.kind == "parquet" && state.config().collect_statistics() && limit.is_none();
-        let store = format_state
-            .runtime_env()
-            .object_store(self.source.url.object_store())?;
-        let cache = format_state
-            .runtime_env()
-            .cache_manager
-            .get_file_statistic_cache();
-        // Saved and newly bound relations can project different schemas over the same files.
-        let statistics_table = Some(datafusion::common::TableReference::bare(format!(
-            "{:?}:{:?}",
-            self.source.url.get_table_ref(),
-            self.schema
-        )));
-        let files: Vec<_> = futures::stream::iter(snapshot.files.iter().cloned())
-            .map(|meta| {
-                let store = store.clone();
-                let cache = cache.clone();
-                let statistics_table = statistics_table.clone();
-                let format_state = &format_state;
-                async move {
-                    let file = PartitionedFile::from(meta.clone());
-                    if !collect_stats {
-                        return Ok(file);
-                    }
-                    let key = datafusion::execution::cache::TableScopedPath {
-                        table: statistics_table,
-                        path: meta.location.clone(),
-                    };
-                    if let Some(cached) = cache
-                        .as_ref()
-                        .and_then(|c| c.get(&key))
-                        .filter(|c| c.is_valid_for(&meta))
-                    {
-                        return Ok(file
-                            .with_statistics(cached.statistics.clone())
-                            .with_ordering(cached.ordering.clone()));
-                    }
-                    let inferred = self
-                        .format
-                        .infer_stats_and_ordering(format_state, &store, self.schema.clone(), &meta)
-                        .await?;
-                    let statistics = Arc::new(inferred.statistics);
-                    if let Some(cache) = cache {
-                        cache.put(
-                            &key,
-                            datafusion::execution::cache::cache_manager::CachedFileMetadata::new(
-                                meta,
-                                statistics.clone(),
-                                inferred.ordering.clone(),
-                            ),
-                        );
-                    }
-                    Ok::<_, datafusion::common::DataFusionError>(
-                        file.with_statistics(statistics)
-                            .with_ordering(inferred.ordering),
-                    )
-                }
-            })
-            .buffer_unordered(state.config_options().execution.meta_fetch_concurrency)
-            .try_collect()
-            .await?;
-        let (groups, statistics) = datafusion_datasource::compute_all_files_statistics(
-            FileGroup::new(files).split_files(self.target_partitions),
-            self.schema.clone(),
-            collect_stats,
-            false,
-        )?;
         let config = FileScanConfigBuilder::new(self.source.url.object_store(), source)
-            .with_file_groups(groups)
-            .with_statistics(statistics)
+            .with_file_groups(
+                FileGroup::new(
+                    snapshot
+                        .files
+                        .iter()
+                        .cloned()
+                        .map(PartitionedFile::from)
+                        .collect(),
+                )
+                .split_files(self.target_partitions),
+            )
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();

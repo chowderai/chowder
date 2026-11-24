@@ -1,7 +1,9 @@
 """External file changes are visible between executions, as in DuckDB."""
 
 import json
+import math
 import os
+import struct
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,6 +12,129 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+
+@pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
+@pytest.mark.parametrize("consumer", ["table", "batches", "c_stream"])
+def test_logical_schema_survives_existing_external_table_statistics(
+    tmp_path: Path, aggregate: str, consumer: str
+) -> None:
+    path = tmp_path / "external.parquet"
+    input_schema = pa.schema([pa.field("v", pa.int64(), nullable=True)])
+
+    def write(values: list[int | None]) -> None:
+        pq.write_table(pa.Table.from_pydict({"v": values}, schema=input_schema), path)
+
+    write([1, 2])
+    with chowder.Engine() as engine:
+        engine.sql(
+            f"CREATE EXTERNAL TABLE independent STORED AS PARQUET LOCATION '{path}'"
+        ).to_arrow_table()
+        relation = engine.sql(f"SELECT {aggregate}(v) AS m FROM independent")
+        plan = relation.explain()
+        assert "PlaceholderRowExec" in plan and "DataSourceExec" not in plan, plan
+        declared = pa.schema([pa.field("m", pa.int64(), nullable=True)])
+        for index, values in enumerate(([1, 2], [None, None], [], [5, 9])):
+            if index:
+                write(values)
+            if consumer == "table":
+                result = relation.to_arrow_table()
+            elif consumer == "batches":
+                batches = list(relation)
+                assert all(batch.schema.equals(declared, check_metadata=True) for batch in batches)
+                result = pa.Table.from_batches(batches, schema=declared)
+            else:
+                with pa.RecordBatchReader.from_stream(relation) as reader:
+                    assert reader.schema.equals(declared, check_metadata=True)
+                    result = reader.read_all()
+            assert relation.schema.equals(declared, check_metadata=True)
+            assert result.schema.equals(declared, check_metadata=True)
+            expected = (
+                (min(values) if aggregate == "MIN" else max(values))
+                if values and values[0] is not None
+                else None
+            )
+            assert result.to_pylist() == [{"m": expected}]
+
+
+@pytest.mark.parametrize("data_type", [pa.float32(), pa.float64()], ids=["float32", "float64"])
+@pytest.mark.parametrize("selection", ["file", "glob", "directory"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "finite",
+        "positive_nan",
+        "negative_nan",
+        "equal_bounds_nan",
+        "infinities",
+        "signed_zero",
+        "all_null",
+        "empty",
+    ],
+)
+def test_native_parquet_float_aggregates_match_row_scans(
+    tmp_path: Path, data_type: pa.DataType, selection: str, case: str
+) -> None:
+    negative_nan = struct.unpack(">d", bytes.fromhex("fff8000000000000"))[0]
+    values = {
+        "finite": [3.0, 2.0, None],
+        "positive_nan": [3.0, float("nan"), 2.0, None],
+        "negative_nan": [3.0, negative_nan, 2.0, None],
+        "equal_bounds_nan": [3.0, float("nan"), 3.0, None],
+        "infinities": [float("inf"), float("-inf"), 2.0, None],
+        "signed_zero": [0.0, -0.0, None],
+        "all_null": [None, None],
+        "empty": [],
+    }[case]
+    parts = [values[:2], values[2:]] if selection == "glob" else [values]
+    for index, part in enumerate(parts):
+        pq.write_table(
+            pa.table({"v": pa.array(part, type=data_type)}),
+            tmp_path / f"{index}.parquet",
+            row_group_size=2 if selection == "directory" else None,
+        )
+    source = {
+        "file": str(tmp_path / "0.parquet"),
+        "glob": f"{tmp_path}/*.parquet",
+        "directory": f"{tmp_path}/",
+    }[selection]
+    # An unoptimizable sum must not hide footer-based MIN/MAX folding in the test.
+    projections = (
+        "MIN(v) AS lo, MAX(v) AS hi, COUNT(*) AS n, COUNT(v) AS valid",
+        "SUM(v) AS total, AVG(v) AS mean",
+    )
+    results = []
+    with chowder.Engine() as engine:
+        for enabled in (False, True):
+            engine.sql(
+                f"SET datafusion.execution.collect_statistics = {str(enabled).lower()}"
+            ).to_arrow_table()
+            row = {}
+            for projection in projections:
+                row.update(
+                    engine.sql(f"SELECT {projection} FROM read_parquet('{source}')")
+                    .to_arrow_table()
+                    .to_pylist()[0]
+                )
+            results.append(row)
+
+    def normalize(row: dict) -> dict:
+        return {
+            key: ("nan", math.copysign(1.0, value))
+            if isinstance(value, float) and math.isnan(value)
+            else value.hex()
+            if isinstance(value, float)
+            else value
+            for key, value in row.items()
+        }
+
+    assert normalize(results[0]) == normalize(results[1])
+    assert results[1]["n"] == len(values)
+    assert results[1]["valid"] == sum(value is not None for value in values)
+    if case in ("positive_nan", "equal_bounds_nan"):
+        assert math.isnan(results[1]["hi"])
+    elif case == "negative_nan":
+        assert math.isnan(results[1]["lo"])
 
 
 @pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
@@ -150,6 +275,54 @@ def test_parquet_limit_reruns_only_open_needed_files(
 
 
 @pytest.mark.parametrize("mode", ["relation", "view", "prepared"])
+def test_filtered_parquet_limit_does_not_fetch_footers_during_planning(
+    tmp_path: Path, moto_s3, caplog, record_testsuite_property, mode: str
+) -> None:
+    import logging
+    import re
+
+    client, _ = moto_s3
+    path = tmp_path / "file.parquet"
+    _write(path, "parquet", [7, 8, 9])
+    for index in range(20):
+        client.put_object(Bucket="docs", Key=f"filtered/{index:02}.parquet", Body=path.read_bytes())
+    query = "SELECT v FROM read_parquet('s3://docs/filtered/') WHERE v >= 7 LIMIT 1"
+    with chowder.Engine() as engine:
+        relation = engine.sql(query) if mode == "relation" else None
+        if mode == "view":
+            engine.sql(f"CREATE VIEW filtered AS {query}").to_arrow_table()
+        elif mode == "prepared":
+            engine.sql(f"PREPARE filtered AS {query}").to_arrow_table()
+
+        def result():
+            if relation is not None:
+                return relation
+            return engine.sql("SELECT * FROM filtered" if mode == "view" else "EXECUTE filtered")
+
+        assert result().to_arrow_table().to_pylist() == [{"v": 7}]
+
+        for attempt in range(2):
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="werkzeug"):
+                reader = pa.RecordBatchReader.from_stream(result())
+            planning = [record.message for record in caplog.records]
+            assert sum("GET /docs?list-type=2" in message for message in planning) == 1
+            assert not any("GET /docs/filtered/" in message for message in planning), planning
+            assert not any("HEAD /docs/filtered/" in message for message in planning), planning
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="werkzeug"), reader:
+                assert reader.read_all().to_pylist() == [{"v": 7}]
+            gets = [
+                match.group(1)
+                for record in caplog.records
+                if (match := re.search(r"GET (/docs/filtered/[^ ]+)", record.message))
+            ]
+            # Reader buffering may open more files; do not make eager planning a prerequisite.
+            assert 0 < len(gets) <= 40, gets
+            record_testsuite_property(f"filtered_limit_execution_gets_{mode}_{attempt}", len(gets))
+
+
+@pytest.mark.parametrize("mode", ["relation", "view", "prepared"])
 @pytest.mark.parametrize("selection", ["directory", "glob"])
 @pytest.mark.parametrize(
     "projection,suffix",
@@ -257,7 +430,7 @@ def test_sql_runtime_memory_limit_persists_and_can_be_reset(mode: str) -> None:
 
 @pytest.mark.parametrize("selection", ["file", "glob", "directory"])
 @pytest.mark.parametrize("collect_statistics", [True, False])
-def test_parquet_statistics_enable_metadata_counts_and_refresh(
+def test_native_parquet_keeps_row_scan_planning_and_refreshes_counts(
     tmp_path: Path, selection: str, collect_statistics: bool
 ) -> None:
     path = tmp_path / "a.parquet"
@@ -273,11 +446,11 @@ def test_parquet_statistics_enable_metadata_counts_and_refresh(
         for values in ([1, 2, 3], list(range(1000)), [7]):
             _write(path, "parquet", values)
             plan = relation.explain()
-            assert ("DataSourceExec" not in plan) == collect_statistics, plan
+            assert "DataSourceExec" in plan, plan
             assert relation.to_arrow_table().to_pylist() == [{"n": len(values)}]
 
 
-def test_parquet_statistics_keep_bound_schemas_independent(tmp_path: Path) -> None:
+def test_saved_and_fresh_parquet_schemas_remain_independent(tmp_path: Path) -> None:
     path = tmp_path / "changing.parquet"
     pq.write_table(pa.table({"v": [1, 2, 3]}), path)
     with chowder.Engine() as engine:
@@ -575,7 +748,7 @@ def test_parquet_binding_and_scan_share_listing_and_footers(
         messages = [record.message for record in caplog.records]
         assert sum("GET /docs?list-type=2" in message for message in messages) == 1
         assert not any("HEAD /docs/requests/" in message for message in messages)
-        # Metadata-only counts need just the four footers; sums also read column data.
+        # The native reader can count rows from footers without decoding column data.
         assert sum("GET /docs/requests/" in message for message in messages) == (
             8 if aggregate == "sum" else 4
         )
