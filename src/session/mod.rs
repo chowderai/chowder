@@ -12,6 +12,7 @@ mod media_flight;
 mod optimizer;
 mod python;
 mod source_tvf;
+pub(crate) use source_tvf::TabularSource;
 mod stream;
 
 pub(crate) use ai_udf::{
