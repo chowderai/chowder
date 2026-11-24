@@ -337,15 +337,33 @@ def test_parquet_glob_traverses_hive_partition_folders(
     request: pytest.FixtureRequest,
     remote: bool,
 ) -> None:
+    import duckdb
+
     root = tmp_path / "data"
     client = request.getfixturevalue("moto_s3")[0] if remote else None
     _write_glob_files(
         root,
         "parquet",
-        [("year=2024/month=01/x.parquet", 1), ("regular/x.parquet", 2)],
+        [("year=2024/x.parquet", 1), ("year=2024/month=01/x.parquet", 2), ("regular/x.parquet", 3)],
         client,
     )
     base = "s3://docs/data" if remote else str(root)
-    with chowder.Engine() as engine:
-        rows = engine.sql(f"SELECT v FROM read_parquet('{base}/*.parquet')").to_arrow_table()
-    assert rows.to_pylist() == [{"v": 1}]
+    with chowder.Engine() as engine, duckdb.connect() as reference:
+        for pattern, expected in [
+            ("year=*/*.parquet", [1]),
+            ("year=*/month=*/*.parquet", [2]),
+            ("*/*.parquet", [1, 3]),
+        ]:
+            assert reference.execute(
+                "SELECT v FROM read_parquet(?, hive_partitioning = false) ORDER BY v",
+                [f"{root}/{pattern}"],
+            ).fetchall() == [(value,) for value in expected]
+            rows = engine.sql(
+                f"SELECT v FROM read_parquet('{base}/{pattern}') ORDER BY v"
+            ).to_arrow_table()
+            assert rows.to_pylist() == [{"v": value} for value in expected]
+
+        rows = engine.sql(
+            f"SELECT v FROM read_parquet('{base}/*.parquet') ORDER BY v"
+        ).to_arrow_table()
+        assert rows.to_pylist() == [{"v": 1}, {"v": 2}]

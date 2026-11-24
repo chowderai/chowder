@@ -390,11 +390,20 @@ async fn list_native_tabular_files(
                 continue;
             };
             let mut segments = segments.collect::<Vec<_>>();
-            let Some(filename) = segments.pop() else {
+            if segments.is_empty() {
                 continue;
-            };
-            // Preserve DataFusion's implicit traversal of Hive partition folders.
+            }
+            if pattern.matches_with(&segments.join("/"), glob_options) {
+                metadata.push(file);
+                continue;
+            }
+            // Preserve implicit traversal when the pattern skips Hive partition folders.
+            let filename = segments.pop().expect("the path has a filename");
+            let folder_count = segments.len();
             segments.retain(|segment| !segment.contains('='));
+            if segments.len() == folder_count {
+                continue;
+            }
             segments.push(filename);
             if pattern.matches_with(&segments.join("/"), glob_options) {
                 metadata.push(file);

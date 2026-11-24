@@ -157,7 +157,7 @@ The Chowder MCP `query` tool lets your AI agent run SQL using your local filesys
 Read data directly from local disk or remote storage using your existing credentials and permissions.
 
 For CSV, JSON, and Parquet globs, `*` matches within one folder and `**` crosses folders.
-Hive partition folders such as `year=2024` are skipped when matching.
+Hive partition folders such as `year=2024` can be matched by name, or are skipped when the pattern doesn't name them.
 
 Supported remote data sources include:
 
