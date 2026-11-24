@@ -718,6 +718,26 @@ fn resolve_hf_source(registry: &Py<PyAny>, kind: &str, glob: &str) -> DFResult<V
     .map_err(|e| exec_datafusion_err!("read_{kind}: hf resolution failed for {glob:?}: {e}"))
 }
 
+/// Inspect only the URL path so signed query strings can contain glob characters.
+fn validate_http_source(source: &str) -> DFResult<()> {
+    let Some(url) = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+    else {
+        return Ok(());
+    };
+    let authority_and_path = url.split(['?', '#']).next().unwrap_or_default();
+    let path = authority_and_path
+        .split_once('/')
+        .map_or("", |(_, path)| path);
+    if path.is_empty() || path.ends_with('/') || path.contains(['*', '[', '{']) {
+        return Err(exec_datafusion_err!(
+            "HTTP sources must be a URL to a single file; globs and directories aren't supported over HTTP"
+        ));
+    }
+    Ok(())
+}
+
 impl TableFunctionImpl for PyProviderTableFn {
     fn call(&self, args: &[Expr]) -> DFResult<Arc<dyn TableProvider>> {
         let string_glob = |e: &Expr| {
@@ -748,6 +768,7 @@ impl TableFunctionImpl for PyProviderTableFn {
                 ))
             }
         };
+        validate_http_source(&glob)?;
         self.source.provider(self.kind, &glob, window_s)
     }
 }
@@ -828,6 +849,7 @@ impl SchemaProvider for GlobSchemaProvider {
         // Route the bare path to its source kind by extension, then build via the SAME SourceBuilder as
         // the matching table function — one source path per kind, local or remote. The bare-path form
         // can't carry the `window_s` arg, so video/audio use the default window.
+        validate_http_source(name)?;
         match resolve_source_kind(&self.source.registry, name)? {
             Some(kind) => Ok(Some(self.source.provider(&kind, name, None)?)),
             None => Ok(None),
@@ -985,10 +1007,9 @@ mod native_source_url_tests {
 
     #[test]
     fn signed_url_query_is_not_mistaken_for_a_glob() {
-        let url = parse_native_listing_url(
-            "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1",
-        )
-        .unwrap();
+        let source = "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1";
+        validate_http_source(source).unwrap();
+        let url = parse_native_listing_url(source).unwrap();
         assert!(url.get_glob().is_none());
         assert_eq!(url.get_url().path(), "/run.mcap");
     }

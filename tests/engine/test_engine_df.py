@@ -3335,7 +3335,11 @@ def test_resolve_subset_split_disambiguates_single_segment() -> None:
     """A single trailing segment resolves against the dataset's subset list: a subset name selects
     the subset (then its split — sole, or raise), a non-subset name is a split of the sole/default
     subset. Two segments are explicit ``<subset>/<split>``; none defaults both."""
-    from chowder.engine._hf_datasets import HfDatasetError, _resolve_subset_split
+    from chowder.engine._hf_datasets import (
+        HfDatasetError,
+        _resolve_subset_split,
+        parse_hf_dataset_uri,
+    )
 
     glue = {"cola": {"train": ["u"]}, "mrpc": {"train": ["u"], "validation": ["u"]}}
     single = {"default": {"train": ["u"], "validation": ["u"]}}
@@ -3345,8 +3349,12 @@ def test_resolve_subset_split_disambiguates_single_segment() -> None:
         "cola",
         "train",
     )
-    with pytest.raises(HfDatasetError, match="multiple splits"):
-        _resolve_subset_split(glue, ["mrpc"], "r")  # mrpc has 2 splits → must name one
+    with pytest.raises(HfDatasetError, match=r"subset 'mrpc' has multiple splits") as exc:
+        _resolve_subset_split(glue, ["mrpc"], "nyu-mll/glue")
+    suggested_uri = str(exc.value).rsplit(" ", 1)[-1]
+    assert suggested_uri == "hf://datasets/nyu-mll/glue/mrpc/train"
+    repo, trailing = parse_hf_dataset_uri(suggested_uri)
+    assert _resolve_subset_split(glue, trailing, repo) == ("mrpc", "train")
     # single segment = a SPLIT of the sole/default subset (the name isn't a subset).
     assert _resolve_subset_split(single, ["validation"], "r") == ("default", "validation")
     # two segments = explicit subset/split; zero = fully defaulted (but glue's multi-subset raises).
@@ -3371,12 +3379,12 @@ def test_pick_config_and_split_policy() -> None:
     with pytest.raises(HfDatasetError, match="subset 'z' not in"):
         _pick_config({"a": {}}, "z", "r")
     # split: sole → implicit; explicit → honored; MULTIPLE → always raise (even if 'train' exists).
-    assert _pick_split({"validation": ["u"]}, None, "r") == "validation"
-    assert _pick_split({"train": ["u"], "test": ["u"]}, "test", "r") == "test"
+    assert _pick_split({"validation": ["u"]}, None, "r", "default") == "validation"
+    assert _pick_split({"train": ["u"], "test": ["u"]}, "test", "r", "default") == "test"
     with pytest.raises(HfDatasetError, match="multiple splits"):
-        _pick_split({"train": ["u"], "test": ["u"]}, None, "r")
+        _pick_split({"train": ["u"], "test": ["u"]}, None, "r", "default")
     with pytest.raises(HfDatasetError, match="multiple splits"):
-        _pick_split({"a": ["u"], "b": ["u"]}, None, "r")
+        _pick_split({"a": ["u"], "b": ["u"]}, None, "r", "default")
 
 
 def test_retry_meta_retries_transient_400_fails_fast_on_404(monkeypatch) -> None:
