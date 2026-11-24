@@ -368,6 +368,9 @@ impl ChowderSession {
         bool,
         Py<crate::source_progress::QuerySourceProgress>,
     )> {
+        // Statistics can fold nullable aggregates into non-null literals for one execution.
+        // The bound logical schema remains the result contract across replanning.
+        let schema = Arc::new(logical_plan.schema().as_arrow().clone());
         let built = block_on_interruptible(py, &self.rt, cancellation, async {
             let query_state = prepare_query_state(query_state, cancellation)?;
             let df = DataFrame::new(query_state, logical_plan);
@@ -404,7 +407,6 @@ impl ChowderSession {
             built.ok_or_else(|| cancellation.take_pyerr())?;
         let (plan, task_ctx, used_counted, used_native_source, source_progress) = built
             .map_err(|error| map_query_error(&error, cancellation, SqlErrorPhase::Planning))?;
-        let schema = plan.schema();
         let reader = BlockingStreamReader {
             state: PhysicalStreamState::NotStarted { plan, task_ctx },
             schema: schema.clone(),

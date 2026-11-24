@@ -12,6 +12,87 @@ import pyarrow.parquet as pq
 import pytest
 
 
+@pytest.mark.parametrize("aggregate", ["MIN", "MAX"])
+@pytest.mark.parametrize("selection", ["file", "glob", "directory"])
+@pytest.mark.parametrize("consumer", ["table", "batches", "c_stream"])
+def test_saved_parquet_aggregate_schema_stays_logical_across_rewrites(
+    tmp_path: Path, aggregate: str, selection: str, consumer: str
+) -> None:
+    path = tmp_path / "nullable.parquet"
+    schema = pa.schema([pa.field("v", pa.int64(), nullable=True)])
+
+    def write(values: list[int | None]) -> None:
+        pq.write_table(pa.Table.from_pydict({"v": values}, schema=schema), path)
+
+    write([1, 2])
+    source = {"file": str(path), "glob": f"{tmp_path}/*.parquet", "directory": f"{tmp_path}/"}[
+        selection
+    ]
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT {aggregate}(v) AS m FROM read_parquet('{source}')")
+        declared = pa.schema([pa.field("m", pa.int64(), nullable=True)])
+        assert relation.schema.equals(declared, check_metadata=True)
+        for index, values in enumerate(([1, 2], [None, None], [], [5, 9])):
+            if index:
+                write(values)
+            if consumer == "table":
+                result = relation.to_arrow_table()
+            elif consumer == "batches":
+                batches = list(relation)
+                assert all(batch.schema.equals(declared, check_metadata=True) for batch in batches)
+                result = pa.Table.from_batches(batches, schema=declared)
+            else:
+                with pa.RecordBatchReader.from_stream(relation) as reader:
+                    assert reader.schema.equals(declared, check_metadata=True)
+                    result = reader.read_all()
+            assert relation.schema.equals(declared, check_metadata=True)
+            assert result.schema.equals(declared, check_metadata=True)
+            non_null = [value for value in values if value is not None]
+            expected = (
+                (min(non_null) if aggregate == "MIN" else max(non_null)) if non_null else None
+            )
+            assert result.to_pylist() == [{"m": expected}]
+
+
+def test_logical_schema_preserves_nullable_aggregates_and_non_nullable_expressions(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "nullable.parquet"
+    schema = pa.schema([pa.field("v", pa.int64(), nullable=True)])
+
+    def write(values: list[int | None]) -> None:
+        pq.write_table(pa.Table.from_pydict({"v": values}, schema=schema), path)
+
+    write([1, 2])
+    expected_schema = pa.schema(
+        [
+            pa.field("lo", pa.int64(), nullable=True),
+            pa.field("hi", pa.int64(), nullable=True),
+            pa.field("n", pa.int64(), nullable=False),
+            pa.field("marker", pa.int64(), nullable=False),
+        ]
+    )
+    with chowder.Engine() as engine:
+        relation = engine.sql(
+            f"SELECT MIN(v) AS lo, MAX(v) AS hi, COUNT(*) AS n, 42 AS marker "
+            f"FROM read_parquet('{path}')"
+        )
+        for index, values in enumerate(([1, 2], [None, None], [], [5, 9])):
+            if index:
+                write(values)
+            result = relation.to_arrow_table()
+            assert result.schema.equals(expected_schema, check_metadata=True)
+            assert relation.schema.equals(expected_schema, check_metadata=True)
+            assert result.to_pylist() == [
+                {
+                    "lo": min(values) if values and values[0] is not None else None,
+                    "hi": max(values) if values and values[0] is not None else None,
+                    "n": len(values),
+                    "marker": 42,
+                }
+            ]
+
+
 def _saved_parquet_runner(engine: chowder.Engine, query: str, mode: str) -> Callable[[], pa.Table]:
     if mode == "relation":
         return engine.sql(query).to_arrow_table
