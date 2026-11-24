@@ -9,6 +9,7 @@ prunes whole row groups). These tests pin the end-to-end SQL behavior + the push
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import chowder
@@ -245,3 +246,32 @@ def test_read_parquet_orders_multi_file_struct_projection_by_an_unselected_colum
             .to_pylist()
         )
     assert rows == [{"r": "embed", "s": "y"}, {"r": "infer", "s": "x"}]
+
+
+@pytest.mark.parametrize("dtype", [pa.float32(), pa.float64()])
+@pytest.mark.parametrize("sign", [-1.0, 1.0])
+def test_external_parquet_float_extrema_match_row_scan(tmp_path: Path, dtype, sign: float) -> None:
+    path = tmp_path / "values.parquet"
+    _write(path, pa.table({"v": pa.array([3.0, math.copysign(math.nan, sign), 2.0, None], dtype)}))
+    results = []
+    for collect in ("true", "false"):
+        with chowder.Engine() as engine:
+            engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+            engine.sql(f"CREATE EXTERNAL TABLE samples STORED AS PARQUET LOCATION '{path}'").close()
+            result = engine.sql("SELECT MIN(v) AS lo, MAX(v) AS hi FROM samples").to_arrow_table()
+            results.append(result.to_pylist()[0])
+
+    finite, nan = ("hi", "lo") if sign < 0 else ("lo", "hi")
+    assert results[0][finite] == results[1][finite] == (3.0 if sign < 0 else 2.0)
+    assert all(math.isnan(row[nan]) and math.copysign(1.0, row[nan]) == sign for row in results)
+
+
+def test_external_parquet_integer_extrema_and_count_still_use_footer(tmp_path: Path) -> None:
+    path = tmp_path / "values.parquet"
+    _write(path, pa.table({"f": [math.nan, 1.0, 2.0], "i": [3, None, 2]}))
+    with chowder.Engine() as engine:
+        engine.sql("SET datafusion.execution.collect_statistics = true").close()
+        engine.sql(f"CREATE EXTERNAL TABLE samples STORED AS PARQUET LOCATION '{path}'").close()
+        query = "SELECT MIN(i) AS lo, MAX(i) AS hi, COUNT(f) AS n FROM samples"
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"lo": 2, "hi": 3, "n": 3}]
+        assert "PlaceholderRowExec" in engine.sql(query).explain()
