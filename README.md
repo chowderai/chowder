@@ -167,7 +167,8 @@ Supported remote data sources include:
 - Azure Blob Storage
 - Direct HTTPS URLs
 
-Google Cloud Storage and Azure Blob Storage require credentials for public data as well.
+Chowder tries unsigned reads for Amazon S3, Google Cloud Storage, and Azure Blob Storage when
+credential discovery finds no credentials. Private data requires credentials with read access.
 
 See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 

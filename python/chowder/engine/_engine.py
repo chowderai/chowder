@@ -898,6 +898,7 @@ class Engine:
             return
 
         from chowder.engine._backends import (
+            _AZURE_SCHEMES,
             _HF_SCHEME,
             _REMOTE_DOC_SCHEMES,
             _normalize_azure_uri,
@@ -956,7 +957,12 @@ class Engine:
             else:
                 config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
-            if self._native_stores_registered.get(authority) == fp:
+            # GCS and Azure discover credentials lazily in the store. Rebuild for
+            # each query so metadata, ADC, and Azure CLI state are checked again.
+            if (
+                not store_uri.startswith(("gs://", *_AZURE_SCHEMES))
+                and self._native_stores_registered.get(authority) == fp
+            ):
                 continue
             self._session.register_object_store(store_uri, config)
             self._native_stores_registered[authority] = fp
