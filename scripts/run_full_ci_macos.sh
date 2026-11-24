@@ -100,7 +100,9 @@ ruff format --check .
 mypy python/chowder
 cargo fmt --check
 cargo clippy --lib -- -D warnings
-cargo test --lib
+# A standalone Rust test binary cannot locate uv's Python standard library from argv[0].
+ci_python_home="$(python -c 'import sys; print(sys.base_prefix)')"
+PYTHONHOME="$ci_python_home" cargo test --lib
 
 echo "==> Prefetching the catalog-pinned inference runtimes"
 pinned_llama="$(python -c 'from chowder.llm.managed_binary import prefetch_llama_binary; print(prefetch_llama_binary())')"
