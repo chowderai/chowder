@@ -346,7 +346,10 @@ impl TabularSource {
             let store = state.runtime_env().object_store(url.object_store())?;
             return match store.head(url.prefix()).await {
                 Ok(file) if file.size > 0 => Ok(vec![file]),
-                Ok(_) | Err(StoreError::NotFound { .. }) => Ok(Vec::new()),
+                Ok(_) => Ok(Vec::new()),
+                Err(StoreError::NotFound { path, .. }) => {
+                    Err(exec_datafusion_err!("file not found: {path}"))
+                }
                 Err(error) => Err(error.into()),
             };
         }
