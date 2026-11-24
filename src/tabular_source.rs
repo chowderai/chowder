@@ -64,8 +64,17 @@ impl TableProvider for TabularTable {
                 projection,
             )?)));
         }
-        let groups = FileGroup::new(files.into_iter().map(PartitionedFile::from).collect())
-            .split_files(self.target_partitions);
+        let files = files
+            .into_iter()
+            .map(|meta| {
+                let file = PartitionedFile::from(meta);
+                match &self.source.http_store {
+                    Some(store) => file.with_extension(Arc::clone(store)),
+                    None => file,
+                }
+            })
+            .collect();
+        let groups = FileGroup::new(files).split_files(self.target_partitions);
         let source = self
             .format
             .file_source(TableSchema::new(Arc::clone(&self.schema), vec![]));

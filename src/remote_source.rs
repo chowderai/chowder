@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use url::{Position, Url};
 
-use crate::object_store_env::{build_object_store_with_probe, store_err};
+use crate::object_store_env::{
+    build_http_file_store, build_object_store_with_probe, store_err, trailing_slash_http_url,
+};
 use crate::source_io::python::ByteSourceHandle;
 use crate::source_io::{io_runtime, ByteSource, ObjectSource};
 
@@ -154,6 +156,7 @@ pub(crate) struct RemoteSource {
     listing: Mutex<Listing>,
     /// `scheme://authority` (e.g. `s3://docs`) — prepended to each key to form the full URI.
     authority: String,
+    bound_http_uri: Option<String>,
 }
 
 #[pymethods]
@@ -196,6 +199,7 @@ impl RemoteSource {
             store,
             listing: Mutex::new(listing),
             authority,
+            bound_http_uri: None,
         })
     }
 
@@ -204,7 +208,16 @@ impl RemoteSource {
     #[staticmethod]
     #[pyo3(signature = (url, config=None))]
     fn from_url(url: String, config: Option<HashMap<String, String>>) -> PyResult<Self> {
-        let (store, authority, key) = parse_glob(&url, &config.unwrap_or_default(), None)?;
+        let config = config.unwrap_or_default();
+        if let Some(http_url) = trailing_slash_http_url(&url) {
+            return Ok(Self {
+                authority: http_url[..Position::BeforePath].to_owned(),
+                store: build_http_file_store(http_url, &config)?,
+                listing: Mutex::new(Listing::Literal(Some(OsPath::default()))),
+                bound_http_uri: Some(url),
+            });
+        }
+        let (store, authority, key) = parse_glob(&url, &config, None)?;
         if key.is_empty() {
             return Err(PyValueError::new_err("remote URL has no object key"));
         }
@@ -212,6 +225,7 @@ impl RemoteSource {
             store,
             listing: Mutex::new(Listing::Literal(Some(parse_key(&key)?))),
             authority,
+            bound_http_uri: None,
         })
     }
 
@@ -286,7 +300,10 @@ impl RemoteSource {
                 Listing::Literal(slot) => match slot.take() {
                     Some(key) => {
                         let meta = self.store.head(&key).await.map_err(store_err)?;
-                        let uri = format!("{}/{}", self.authority, key.as_ref());
+                        let uri = self
+                            .bound_http_uri
+                            .clone()
+                            .unwrap_or_else(|| format!("{}/{}", self.authority, key.as_ref()));
                         Ok(Some(listed_object(uri, &meta)))
                     }
                     None => Ok(None),
@@ -311,6 +328,10 @@ impl RemoteSource {
     /// Convert an external URL to the raw URI yielded by this source's listing.
     /// Resolve/encode once at the control-plane boundary, never per byte read.
     fn uri_from_url(&self, url: String) -> PyResult<String> {
+        if self.bound_http_uri.is_some() {
+            self.key_path(&url)?;
+            return Ok(url);
+        }
         let (_, authority, key) = parse_url(&url)?;
         if authority != self.authority {
             return Err(PyValueError::new_err(format!(
@@ -377,6 +398,11 @@ impl RemoteSource {
     /// The object_store `Path` for `uri`, which must be under this source's `scheme://authority`.
     /// Shared by metadata lookup and pinned source construction for one bucket-scoping check.
     fn key_path(&self, uri: &str) -> PyResult<OsPath> {
+        if let Some(expected) = &self.bound_http_uri {
+            return (uri == expected)
+                .then(OsPath::default)
+                .ok_or_else(|| PyValueError::new_err("URL does not match the bound HTTP file"));
+        }
         let key = uri
             .strip_prefix(&self.authority)
             .and_then(|key| key.strip_prefix('/'))
@@ -447,6 +473,7 @@ mod tests {
             store: Arc::new(object_store::memory::InMemory::new()),
             listing: Mutex::new(Listing::Literal(None)),
             authority: "s3://bucket".into(),
+            bound_http_uri: None,
         };
         assert_eq!(source.key_path("s3://bucket/a b").unwrap().as_ref(), "a b");
         assert_eq!(

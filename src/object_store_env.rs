@@ -121,6 +121,25 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
+pub(crate) fn trailing_slash_http_url(source: &str) -> Option<Url> {
+    // URL parsing supplies "/" for a bare host. Require a slash in the input.
+    let authority_and_path = source.split_once("://")?.1.split(['?', '#']).next()?;
+    if !authority_and_path.contains('/') {
+        return None;
+    }
+    let url = Url::parse(source).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.path().ends_with('/')).then_some(url)
+}
+
+/// The store's empty key reads the full URL, including its final slash and query.
+pub(crate) fn build_http_file_store(
+    mut url: Url,
+    config: &HashMap<String, String>,
+) -> Result<Arc<dyn ObjectStore>, PyErr> {
+    url.set_fragment(None);
+    build_object_store(url.scheme(), url.as_str(), config)
+}
+
 /// Record S3 listing denials for directory detection.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,

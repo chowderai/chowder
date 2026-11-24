@@ -17,8 +17,8 @@ _DATA = Path(__file__).resolve().parents[1] / "data"
 @pytest.mark.parametrize(
     "reader", ["images", "documents", "videos", "audio", "text", "csv", "json", "parquet", "mcap"]
 )
-@pytest.mark.parametrize("path", ["/*/file.ext?signature=abc", "/folder/", ""])
-def test_http_sources_reject_globs_and_directories_in_planning(reader, path):
+@pytest.mark.parametrize("path", ["/*/file.ext?signature=abc", "/folder*/", ""])
+def test_http_sources_reject_globs_and_missing_paths_in_planning(reader, path):
     with (
         chowder.Engine() as engine,
         pytest.raises(Exception, match="HTTP sources must be a URL to a single file"),
@@ -26,8 +26,8 @@ def test_http_sources_reject_globs_and_directories_in_planning(reader, path):
         engine.sql(f"SELECT * FROM read_{reader}('https://example.invalid{path}')")
 
 
-@pytest.mark.parametrize("path", ["/*/file.jpg", "/folder/", ""])
-def test_bare_http_sources_reject_globs_and_directories_in_planning(path):
+@pytest.mark.parametrize("path", ["/*/file.jpg", "/folder*/", ""])
+def test_bare_http_sources_reject_globs_and_missing_paths_in_planning(path):
     with (
         chowder.Engine() as engine,
         pytest.raises(Exception, match="HTTP sources must be a URL to a single file"),
@@ -49,8 +49,18 @@ def test_bare_http_sources_reject_globs_and_directories_in_planning(path):
         ("mcap", "mcap", "sequence"),
     ],
 )
-@pytest.mark.parametrize("suffix", ["[1]", "{1,2}"])
-def test_http_sources_fetch_literal_filenames(tmp_path, reader, extension, projection, suffix):
+@pytest.mark.parametrize(
+    ("suffix", "target"),
+    [
+        ("[1]", None),
+        ("{1,2}", None),
+        pytest.param("", "/download/", id="trailing-slash"),
+        pytest.param("", "/download/?signature=abc*%5B1%5D#fragment", id="signed-trailing-slash"),
+    ],
+)
+def test_http_sources_fetch_literal_filenames(
+    tmp_path, reader, extension, projection, suffix, target
+):
     path = tmp_path / f"file{suffix}.{extension}"
     if reader == "images":
         Image.new("RGB", (8, 8), "blue").save(path)
@@ -68,12 +78,16 @@ def test_http_sources_fetch_literal_filenames(tmp_path, reader, extension, proje
         _write(path, reader, 7)
 
     requests = []
-    with _serve_range_file(path, requests) as url, chowder.Engine() as engine:
-        result = engine.sql(f"SELECT {projection} FROM read_{reader}('{url}') LIMIT 1")
-        (value,) = result.to_arrow_table().column(0).to_pylist()
+    columns = f"{projection}, source" if target and reader in {"text", "mcap"} else projection
+    with _serve_range_file(path, requests, target=target) as url, chowder.Engine() as engine:
+        result = engine.sql(f"SELECT {columns} FROM read_{reader}('{url}') LIMIT 1")
+        (row,) = result.to_arrow_table().to_pylist()
 
     assert {method for method, _ in requests} == {"HEAD", "GET"}
-    assert {requested for _, requested in requests} == {f"/{path.name}"}
+    assert {requested for _, requested in requests} == {"/download/" if target else f"/{path.name}"}
+    if columns != projection:
+        assert row["source"] == url
+    value = row[projection]
     if reader in {"csv", "json", "parquet"}:
         assert value == 7
     elif reader == "mcap":
@@ -98,5 +112,19 @@ def test_bare_http_source_fetches_bracketed_filename(tmp_path, extension):
 
     assert {method for method, _ in requests} == {"HEAD", "GET"}
     assert {requested for _, requested in requests} == {f"/{path.name}"}
+    column, value = ("v", 7) if extension == "csv" else ("content", "hello")
+    assert [row[column] for row in rows] == [value]
+
+
+@pytest.mark.parametrize("extension", ["txt", "csv"])
+def test_bare_http_source_fetches_trailing_slash_path(tmp_path, extension):
+    path = tmp_path / f"file.{extension}"
+    path.write_text("v\n7\n" if extension == "csv" else "hello\n")
+    target = f"/{path.name}/"
+    requests = []
+    with _serve_range_file(path, requests, target=target) as url, chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT * FROM '{url}'").to_arrow_table().to_pylist()
+
+    assert set(requests) == {("HEAD", target), ("GET", target)}
     column, value = ("v", 7) if extension == "csv" else ("content", "hello")
     assert [row[column] for row in rows] == [value]

@@ -75,12 +75,14 @@ def _path_ext(name: str) -> str | None:
     """The lowercased extension of a path/glob's LAST component (``dir/*.jpeg`` → ``jpeg``,
     ``s3://b/x.PNG`` → ``png``), or ``None`` when there's no extension. Uses the last path
     segment so a dotted directory earlier in the path can't be mistaken for an extension."""
-    tail = name.rsplit("/", 1)[-1]
     # For an http(s) URL, strip the query/fragment before the extension: a signed/direct media URL
     # (``video.mp4?token=abc``) otherwise yields ``mp4?token=abc`` and fails to route. Gated on the
     # scheme so a LOCAL glob keeps its ``?``/``#`` as literal wildcard/path chars.
     if name.startswith(("http://", "https://")):
-        tail = re.split(r"[?#]", tail, maxsplit=1)[0]
+        url = re.split(r"[?#]", name, maxsplit=1)[0]
+        path = url.split("://", 1)[1].partition("/")[2]
+        name = path.rstrip("/")
+    tail = name.rsplit("/", 1)[-1]
     dot = tail.rfind(".")
     if dot <= 0 or dot == len(tail) - 1:
         return None

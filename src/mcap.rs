@@ -86,7 +86,7 @@ use mcap::sans_io::linear_reader::{LinearReadEvent, LinearReader, LinearReaderOp
 use mcap::sans_io::summary_reader::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 use mcap::{Channel, Schema as McapSchema, Summary};
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectMeta, ObjectStore};
+use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use quick_cache::sync::{Cache, DefaultLifecycle};
 use quick_cache::{DefaultHashBuilder, OptionsBuilder, Weighter};
 
@@ -595,6 +595,7 @@ fn channel_metadata_fields() -> Fields {
 pub(crate) struct McapTable {
     urls: Vec<ListingTableUrl>,
     source_prefix: Option<String>,
+    http_file: Option<(String, Arc<dyn ObjectStore>)>,
 }
 
 impl McapTable {
@@ -602,6 +603,14 @@ impl McapTable {
         Self {
             urls,
             source_prefix: None,
+            http_file: None,
+        }
+    }
+
+    pub(crate) fn from_http_file(source: String, store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            http_file: Some((source, store)),
+            ..Self::new(vec![])
         }
     }
 
@@ -686,13 +695,21 @@ impl TableProvider for McapTable {
             .target_partitions()
             .max(1)
             .min(source_concurrency);
-        let objects = list_mcap_objects(
-            &self.urls,
-            self.source_prefix.as_deref(),
-            state,
-            listing_concurrency,
-        )
-        .await?;
+        let objects = if let Some((source, store)) = &self.http_file {
+            vec![McapObject {
+                source: source.clone(),
+                store: Arc::clone(store),
+                object_meta: store.head(&ObjectPath::default()).await?,
+            }]
+        } else {
+            list_mcap_objects(
+                &self.urls,
+                self.source_prefix.as_deref(),
+                state,
+                listing_concurrency,
+            )
+            .await?
+        };
         let file_count = objects.len();
 
         let mut pushed = McapFilter::default();

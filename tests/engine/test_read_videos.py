@@ -293,19 +293,24 @@ def test_read_videos_remote_progress_reports_warm_transcript_cache_hit(
 
 
 @contextmanager
-def _serve_range_file(path: Path, requests: list[tuple[str, str]] | None = None) -> Iterator[str]:
+def _serve_range_file(
+    path: Path, requests: list[tuple[str, str]] | None = None, *, target: str | None = None
+) -> Iterator[str]:
     """Serve one test-owned file with the standard HTTP byte-range contract."""
     payload = path.read_bytes()
+    target = target or f"/{path.name}"
+    expected = urlsplit(target)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args: object) -> None:
             pass
 
         def _matches_file(self) -> bool:
-            requested = unquote(urlsplit(self.path).path)
+            request = urlsplit(self.path)
+            requested = unquote(request.path)
             if requests is not None:
                 requests.append((self.command, requested))
-            if requested == f"/{path.name}":
+            if requested == unquote(expected.path) and request.query == expected.query:
                 return True
             self.send_error(404)
             return False
@@ -351,7 +356,7 @@ def _serve_range_file(path: Path, requests: list[tuple[str, str]] | None = None)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/{path.name}"
+        yield f"http://127.0.0.1:{server.server_address[1]}{target}"
     finally:
         server.shutdown()
         server.server_close()

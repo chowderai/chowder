@@ -2,6 +2,7 @@
 
 use super::ai_udf::literal_string;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use datafusion::catalog::{
@@ -21,6 +22,7 @@ use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
 
+use crate::object_store_env::{build_http_file_store, trailing_slash_http_url};
 use crate::PyGenProvider;
 
 pub(super) struct PyProviderTableFn {
@@ -202,7 +204,7 @@ fn build_native_listing_table(
     use datafusion::datasource::MemTable;
 
     if kind == "text" {
-        return build_native_text_table(registry, glob);
+        return build_native_text_table(&runtime_env, registry, glob);
     }
 
     // The format factory keeps schema inference and scan decoding consistent.
@@ -291,7 +293,9 @@ async fn infer_native_tabular_table(
         if files.is_empty() {
             return Ok(None);
         }
-        let store = state.runtime_env().object_store(url.object_store())?;
+        let store = state
+            .runtime_env()
+            .object_store(source.url.object_store())?;
         let schema = options.format.infer_schema(state, &store, &files).await?;
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
@@ -310,6 +314,42 @@ async fn infer_native_tabular_table(
 pub(crate) struct TabularSource {
     pub(crate) url: ListingTableUrl,
     extensions: Option<&'static [&'static str]>,
+    pub(crate) http_store: Option<Arc<BoundHttpStore>>,
+}
+
+/// DataFusion resolves stores by authority at execution time. Give each bound
+/// URL its own internal authority so files and signatures cannot overwrite one
+/// another, and retain the registration only while a table or scan uses it.
+#[derive(Debug)]
+pub(crate) struct BoundHttpStore {
+    runtime_env: Arc<RuntimeEnv>,
+    alias: Url,
+}
+
+impl BoundHttpStore {
+    fn register(runtime_env: &Arc<RuntimeEnv>, url: Url) -> DFResult<Arc<Self>> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let alias = Url::parse(&format!("chowder-http-file://file-{id}/"))
+            .expect("internal HTTP store URL is valid");
+        let store = build_http_file_store(url, &Default::default())
+            .map_err(|error| exec_datafusion_err!("{error}"))?;
+        runtime_env.register_object_store(&alias, crate::source_io::source_store(store));
+        Ok(Arc::new(Self {
+            runtime_env: Arc::clone(runtime_env),
+            alias,
+        }))
+    }
+
+    fn listing_url(&self) -> DFResult<ListingTableUrl> {
+        ListingTableUrl::try_new(self.alias.clone(), None)
+    }
+}
+
+impl Drop for BoundHttpStore {
+    fn drop(&mut self) {
+        let _ = self.runtime_env.deregister_object_store(&self.alias);
+    }
 }
 
 impl TabularSource {
@@ -322,7 +362,18 @@ impl TabularSource {
         let mut source = Self {
             url,
             extensions: None,
+            http_store: None,
         };
+        if let Some(url) = trailing_slash_http_url(source.url.get_url().as_str()) {
+            let bound = BoundHttpStore::register(state.runtime_env(), url)?;
+            source.url = bound.listing_url()?;
+            source.http_store = Some(bound);
+            let store = state
+                .runtime_env()
+                .object_store(source.url.object_store())?;
+            let file = store.head(source.url.prefix()).await?;
+            return Ok((source, vec![file]));
+        }
         if source.url.get_glob().is_none() {
             if !source.url.is_collection() {
                 let store = state
@@ -581,6 +632,14 @@ fn split_url_glob(path: &str) -> Option<(&str, &str)> {
 /// no native schema-inference I/O; HF URL resolution can still list/authenticate
 /// through the Python client during construction; file listing and footer/chunk reads remain lazy in `McapTable::scan/execute`.
 fn build_native_mcap_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
+    if let Some(url) = trailing_slash_http_url(glob) {
+        let store = build_http_file_store(url, &Default::default())
+            .map_err(|error| exec_datafusion_err!("read_mcap: {error}"))?;
+        return Ok(Arc::new(crate::mcap::McapTable::from_http_file(
+            glob.to_owned(),
+            crate::source_io::source_store(store),
+        )));
+    }
     let ResolvedNativeSource {
         urls,
         display_prefix,
@@ -614,7 +673,11 @@ type ResolvedTextSource = (
 /// here would try to start a runtime from within a runtime. The worker has no ambient Tokio
 /// context, inherits query cancellation, and stays owned by the shared finalization registry
 /// if the caller cancels before a non-cooperative callback returns.
-fn build_native_text_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
+fn build_native_text_table(
+    runtime_env: &Arc<RuntimeEnv>,
+    registry: &Py<PyAny>,
+    glob: &str,
+) -> DFResult<Arc<dyn TableProvider>> {
     use std::collections::HashMap;
 
     use datafusion::datasource::listing::ListingTableUrl;
@@ -670,12 +733,19 @@ fn build_native_text_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn
         return Ok(Arc::new(MemTable::try_new(schema, vec![vec![]])?));
     }
 
+    let http_store = trailing_slash_http_url(glob)
+        .map(|url| BoundHttpStore::register(runtime_env, url))
+        .transpose()?;
     let mut display_sources = HashMap::with_capacity(resolved.len());
     let mut files = Vec::with_capacity(resolved.len());
     let mut object_store = None;
     for (scan_url, display_source, size, e_tag, version, last_modified_ns) in resolved {
-        let url = ListingTableUrl::parse(&scan_url)
-            .map_err(|e| exec_datafusion_err!("read_text: bad path {scan_url:?}: {e}"))?;
+        let url = if let Some(bound) = &http_store {
+            bound.listing_url()?
+        } else {
+            ListingTableUrl::parse(&scan_url)
+                .map_err(|e| exec_datafusion_err!("read_text: bad path {scan_url:?}: {e}"))?
+        };
         let this_store = url.object_store();
         if let Some(expected) = &object_store {
             if expected != &this_store {
@@ -690,6 +760,9 @@ fn build_native_text_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn
         if matches!(url.get_url().scheme(), "http" | "https") {
             // The HTTP store escapes the parsed key when it builds the request URL.
             file.object_meta.location = url.prefix().clone();
+        }
+        if let Some(bound) = &http_store {
+            file = file.with_extension(Arc::clone(bound));
         }
         file.object_meta.e_tag = e_tag;
         file.object_meta.version = version;
@@ -735,9 +808,9 @@ fn validate_http_source(source: &str) -> DFResult<()> {
     };
     let authority_and_path = url.split(['?', '#']).next().unwrap_or_default();
     let path = authority_and_path
-        .split_once('/')
-        .map_or("", |(_, path)| path);
-    if path.is_empty() || path.ends_with('/') || path.contains('*') {
+        .find('/')
+        .map_or("", |start| &authority_and_path[start..]);
+    if path.is_empty() || path.contains('*') {
         return Err(exec_datafusion_err!(
             "HTTP sources must be a URL to a single file; globs and directories aren't supported over HTTP"
         ));
@@ -879,6 +952,29 @@ impl SchemaProvider for GlobSchemaProvider {
 #[cfg(test)]
 mod native_source_url_tests {
     use super::*;
+
+    #[test]
+    fn bound_http_stores_have_independent_scan_lifetimes() {
+        let runtime = Arc::new(RuntimeEnv::default());
+        let bind = |signature| {
+            let url = Url::parse(&format!(
+                "http://example.test/download/?signature={signature}"
+            ))
+            .unwrap();
+            BoundHttpStore::register(&runtime, url).unwrap()
+        };
+        let first = bind(1);
+        let second = bind(2);
+        let first_url = first.listing_url().unwrap().object_store();
+        let second_url = second.listing_url().unwrap().object_store();
+        assert_ne!(first_url, second_url);
+        assert!(runtime.object_store(&first_url).is_ok());
+        assert!(runtime.object_store(&second_url).is_ok());
+
+        drop(first);
+        assert!(runtime.object_store(&first_url).is_err());
+        assert!(runtime.object_store(&second_url).is_ok());
+    }
 
     #[tokio::test]
     async fn unsupported_tabular_kind_returns_an_error_before_io() {
