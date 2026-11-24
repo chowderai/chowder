@@ -73,12 +73,13 @@ def test_parquet_limit_reruns_only_open_needed_files(
 @pytest.mark.parametrize(
     "projection,suffix",
     [
+        ("v", "LIMIT 1"),
         ("v", "WHERE v = 42 LIMIT 1"),
         ("v", "ORDER BY v DESC LIMIT 3 OFFSET 1"),
         ("v", "LIMIT 0"),
         ("COUNT(*) AS n", "LIMIT 1"),
     ],
-    ids=["filter", "ordered-offset", "zero", "aggregate"],
+    ids=["plain", "filter", "ordered-offset", "zero", "aggregate"],
 )
 def test_parquet_limits_preserve_freshness_and_query_semantics(
     tmp_path: Path, moto_s3, mode: str, selection: str, projection: str, suffix: str
