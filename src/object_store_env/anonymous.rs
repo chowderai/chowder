@@ -249,7 +249,7 @@ impl Discovery {
 }
 
 /// Resolve once per store, on the first read. Explicit credentials and writes use the
-/// original signed store. Anonymous results live only as long as this query's store.
+/// original signed store. A successful discovery decision lasts for the life of the store.
 #[derive(Debug, Clone)]
 pub(super) struct CloudReads {
     signed: Arc<dyn ObjectStore>,

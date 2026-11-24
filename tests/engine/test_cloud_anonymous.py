@@ -138,15 +138,29 @@ def test_anonymous_public_object_reads(cloud_peer):
 
 def test_private_denial_and_later_managed_credentials(cloud_peer):
     _, uri, state = cloud_peer
-    with chowder.Engine() as engine:
-        private = f"{uri}/private.csv"
-        with pytest.raises(
+    private = f"{uri}/private.csv"
+    with (
+        chowder.Engine() as engine,
+        pytest.raises(
             SQLPlanningError, match=r"Anonymous access was denied.*require authentication"
-        ):
-            engine.read_csv(private).to_arrow_table()
-        state["discovery"] = "signed"
+        ),
+    ):
+        engine.read_csv(private).to_arrow_table()
+    state["discovery"] = "signed"
+    with chowder.Engine() as engine:
         assert engine.read_csv(private).to_arrow_table().to_pylist() == [{"value": 42}]
     assert state["storage_requests"][-1][2] == "Bearer test-token"
+
+
+def test_signed_queries_reuse_the_discovered_token(cloud_peer):
+    _, uri, state = cloud_peer
+    state["discovery"] = "signed"
+    private = f"{uri}/private.csv"
+    with chowder.Engine() as engine:
+        for _ in range(2):
+            assert engine.read_csv(private).to_arrow_table().to_pylist() == [{"value": 42}]
+    assert state["metadata_requests"] == 1
+    assert all(auth == "Bearer test-token" for _, _, auth in state["storage_requests"])
 
 
 def test_credential_failure_stays_visible_and_retries_next_query(cloud_peer):
