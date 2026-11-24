@@ -229,6 +229,7 @@ fn build_native_listing_table(
     // represent both `.json` and `.jsonl`.
     let options = ListingOptions::new(file_format).with_file_extension("");
     let kind = kind.to_owned();
+    let source = glob.to_owned();
 
     // A default session state sharing the ctx's RuntimeEnv sees the same object stores a scan would.
     let state = SessionStateBuilder::new()
@@ -242,7 +243,7 @@ fn build_native_listing_table(
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
-        let out = infer_native_tabular_table(&state, &kind, urls, !is_hf, options).await;
+        let out = infer_native_tabular_table(&state, &kind, &source, urls, !is_hf, options).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -278,6 +279,7 @@ fn build_native_listing_table(
 async fn infer_native_tabular_table(
     state: &datafusion::execution::SessionState,
     kind: &str,
+    source_input: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
     check_glob: bool,
     options: datafusion::datasource::listing::ListingOptions,
@@ -293,11 +295,24 @@ async fn infer_native_tabular_table(
         }
         let store = state.runtime_env().object_store(url.object_store())?;
         let schema = options.format.infer_schema(state, &store, &files).await?;
+        // Keep the original selector, including any glob suffix or Azure alias.
+        // HTTP userinfo and query parameters may carry credentials.
+        let display_source = if matches!(url.scheme(), "http" | "https") {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                &url.get_url()[url::Position::BeforeHost..url::Position::AfterPath]
+            )
+        } else {
+            source_input.to_owned()
+        };
+        let discovery_context = format!("read_{kind}('{}')", display_source.replace('\'', "''"));
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
             source,
             options.format,
             options.target_partitions,
+            discovery_context,
         ))));
     }
     let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
@@ -1179,6 +1194,7 @@ mod tabular_directory_metadata_tests {
                 let table = infer_native_tabular_table(
                     &ctx.state(),
                     kind,
+                    "memory://bucket/folder/",
                     vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
                     true,
                     options,
@@ -1252,6 +1268,7 @@ mod tabular_directory_metadata_tests {
                     let table = infer_native_tabular_table(
                         &ctx.state(),
                         kind,
+                        source.as_str(),
                         vec![url.clone()],
                         true,
                         ListingOptions::new(native_file_format(kind).unwrap())
@@ -1296,6 +1313,7 @@ mod tabular_directory_metadata_tests {
             let table = infer_native_tabular_table(
                 &ctx.state(),
                 kind,
+                "memory://bucket/data.unusual",
                 vec![parse_native_listing_url("memory://bucket/data.unusual").unwrap()],
                 true,
                 ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension(""),
@@ -1398,6 +1416,7 @@ mod tabular_directory_metadata_tests {
                     source,
                     native_file_format(kind).unwrap(),
                     4,
+                    format!("read_{kind}('memory://bucket/folder/')"),
                 )),
             )
             .unwrap();
