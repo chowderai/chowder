@@ -218,7 +218,8 @@ fn build_native_listing_table(
         )?))
     };
 
-    let (urls, check_glob) = resolve_native_source_urls(registry, kind, &fn_name, glob)?;
+    let ResolvedNativeSource { urls, is_hf, .. } =
+        resolve_native_source_urls(registry, kind, &fn_name, glob)?;
     if urls.is_empty() {
         return empty_table();
     }
@@ -241,7 +242,7 @@ fn build_native_listing_table(
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
-        let out = infer_native_tabular_table(&state, &kind, urls, check_glob, options).await;
+        let out = infer_native_tabular_table(&state, &kind, urls, !is_hf, options).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -443,31 +444,58 @@ async fn list_native_tabular_files(
     Ok(metadata)
 }
 
-/// The URL/glob/Hugging Face resolution shared by every Rust-native file source.  `hf://` stays in
-/// the Python HF client (auth/revisions/listing), returning concrete HTTPS objects; every other
-/// scheme remains a ListingTableUrl backed by the session's object-store registry.
+struct ResolvedNativeSource {
+    urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
+    is_hf: bool,
+    display_prefix: Option<String>,
+}
+
+/// HF returns concrete HTTPS files. Azure's fully qualified aliases use the same
+/// normalization here and during object store registration.
 fn resolve_native_source_urls(
     registry: &Py<PyAny>,
     kind: &str,
     fn_name: &str,
     glob: &str,
-) -> DFResult<(Vec<datafusion::datasource::listing::ListingTableUrl>, bool)> {
+) -> DFResult<ResolvedNativeSource> {
     let parse_url = |url: &str| {
         parse_native_listing_url(url)
             .map_err(|error| exec_datafusion_err!("{fn_name}: bad path {url:?}: {error}"))
     };
     if glob.starts_with("hf://") {
-        let resolved = resolve_hf_source(registry, kind, glob)?;
-        Ok((
-            resolved
-                .iter()
-                .map(|url| parse_url(url))
-                .collect::<DFResult<_>>()?,
-            false,
-        ))
-    } else {
-        Ok((vec![parse_url(glob)?], true))
+        let urls = resolve_hf_source(registry, kind, glob)?
+            .iter()
+            .map(|url| parse_url(url))
+            .collect::<DFResult<_>>()?;
+        return Ok(ResolvedNativeSource {
+            urls,
+            is_hf: true,
+            display_prefix: None,
+        });
     }
+
+    let rewrite = if glob.starts_with("az://") || glob.starts_with("azure://") {
+        Python::attach(|py| -> PyResult<Option<(String, String)>> {
+            registry
+                .bind(py)
+                .call_method1("normalize_azure_source", (glob,))?
+                .extract()
+        })
+        .map_err(|error| {
+            exec_datafusion_err!("{fn_name}: Azure source resolution failed: {error}")
+        })?
+    } else {
+        None
+    };
+    let (scan_url, display_prefix) = match &rewrite {
+        Some((scan_url, prefix)) => (scan_url.as_str(), Some(prefix.clone())),
+        None => (glob, None),
+    };
+    Ok(ResolvedNativeSource {
+        urls: vec![parse_url(scan_url)?],
+        is_hf: false,
+        display_prefix,
+    })
 }
 
 /// DataFusion's `ListingTableUrl::parse` intentionally recognizes globs only in filesystem paths.
@@ -550,8 +578,14 @@ fn split_url_glob(path: &str) -> Option<(&str, &str)> {
 /// no native schema-inference I/O; HF URL resolution can still list/authenticate
 /// through the Python client during construction; file listing and footer/chunk reads remain lazy in `McapTable::scan/execute`.
 fn build_native_mcap_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn TableProvider>> {
-    let (urls, _) = resolve_native_source_urls(registry, "mcap", "read_mcap", glob)?;
-    Ok(Arc::new(crate::mcap::McapTable::new(urls)))
+    let ResolvedNativeSource {
+        urls,
+        display_prefix,
+        ..
+    } = resolve_native_source_urls(registry, "mcap", "read_mcap", glob)?;
+    Ok(Arc::new(
+        crate::mcap::McapTable::new(urls).with_source_prefix(display_prefix),
+    ))
 }
 
 /// Discovered text source: (scan URL, display source, size, ETag, version, last-modified-ns).
