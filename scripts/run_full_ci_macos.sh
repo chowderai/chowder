@@ -100,7 +100,9 @@ ruff format --check .
 mypy python/chowder
 cargo fmt --check
 cargo clippy --lib -- -D warnings
-cargo test --lib
+# A standalone Rust test binary cannot locate uv's Python standard library from argv[0].
+ci_python_home="$(python -c 'import sys; print(sys.base_prefix)')"
+PYTHONHOME="$ci_python_home" cargo test --lib
 
 echo "==> Prefetching the catalog-pinned inference runtimes"
 pinned_llama="$(python -c 'from chowder.llm.managed_binary import prefetch_llama_binary; print(prefetch_llama_binary())')"
@@ -123,9 +125,8 @@ fi
 # Keep ambient accelerator overrides out of all other tests.
 unset CHOWDER_ACCEL CHOWDER_LLAMA_GPU
 
-export CHOWDER_TEST_QWEN3_VL_EMBED=1
-export CHOWDER_TEST_INFER_BOOLEAN_MODEL=1
-export CHOWDER_TEST_INFER_MODEL=1
+# The real llama-server tests run separately with the same CPU policy as macOS CI.
+export CHOWDER_TEST_QWEN3_VL_EMBED="" CHOWDER_TEST_INFER_BOOLEAN_MODEL="" CHOWDER_TEST_INFER_MODEL=""
 export CHOWDER_TEST_TOKENIZER=1
 
 if [[ "$artifact_access" == private-staging ]]; then
@@ -139,5 +140,24 @@ else
   CHOWDER_TEST_HF_NETWORK=1 pytest \
     tests/engine/test_engine_df.py::test_hf_tabular_real_public
 fi
+
+echo "==> Running the model-gated integration tests on CPU"
+(
+  export CHOWDER_MANAGED_LLAMA_BIN=1
+  export CHOWDER_TEST_QWEN3_VL_EMBED=1
+  export CHOWDER_TEST_INFER_BOOLEAN_MODEL=1
+  export CHOWDER_TEST_INFER_MODEL=1
+  CHOWDER_ACCEL=cpu CHOWDER_LLAMA_GPU=0 pytest \
+    tests/llm/test_rust_transport.py \
+    tests/llm/test_rust_embed_transport.py \
+    tests/llm/test_gguf_meta.py::test_real_default_model_dim \
+    tests/engine/test_rust_infer_e2e.py \
+    tests/engine/test_rust_conveyor_e2e.py \
+    tests/engine/test_qwen3_vl_embed_real_e2e.py \
+    tests/engine/test_rust_exotic_filter_e2e.py \
+    tests/engine/test_rust_embed_project_e2e.py \
+    tests/engine/test_rust_project_e2e.py \
+    tests/engine/test_rust_per_row_question_e2e.py
+)
 
 echo "==> Local macOS CI passed"
