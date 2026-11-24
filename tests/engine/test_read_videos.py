@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import chowder
 import pyarrow as pa
@@ -292,7 +293,7 @@ def test_read_videos_remote_progress_reports_warm_transcript_cache_hit(
 
 
 @contextmanager
-def _serve_range_file(path: Path) -> Iterator[str]:
+def _serve_range_file(path: Path, requests: list[tuple[str, str]] | None = None) -> Iterator[str]:
     """Serve one test-owned file with the standard HTTP byte-range contract."""
     payload = path.read_bytes()
 
@@ -300,13 +301,31 @@ def _serve_range_file(path: Path) -> Iterator[str]:
         def log_message(self, *_args: object) -> None:
             pass
 
+        def _matches_file(self) -> bool:
+            requested = unquote(urlsplit(self.path).path)
+            if requests is not None:
+                requests.append((self.command, requested))
+            if requested == f"/{path.name}":
+                return True
+            self.send_error(404)
+            return False
+
+        def do_PROPFIND(self) -> None:
+            if self._matches_file():
+                self.send_error(405)
+
         def do_HEAD(self) -> None:
+            if not self._matches_file():
+                return
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Last-Modified", self.date_time_string(path.stat().st_mtime))
             self.end_headers()
 
         def do_GET(self) -> None:
+            if not self._matches_file():
+                return
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
             if match is None:
                 body = payload

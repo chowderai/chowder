@@ -510,6 +510,9 @@ fn parse_native_listing_url(
     let Ok(mut url) = Url::parse(source) else {
         return ListingTableUrl::parse(source);
     };
+    if matches!(url.scheme(), "http" | "https") {
+        return ListingTableUrl::try_new(url, None);
+    }
     let Some((prefix, pattern)) = split_url_glob(url.path()) else {
         return ListingTableUrl::parse(source);
     };
@@ -684,6 +687,10 @@ fn build_native_text_table(registry: &Py<PyAny>, glob: &str) -> DFResult<Arc<dyn
         object_store = Some(this_store);
         display_sources.insert(url.prefix().as_ref().to_string(), display_source);
         let mut file = PartitionedFile::new(url.prefix().as_ref(), size);
+        if matches!(url.get_url().scheme(), "http" | "https") {
+            // The HTTP store escapes the parsed key when it builds the request URL.
+            file.object_meta.location = url.prefix().clone();
+        }
         file.object_meta.e_tag = e_tag;
         file.object_meta.version = version;
         if let Some(ns) = last_modified_ns {
@@ -730,7 +737,7 @@ fn validate_http_source(source: &str) -> DFResult<()> {
     let path = authority_and_path
         .split_once('/')
         .map_or("", |(_, path)| path);
-    if path.is_empty() || path.ends_with('/') || path.contains(['*', '[', '{']) {
+    if path.is_empty() || path.ends_with('/') || path.contains('*') {
         return Err(exec_datafusion_err!(
             "HTTP sources must be a URL to a single file; globs and directories aren't supported over HTTP"
         ));
@@ -1007,11 +1014,11 @@ mod native_source_url_tests {
 
     #[test]
     fn signed_url_query_is_not_mistaken_for_a_glob() {
-        let source = "https://example.test/run.mcap?X-Amz-Signature=abc*def&partNumber=1";
+        let source = "https://example.test/run[1].mcap?X-Amz-Signature=abc*[def]&partNumber=1#{x}";
         validate_http_source(source).unwrap();
         let url = parse_native_listing_url(source).unwrap();
         assert!(url.get_glob().is_none());
-        assert_eq!(url.get_url().path(), "/run.mcap");
+        assert_eq!(url.get_url().path(), "/run[1].mcap");
     }
 }
 
