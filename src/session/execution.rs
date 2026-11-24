@@ -309,16 +309,6 @@ pub(crate) struct ChowderSession {
 }
 
 impl ChowderSession {
-    pub(super) fn new_source_execution(
-        &self,
-    ) -> PyResult<Arc<crate::tabular_source::ExecutionSources>> {
-        let runtime = super::source_cache::scoped_runtime(&self.ctx.runtime_env())
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Arc::new(crate::tabular_source::ExecutionSources::new(
-            runtime,
-        )))
-    }
-
     /// Complete the native half of abandoned-AI teardown before running Python finalizers.
     /// `JoinHandle::abort()` only requests cancellation; awaiting the retained handles proves Tokio
     /// has dropped every task future and its runtime clone. Waiting with the GIL detached prevents
@@ -349,7 +339,8 @@ impl ChowderSession {
             None => {
                 let cancellation = Arc::new(QueryCancellation::new(self.progress_enabled));
                 let active = self.active_queries.register(&cancellation)?;
-                Ok((cancellation, active, self.new_source_execution()?))
+                let sources = Arc::new(crate::tabular_source::ExecutionSources::default());
+                Ok((cancellation, active, sources))
             }
         }
     }

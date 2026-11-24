@@ -186,15 +186,6 @@ impl QueryExecution {
     pub(super) fn cancellation(&self) -> Arc<QueryCancellation> {
         self.cancellation.clone()
     }
-
-    pub(super) fn sources(&self) -> PyResult<Arc<crate::tabular_source::ExecutionSources>> {
-        self.active
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|(_, sources)| sources.clone())
-            .ok_or_else(|| PyRuntimeError::new_err("query execution token was already consumed"))
-    }
 }
 
 #[pymethods]
@@ -235,9 +226,7 @@ mod source_ownership_tests {
     #[test]
     fn consumed_progress_token_does_not_retain_source_scope() {
         let queries = Arc::new(ActiveQueries::default());
-        let sources = Arc::new(crate::tabular_source::ExecutionSources::new(Arc::new(
-            datafusion::execution::runtime_env::RuntimeEnv::default(),
-        )));
+        let sources = Arc::new(crate::tabular_source::ExecutionSources::default());
         let weak = Arc::downgrade(&sources);
         let token = QueryExecution::new(&queries, false, sources).unwrap();
         let (_, guard, transferred) = token.take().unwrap();

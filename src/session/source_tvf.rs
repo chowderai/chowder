@@ -1147,11 +1147,9 @@ mod tabular_directory_metadata_tests {
             .get_list_files_cache()
             .unwrap()
             .update_cache_limit(1);
-        let scope = Arc::new(crate::tabular_source::ExecutionSources::new(
-            ctx.runtime_env(),
-        ));
+        let scope = Arc::new(crate::tabular_source::ExecutionSources::default());
         let mut state = ctx.state();
-        *state.config_mut() = state.config().clone().with_extension(scope);
+        state.config_mut().set_extension(scope);
         let source = crate::tabular_source::TabularSource::new(
             "json",
             parse_native_listing_url("memory://bucket/folder/").unwrap(),
@@ -1163,7 +1161,10 @@ mod tabular_directory_metadata_tests {
             .put(&Path::from("folder/b.json"), payload("json").into())
             .await
             .unwrap();
-        ctx.runtime_env()
+        source
+            .format_state(&state)
+            .unwrap()
+            .runtime_env()
             .cache_manager
             .get_list_files_cache()
             .unwrap()
@@ -1176,16 +1177,16 @@ mod tabular_directory_metadata_tests {
             ctx.runtime_env().memory_pool.reserved() > 0,
             "snapshots must be charged to the shared pool"
         );
-        *state.config_mut() = state.config().clone().with_extension(Arc::new(
-            crate::tabular_source::ExecutionSources::new(ctx.runtime_env()),
-        ));
+        state
+            .config_mut()
+            .set_extension(Arc::new(crate::tabular_source::ExecutionSources::default()));
         assert_eq!(source.discover(&state).await.unwrap().files.len(), 2);
         assert_eq!(store.lists.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]
     async fn completed_execution_releases_sources_without_another_query() {
-        use crate::session::source_cache::{scoped_runtime, with_sources, SourceQueryPlanner};
+        use crate::session::source_cache::{with_sources, SourceQueryPlanner};
         use datafusion::execution::session_state::SessionStateBuilder;
 
         let state = SessionStateBuilder::new()
@@ -1203,12 +1204,11 @@ mod tabular_directory_metadata_tests {
             .unwrap();
         ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store);
         let runtime = ctx.runtime_env();
-        let sources = Arc::new(crate::tabular_source::ExecutionSources::new(
-            scoped_runtime(&runtime).unwrap(),
-        ));
+        let sources = Arc::new(crate::tabular_source::ExecutionSources::default());
         let weak = Arc::downgrade(&sources);
         let query_state =
             crate::session::source_cache::execution_state(ctx.state(), sources.clone());
+        assert!(Arc::ptr_eq(&runtime, query_state.runtime_env()));
         let table = infer_native_tabular_table(
             &query_state,
             "csv",

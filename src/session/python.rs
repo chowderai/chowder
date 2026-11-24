@@ -360,7 +360,7 @@ impl ChowderSession {
     /// returned Event-shaped token is passed back to `sql()` exactly once after preflight.
     fn begin_query(&self) -> PyResult<QueryExecution> {
         require_sync_runtime_boundary("start a nested Chowder query")?;
-        let sources = self.new_source_execution()?;
+        let sources = Arc::new(crate::tabular_source::ExecutionSources::default());
         QueryExecution::new(&self.active_queries, self.progress_enabled, sources)
     }
 
@@ -703,16 +703,6 @@ impl ChowderSession {
             },
             |execution| execution.cancellation(),
         );
-        let sources = execution.as_ref().map_or_else(
-            || {
-                Ok(standalone
-                    .as_ref()
-                    .expect("standalone registration scope")
-                    .2
-                    .clone())
-            },
-            |execution| execution.sources(),
-        )?;
         let res: DFResult<()> = block_on_interruptible(py, &self.rt, &cancellation, async {
             let urls = paths
                 .iter()
@@ -730,7 +720,7 @@ impl ChowderSession {
             // tabular path) needn't fetch the schema itself. JSON/CSV can sample records and
             // inference may examine multiple files. A non-empty schema is honored as-is.
             let config = if fs.fields().is_empty() {
-                let state = super::source_cache::execution_state(self.ctx.state(), sources);
+                let state = self.ctx.state();
                 base.infer_schema(&state).await?
             } else {
                 base.with_schema(fs)

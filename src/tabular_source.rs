@@ -9,6 +9,7 @@ use datafusion::common::{exec_datafusion_err, project_schema, Result};
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::datasource::TableType;
+use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown};
 use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
@@ -36,24 +37,12 @@ type SnapshotCell = tokio::sync::OnceCell<
 
 /// A public execution owns this scope from preflight through statement execution and draining.
 /// Snapshots are independent of LRU eviction; retained discovery memory uses the engine pool.
+#[derive(Default)]
 pub(crate) struct ExecutionSources {
-    pub(crate) runtime: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
     pub(crate) headers:
         std::sync::Mutex<std::collections::HashMap<String, Arc<crate::named_csv::HeaderCell>>>,
-    stores: std::sync::Mutex<
-        std::collections::HashMap<String, Arc<datafusion::execution::runtime_env::RuntimeEnv>>,
-    >,
+    stores: std::sync::Mutex<std::collections::HashMap<String, Arc<RuntimeEnv>>>,
     snapshots: std::sync::Mutex<std::collections::HashMap<String, Arc<SnapshotCell>>>,
-}
-impl ExecutionSources {
-    pub(crate) fn new(runtime: Arc<datafusion::execution::runtime_env::RuntimeEnv>) -> Self {
-        Self {
-            runtime,
-            snapshots: Default::default(),
-            headers: Default::default(),
-            stores: Default::default(),
-        }
-    }
 }
 
 pub(crate) struct SourceSnapshot {
@@ -75,26 +64,27 @@ impl TabularSource {
             extensions: directory_extensions(kind)?,
         })
     }
+    fn runtime(&self, state: &dyn Session) -> Result<Arc<RuntimeEnv>> {
+        let Some(scope) = state.config().get_extension::<ExecutionSources>() else {
+            return Ok(Arc::clone(state.runtime_env()));
+        };
+        let mut stores = scope.stores.lock().unwrap_or_else(|e| e.into_inner());
+        let key = self.url.object_store().as_str().to_owned();
+        if let Some(runtime) = stores.get(&key) {
+            return Ok(Arc::clone(runtime));
+        }
+        let runtime = crate::session::source_cache::scoped_runtime(state.runtime_env())?;
+        stores.insert(key, Arc::clone(&runtime));
+        Ok(runtime)
+    }
+
     pub(crate) fn format_state(
         &self,
         state: &dyn Session,
     ) -> Result<datafusion::execution::session_state::SessionState> {
-        let runtime = if let Some(scope) = state.config().get_extension::<ExecutionSources>() {
-            let mut stores = scope.stores.lock().unwrap_or_else(|e| e.into_inner());
-            let key = self.url.object_store().as_str().to_owned();
-            if let Some(runtime) = stores.get(&key) {
-                runtime.clone()
-            } else {
-                let runtime = crate::session::source_cache::scoped_runtime(&scope.runtime)?;
-                stores.insert(key, runtime.clone());
-                runtime
-            }
-        } else {
-            state.runtime_env().clone()
-        };
         Ok(SessionStateBuilder::new()
             .with_config(state.config().clone())
-            .with_runtime_env(runtime)
+            .with_runtime_env(self.runtime(state)?)
             .with_default_features()
             .build())
     }
@@ -128,7 +118,8 @@ impl TabularSource {
     }
     async fn discover_uncached(&self, state: &dyn Session) -> Result<SourceSnapshot> {
         use object_store::ObjectStoreExt;
-        let store = state.runtime_env().object_store(self.url.object_store())?;
+        let runtime = self.runtime(state)?;
+        let store = runtime.object_store(self.url.object_store())?;
         let mut directory = self.url.get_glob().is_none();
         let mut url = self.url.clone();
         let mut explicit = None;
@@ -168,7 +159,7 @@ impl TabularSource {
             }
             let listing_state = SessionStateBuilder::new()
                 .with_config(config)
-                .with_runtime_env(Arc::clone(state.runtime_env()))
+                .with_runtime_env(runtime)
                 .build();
             let mut listed = url
                 .list_all_files(&listing_state, store.as_ref(), "")

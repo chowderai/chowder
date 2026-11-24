@@ -344,6 +344,50 @@ def _saved_parquet_runner(engine: chowder.Engine, query: str, mode: str) -> Call
     return lambda: engine.sql("EXECUTE limited").to_arrow_table()
 
 
+def test_registered_parquet_keeps_footers_while_native_sources_refresh(
+    tmp_path: Path, moto_s3, caplog
+) -> None:
+    import logging
+
+    import pyarrow.dataset as ds
+
+    client, filesystem = moto_s3
+    path = tmp_path / "file.parquet"
+    _write(path, "parquet", [1, 2, 3])
+    payload = path.read_bytes()
+    for index in range(4):
+        client.put_object(Bucket="docs", Key=f"shared/{index}.parquet", Body=payload)
+
+    dataset = ds.dataset("docs/shared/", filesystem=filesystem, format="parquet")
+    with chowder.Engine() as engine:
+        engine._register_dataset("registered_data", dataset)
+        registered_query = "SELECT SUM(v) AS total FROM registered_data"
+
+        def check(run: Callable[[], pa.Table], total: int, gets: int, *, lists: int) -> None:
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="werkzeug"):
+                assert run().to_pylist() == [{"total": total}]
+            messages = [record.message for record in caplog.records]
+            assert sum("GET /docs/shared/" in message for message in messages) == gets, messages
+            assert sum("GET /docs?list-type=2" in message for message in messages) == lists
+
+        def read_registered() -> pa.Table:
+            return engine.sql(registered_query).to_arrow_table()
+
+        check(read_registered, 24, 8, lists=0)
+        check(read_registered, 24, 4, lists=0)
+
+        def read_native() -> pa.Table:
+            return engine.sql(
+                "SELECT SUM(v) AS total FROM read_parquet('s3://docs/shared/')"
+            ).to_arrow_table()
+
+        check(read_native, 24, 8, lists=1)
+        client.put_object(Bucket="docs", Key="shared/new.parquet", Body=payload)
+        check(read_native, 30, 10, lists=1)
+        check(read_registered, 24, 4, lists=0)
+
+
 @pytest.mark.parametrize("mode", ["relation", "view", "prepared"])
 @pytest.mark.parametrize("selection", ["directory", "glob"])
 def test_parquet_limit_reruns_only_open_needed_files(

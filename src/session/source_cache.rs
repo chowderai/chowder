@@ -17,7 +17,7 @@ use object_store::path::Path;
 
 use crate::tabular_source::ExecutionSources;
 use datafusion::execution::context::QueryPlanner;
-use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
+use datafusion::execution::session_state::SessionState;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::ExecutionPlan;
 
@@ -37,16 +37,14 @@ pub(crate) fn current_sources() -> Option<Arc<ExecutionSources>> {
     PLANNING_SOURCES.try_with(Arc::clone).ok()
 }
 
-/// Only query-owned clones are rebuilt; the session retains prepared plans and SQL settings.
-pub(crate) fn execution_state(state: SessionState, sources: Arc<ExecutionSources>) -> SessionState {
-    let session_id = state.session_id().to_owned();
-    let config = state.config().clone().with_extension(sources.clone());
-    let mut next = SessionStateBuilder::new_from_existing(state)
-        .with_session_id(session_id)
-        .with_runtime_env(sources.runtime.clone())
-        .build();
-    *next.config_mut() = config;
-    next
+/// Attach native source snapshots to the query state while preserving the shared runtime
+/// that registered tables use for their listing and metadata caches.
+pub(crate) fn execution_state(
+    mut state: SessionState,
+    sources: Arc<ExecutionSources>,
+) -> SessionState {
+    state.config_mut().set_extension(sources);
+    state
 }
 
 /// Eager CTAS planning starts from the persistent context, so inject its execution scope here
