@@ -196,6 +196,18 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames |
 | [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
 
+Native `read_csv`, `read_json`, and `read_parquet` refresh local and object-store
+file selections and metadata between executions, including saved relations,
+views, and prepared statements. Keep source files stable during each query.
+Saved relations keep their bound columns, types, and file or directory selector.
+Recreate a relation to infer a new schema, to read a source that had no matching
+files when it was bound, or if a path switches between a file and a directory.
+
+CSV files in a source must use the same column order. Parquet keeps DataFusion's
+normal footer cache, so a rewrite preserving size and modification time may reuse
+the previous footer. Hugging Face file selections still resolve when the
+relation is created.
+
 ### AI column functions
 
 | Function | Description |
