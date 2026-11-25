@@ -2509,9 +2509,13 @@ def test_resolve_remote_config_azure_enables_cli_when_available(monkeypatch) -> 
     IMDS — it uses the CLI only when this flag is set.)"""
     from chowder.engine import _backends
 
+    monkeypatch.delenv("AZURE_USE_AZURE_CLI", raising=False)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/az" if name == "az" else None)
     for uri in ("az://c/x.pdf", "abfs://c@acct.dfs.core.windows.net/x.pdf", "abfss://c/x.pdf"):
         assert _backends._resolve_remote_config(uri) == {"azure_use_azure_cli": "true"}
+
+    monkeypatch.setenv("AZURE_USE_AZURE_CLI", "false")
+    assert _backends._resolve_remote_config("az://c/x.pdf") == {}
 
 
 def test_resolve_remote_config_azure_no_cli_is_empty(monkeypatch) -> None:

@@ -339,14 +339,15 @@ def _azure_config() -> dict[str, str]:
     """object_store config enabling the Azure CLI credential (``az login``) when the CLI is present.
 
     object_store's DEFAULT Azure chain falls to managed-identity/IMDS when no env creds are set — it
-    uses ``az login`` ONLY if ``azure_use_azure_cli`` is on, so we flip it. Explicit env creds
+    uses ``az login`` only if ``azure_use_azure_cli`` is on, so we default it on when available.
+    An explicit ``AZURE_USE_AZURE_CLI`` setting takes precedence. Explicit env creds
     (account key, SAS, service principal) are checked FIRST in object_store's chain, so this never
     overrides them — the az CLI is invoked only when nothing higher-priority exists. On a host with
     no CLI (a managed-identity VM) we stay out of the way → object_store's managed-identity path.
     (An ``az://`` account comes from AZURE_STORAGE_ACCOUNT_NAME — addressing, not a credential.)"""
     import shutil
 
-    if shutil.which("az"):
+    if "AZURE_USE_AZURE_CLI" not in os.environ and shutil.which("az"):
         return {"azure_use_azure_cli": "true"}
     return {}
 

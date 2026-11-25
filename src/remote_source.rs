@@ -217,8 +217,8 @@ impl RemoteSource {
 
     /// Detect a directory by listing its children; bucket roots are always directories.
     ///
-    /// Listed children take precedence over an object at the same key. For S3 paths
-    /// without a trailing slash, a denied LIST can fall back to HEAD for GetObject-only access.
+    /// Listed children take precedence over an object at the same key. For paths
+    /// without a trailing slash, a recorded LIST denial can fall back to HEAD for object-only access.
     #[staticmethod]
     #[pyo3(signature = (glob, config=None))]
     fn is_dir(
@@ -228,8 +228,8 @@ impl RemoteSource {
     ) -> PyResult<bool> {
         let config = config.unwrap_or_default();
         let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (store, authority, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
-        let literal_s3 = authority.starts_with("s3://") && !glob.ends_with('/');
+        let (store, _, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
+        let literal = !glob.ends_with('/');
         let key = key.trim_end_matches('/');
         if key.is_empty() {
             return Ok(true);
@@ -240,7 +240,7 @@ impl RemoteSource {
             match stream.next().await {
                 Some(Ok(_)) => Ok(true),
                 Some(Err(error))
-                    if literal_s3 && denied.load(std::sync::atomic::Ordering::Relaxed) =>
+                    if literal && denied.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
                     // A missing or denied marker must not replace the directory's listing error.
                     match store.head(&prefix).await {

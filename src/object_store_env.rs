@@ -15,7 +15,41 @@ use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::PyErr;
 use url::{Position, Url};
 
+mod anonymous;
 mod s3;
+
+use anonymous::{Cloud, CloudConnector, CloudReads, Discovery};
+
+fn enabled(value: Option<String>) -> bool {
+    value.is_some_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "1" | "on" | "yes" | "y"
+        )
+    })
+}
+
+fn gcs_adc_exists() -> Result<bool, PyErr> {
+    let (home, relative) = if cfg!(windows) {
+        ("APPDATA", "gcloud/application_default_credentials.json")
+    } else {
+        (
+            "HOME",
+            ".config/gcloud/application_default_credentials.json",
+        )
+    };
+    let Some(home) = std::env::var_os(home) else {
+        return Ok(false);
+    };
+    std::path::Path::new(&home)
+        .join(relative)
+        .try_exists()
+        .map_err(|error| {
+            PyIOError::new_err(format!(
+                "could not check for Google Cloud Application Default Credentials: {error}"
+            ))
+        })
+}
 
 /// Azure ABFS URLs carry the container in the username. DataFusion's default registry
 /// ignores userinfo, which would route multiple containers on one account to the same store.
@@ -121,7 +155,7 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
-/// Record S3 listing denials for directory detection.
+/// Record listing denials eligible for the directory probe’s literal-object fallback.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,
     authority: &str,
@@ -132,7 +166,7 @@ pub(crate) fn build_object_store_with_probe(
     use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
     use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
     use object_store::http::HttpBuilder;
-    macro_rules! from_env_store {
+    macro_rules! configured_builder {
         ($b:ty, $k:ty) => {{
             let mut builder = <$b>::from_env()
                 .with_url(authority)
@@ -144,7 +178,7 @@ pub(crate) fn build_object_store_with_probe(
                 })?;
                 builder = builder.with_config(parsed, value.as_str());
             }
-            Arc::new(builder.build().map_err(store_err)?)
+            builder
         }};
     }
     Ok(match scheme {
@@ -162,15 +196,8 @@ pub(crate) fn build_object_store_with_probe(
                     .map_err(|error| PyValueError::new_err(format!("S3 config key: {error}")))?;
                 builder = builder.with_config(key, value);
             }
-            let anonymous = if builder
-                .get_config_value(&AmazonS3ConfigKey::SkipSignature)
-                .as_deref()
-                .is_some_and(|value| {
-                    matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "true" | "1" | "on" | "yes" | "y"
-                    )
-                }) {
+            let anonymous = if enabled(builder.get_config_value(&AmazonS3ConfigKey::SkipSignature))
+            {
                 use object_store::{aws::AwsCredential, StaticCredentialProvider};
                 let region = builder
                     .get_config_value(&AmazonS3ConfigKey::Region)
@@ -217,10 +244,103 @@ pub(crate) fn build_object_store_with_probe(
                 store
             }
         }
-        "gs" => from_env_store!(GoogleCloudStorageBuilder, GoogleConfigKey),
+        "gs" => {
+            let builder = configured_builder!(GoogleCloudStorageBuilder, GoogleConfigKey);
+            let unsigned = CloudConnector::Unsigned(Cloud::Gcs, denied);
+            if enabled(builder.get_config_value(&GoogleConfigKey::SkipSignature)) {
+                return Ok(Arc::new(
+                    builder
+                        .with_http_connector(unsigned)
+                        .build()
+                        .map_err(store_err)?,
+                ));
+            }
+            let explicit = [
+                GoogleConfigKey::ServiceAccount,
+                GoogleConfigKey::ServiceAccountKey,
+                GoogleConfigKey::ApplicationCredentials,
+            ]
+            .iter()
+            .any(|key| builder.get_config_value(key).is_some())
+                || gcs_adc_exists()?;
+            if explicit {
+                return Ok(Arc::new(builder.build().map_err(store_err)?));
+            }
+            let absences = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let default_endpoint = ["GCE_METADATA_HOST", "GCE_METADATA_ROOT", "GCE_METADATA_IP"]
+                .iter()
+                .all(|key| std::env::var_os(key).is_none());
+            let signed = builder
+                .clone()
+                .with_http_connector(CloudConnector::GcsMetadata {
+                    absences: absences.clone(),
+                    default_endpoint,
+                })
+                .build()
+                .map_err(store_err)?;
+            let discovery = Discovery::Gcs(signed.credentials().clone(), absences);
+            let unsigned = builder
+                .with_skip_signature(true)
+                .with_http_connector(unsigned)
+                .build()
+                .map_err(store_err)?;
+            Arc::new(CloudReads::new(signed, unsigned, discovery))
+        }
         // Mirror engine/_backends._AZURE_SCHEMES so every routed Azure spelling is accepted.
         "az" | "abfs" | "abfss" | "adl" | "azure" => {
-            from_env_store!(MicrosoftAzureBuilder, AzureConfigKey)
+            let builder = configured_builder!(MicrosoftAzureBuilder, AzureConfigKey);
+            let unsigned = CloudConnector::Unsigned(Cloud::Azure, denied);
+            if enabled(builder.get_config_value(&AzureConfigKey::SkipSignature)) {
+                return Ok(Arc::new(
+                    builder
+                        .with_http_connector(unsigned)
+                        .build()
+                        .map_err(store_err)?,
+                ));
+            }
+            let explicit = [
+                AzureConfigKey::Token,
+                AzureConfigKey::AccessKey,
+                AzureConfigKey::SasKey,
+                AzureConfigKey::ClientId,
+                AzureConfigKey::ClientSecret,
+                AzureConfigKey::AuthorityId,
+                AzureConfigKey::FederatedTokenFile,
+                AzureConfigKey::ObjectId,
+                AzureConfigKey::MsiResourceId,
+                AzureConfigKey::FabricTokenServiceUrl,
+                AzureConfigKey::FabricWorkloadHost,
+                AzureConfigKey::FabricSessionToken,
+                AzureConfigKey::FabricClusterIdentifier,
+            ]
+            .iter()
+            .any(|key| builder.get_config_value(key).is_some())
+                || enabled(builder.get_config_value(&AzureConfigKey::UseEmulator))
+                || std::env::var_os("IDENTITY_HEADER").is_some();
+            if explicit {
+                return Ok(Arc::new(builder.build().map_err(store_err)?));
+            }
+            let cli = enabled(builder.get_config_value(&AzureConfigKey::UseAzureCli));
+            let mut signed = builder.clone();
+            if !cli {
+                let default_endpoint = builder
+                    .get_config_value(&AzureConfigKey::MsiEndpoint)
+                    .is_none();
+                signed =
+                    signed.with_http_connector(CloudConnector::AzureMetadata { default_endpoint });
+            }
+            let signed = signed.build().map_err(store_err)?;
+            let discovery = if cli {
+                Discovery::AzureCli(signed.credentials().clone())
+            } else {
+                Discovery::Azure(signed.credentials().clone())
+            };
+            let unsigned = builder
+                .with_skip_signature(true)
+                .with_http_connector(unsigned)
+                .build()
+                .map_err(store_err)?;
+            Arc::new(CloudReads::new(signed, unsigned, discovery))
         }
         "http" | "https" => {
             // object_store is https-only by default; a plain-http endpoint (MinIO, an internal
