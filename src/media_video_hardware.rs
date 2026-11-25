@@ -320,12 +320,42 @@ unsafe fn offers_device(codec: *const ffi::AVCodec, device_type: ffi::AVHWDevice
     }
 }
 
-/// The hardware `configure` would decode `codec` on: CPU when the codec has
-/// no matching upstream configuration. Opens no device.
-pub(crate) fn decodes_on(hardware: Hardware, codec: ffi::AVCodecID) -> Hardware {
+fn nvdec_supports_dimensions(codec: ffi::AVCodecID, width: u32, height: u32) -> bool {
+    use ffi::AVCodecID::*;
+
+    let (min_width, min_height) = match codec {
+        AV_CODEC_ID_MPEG1VIDEO
+        | AV_CODEC_ID_MPEG2VIDEO
+        | AV_CODEC_ID_MPEG4
+        | AV_CODEC_ID_VC1
+        | AV_CODEC_ID_WMV3
+        | AV_CODEC_ID_VP8 => (48, 16),
+        // NVIDIA lists 48x16 on earlier GPUs and 48x64 on Blackwell/Jetson Thor.
+        // Use the more restrictive limit since this check runs before device selection.
+        AV_CODEC_ID_H264 => (48, 64),
+        AV_CODEC_ID_HEVC => (144, 144),
+        AV_CODEC_ID_VP9 | AV_CODEC_ID_AV1 => (128, 128),
+        // The table omits JPEG. The NVDEC driver reports 64x64 on Turing and Ampere.
+        AV_CODEC_ID_MJPEG => (64, 64),
+        _ => return true,
+    };
+    // A zero dimension is unknown, so let FFmpeg negotiate that axis.
+    !(1..min_width).contains(&width) && !(1..min_height).contains(&height)
+}
+
+/// Select the decoder and session pool before opening a device.
+pub(crate) fn decodes_on(
+    hardware: Hardware,
+    codec: ffi::AVCodecID,
+    width: u32,
+    height: u32,
+) -> Hardware {
     let Some(device_type) = hardware.device_type() else {
         return Hardware::Cpu;
     };
+    if !nvdec_supports_dimensions(codec, width, height) {
+        return Hardware::Cpu;
+    }
     let decoder = unsafe { ffi::avcodec_find_decoder(codec) };
     if !decoder.is_null() && unsafe { offers_device(decoder, device_type) } {
         hardware
@@ -370,6 +400,43 @@ pub(crate) fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvdec_minimum_dimensions_by_codec() {
+        use ffi::AVCodecID::*;
+
+        for (codec, width, height) in [
+            (AV_CODEC_ID_MPEG1VIDEO, 48, 16),
+            (AV_CODEC_ID_MPEG2VIDEO, 48, 16),
+            (AV_CODEC_ID_MPEG4, 48, 16),
+            (AV_CODEC_ID_VC1, 48, 16),
+            (AV_CODEC_ID_WMV3, 48, 16),
+            (AV_CODEC_ID_VP8, 48, 16),
+            (AV_CODEC_ID_H264, 48, 64),
+            (AV_CODEC_ID_HEVC, 144, 144),
+            (AV_CODEC_ID_VP9, 128, 128),
+            (AV_CODEC_ID_AV1, 128, 128),
+            (AV_CODEC_ID_MJPEG, 64, 64),
+        ] {
+            assert!(nvdec_supports_dimensions(codec, width, height), "{codec:?}");
+            assert!(
+                !nvdec_supports_dimensions(codec, width - 1, height),
+                "{codec:?}"
+            );
+            assert!(
+                !nvdec_supports_dimensions(codec, width, height - 1),
+                "{codec:?}"
+            );
+            assert!(nvdec_supports_dimensions(codec, 0, height), "{codec:?}");
+            assert!(nvdec_supports_dimensions(codec, width, 0), "{codec:?}");
+            assert!(
+                !nvdec_supports_dimensions(codec, 0, height - 1),
+                "{codec:?}"
+            );
+            assert!(!nvdec_supports_dimensions(codec, width - 1, 0), "{codec:?}");
+        }
+        assert!(nvdec_supports_dimensions(AV_CODEC_ID_PPM, 1, 1));
+    }
 
     #[test]
     fn host_selection_respects_absence_and_cuda_visibility() {
