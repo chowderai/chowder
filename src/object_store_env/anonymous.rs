@@ -12,7 +12,8 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use object_store::azure::AzureCredentialProvider;
 use object_store::client::{
-    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpService,
+    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpRequestBody,
+    HttpResponse, HttpService,
 };
 use object_store::gcp::GcpCredentialProvider;
 use object_store::path::Path;
@@ -20,7 +21,7 @@ use object_store::{
     ClientOptions, CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
     ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, RenameOptions, Result,
 };
-use reqwest::{Method, StatusCode};
+use reqwest::{header::SERVER, Method, StatusCode};
 use tokio::sync::OnceCell;
 
 use crate::source_io::SourceConnector;
@@ -107,6 +108,81 @@ fn metadata_unreachable(error: &HttpError) -> bool {
             .is_some_and(reqwest::Error::is_connect)
 }
 
+fn google_metadata(response: &HttpResponse) -> bool {
+    response
+        .headers()
+        .get("metadata-flavor")
+        .is_some_and(|value| value == "Google")
+}
+
+async fn foreign_metadata(
+    cloud: Cloud,
+    origin: Option<&str>,
+    client: &HttpClient,
+    response: &HttpResponse,
+) -> bool {
+    let Some(origin) = origin else { return false };
+    // Provider outages and throttling are still failures. Inspect only replies
+    // that the wrong service may return for a credential URL it cannot serve.
+    if !matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+    ) {
+        return false;
+    }
+    if google_metadata(response) {
+        return matches!(cloud, Cloud::Azure);
+    }
+    if response
+        .headers()
+        .get(SERVER)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"EC2ws"))
+    {
+        return true;
+    }
+
+    // A foreign service needn't identify itself on an unrecognized credential
+    // URL. Check the same origin using a discovery URL that returns no token.
+    let (path, header, value) = match cloud {
+        Cloud::Gcs => ("/metadata/versions", "metadata", "true"),
+        Cloud::Azure => ("/", "metadata-flavor", "Google"),
+    };
+    let mut probe = HttpRequest::new(HttpRequestBody::empty());
+    *probe.uri_mut() = format!("{origin}{path}")
+        .parse()
+        .expect("fixed metadata probe URL");
+    probe
+        .headers_mut()
+        .insert(header, value.parse().expect("fixed metadata probe header"));
+    let recognized = async {
+        let Ok(reply) = client.execute(probe).await else {
+            return false;
+        };
+        if reply.status() != StatusCode::OK {
+            return false;
+        }
+        match cloud {
+            Cloud::Gcs => {
+                let Ok(body) = reply.into_body().bytes().await else {
+                    return false;
+                };
+                serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|body| {
+                    body["apiVersions"].as_array().is_some_and(|versions| {
+                        !versions.is_empty() && versions.iter().all(serde_json::Value::is_string)
+                    })
+                })
+            }
+            Cloud::Azure => google_metadata(&reply),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(1), recognized)
+        .await
+        .unwrap_or(false)
+}
+
 #[async_trait]
 impl HttpService for CloudService {
     async fn call(&self, request: HttpRequest) -> std::result::Result<HttpResponse, HttpError> {
@@ -123,6 +199,11 @@ impl HttpService for CloudService {
         } else {
             &self.inner
         };
+        let origin = match request.uri().host() {
+            Some("169.254.169.254") => Some("http://169.254.169.254"),
+            Some("metadata.google.internal") => Some("http://metadata.google.internal"),
+            _ => None,
+        };
         let result = client.execute(request).await;
         match &self.policy {
             CloudConnector::GcsMetadata {
@@ -132,11 +213,9 @@ impl HttpService for CloudService {
                 let absent = match &result {
                     Err(error) => *default_endpoint && metadata_unreachable(error),
                     Ok(response) => {
-                        response.status() == StatusCode::NOT_FOUND
-                            && response
-                                .headers()
-                                .get("metadata-flavor")
-                                .is_some_and(|v| v == "Google")
+                        (response.status() == StatusCode::NOT_FOUND && google_metadata(response))
+                            || (*default_endpoint
+                                && foreign_metadata(Cloud::Gcs, origin, client, response).await)
                     }
                 };
                 if absent {
@@ -148,16 +227,26 @@ impl HttpService for CloudService {
                 Err(ref error) if *default_endpoint && metadata_unreachable(error) => {
                     return Err(no_metadata_credentials())
                 }
-                Ok(response) if response.status() == StatusCode::BAD_REQUEST => {
-                    let (parts, body) = response.into_parts();
-                    let bytes = body.bytes().await?;
-                    if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|body| {
-                        body["error"] == "invalid_request"
-                            && body["error_description"] == "Identity not found"
-                    }) {
+                Ok(response) => {
+                    let response = if response.status() == StatusCode::BAD_REQUEST {
+                        let (parts, body) = response.into_parts();
+                        let bytes = body.bytes().await?;
+                        if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|body| {
+                            body["error"] == "invalid_request"
+                                && body["error_description"] == "Identity not found"
+                        }) {
+                            return Err(no_metadata_credentials());
+                        }
+                        HttpResponse::from_parts(parts, bytes.into())
+                    } else {
+                        response
+                    };
+                    if *default_endpoint
+                        && foreign_metadata(Cloud::Azure, origin, client, &response).await
+                    {
                         return Err(no_metadata_credentials());
                     }
-                    return Ok(HttpResponse::from_parts(parts, bytes.into()));
+                    return Ok(response);
                 }
                 _ => {}
             },
@@ -367,5 +456,183 @@ impl ObjectStore for CloudReads {
 
     async fn rename_opts(&self, from: &Path, to: &Path, options: RenameOptions) -> Result<()> {
         self.signed.rename_opts(from, to, options).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    const GCS_TOKEN: &str = "/computeMetadata/v1/instance/service-accounts/default/token";
+    const AZURE_TOKEN: &str = "/metadata/identity/oauth2/token";
+
+    #[derive(Debug, Clone)]
+    struct Peer(Arc<Mutex<VecDeque<(&'static str, HttpResponse)>>>);
+
+    #[async_trait]
+    impl HttpService for Peer {
+        async fn call(&self, request: HttpRequest) -> std::result::Result<HttpResponse, HttpError> {
+            let (path, response) = self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected request");
+            assert_eq!(request.uri().host(), Some("169.254.169.254"));
+            assert_eq!(request.uri().path(), path);
+            assert_eq!(request.method(), Method::GET);
+            if path == "/" {
+                assert_eq!(request.headers()["metadata-flavor"], "Google");
+                assert!(request.uri().query().is_none());
+            }
+            if path == "/metadata/versions" {
+                assert_eq!(request.headers()["metadata"], "true");
+                assert!(request.uri().query().is_none());
+            }
+            Ok(response)
+        }
+    }
+
+    fn reply(
+        status: u16,
+        header: Option<(&'static str, &'static str)>,
+        body: &str,
+    ) -> HttpResponse {
+        let mut reply = HttpResponse::new(body.to_owned().into());
+        *reply.status_mut() = StatusCode::from_u16(status).unwrap();
+        if let Some((key, value)) = header {
+            reply.headers_mut().insert(key, value.parse().unwrap());
+        }
+        reply
+    }
+
+    async fn credential_request(
+        cloud: Cloud,
+        default_endpoint: bool,
+        response: HttpResponse,
+        probe: Option<HttpResponse>,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        let absences = Arc::new(AtomicUsize::new(0));
+        let (path, header, value, probe_path, policy) = match cloud {
+            Cloud::Gcs => (
+                GCS_TOKEN,
+                "metadata-flavor",
+                "Google",
+                "/metadata/versions",
+                CloudConnector::GcsMetadata {
+                    absences: absences.clone(),
+                    default_endpoint,
+                },
+            ),
+            Cloud::Azure => (
+                AZURE_TOKEN,
+                "metadata",
+                "true",
+                "/",
+                CloudConnector::AzureMetadata { default_endpoint },
+            ),
+        };
+        let replies = std::iter::once((path, response))
+            .chain(probe.map(|response| (probe_path, response)))
+            .collect();
+        let peer = Peer(Arc::new(Mutex::new(replies)));
+        let client = HttpClient::new(peer.clone());
+        let service = CloudService {
+            inner: client.clone(),
+            policy,
+            metadata: default_endpoint.then_some(client),
+        };
+        let mut request = HttpRequest::new(HttpRequestBody::empty());
+        *request.uri_mut() = format!("http://169.254.169.254{path}?credential=query")
+            .parse()
+            .unwrap();
+        request.headers_mut().insert(header, value.parse().unwrap());
+        let result = service.call(request).await;
+        assert!(
+            peer.0.lock().unwrap().is_empty(),
+            "expected the peer to receive all requests"
+        );
+        if matches!(cloud, Cloud::Gcs) {
+            assert_eq!(
+                absences.load(Ordering::Relaxed),
+                usize::from(result.is_err())
+            );
+        }
+        result
+    }
+
+    fn assert_absent(result: std::result::Result<HttpResponse, HttpError>) {
+        let error = result.unwrap_err();
+        assert!(error.source().unwrap().is::<NoMetadataCredentials>());
+    }
+
+    #[tokio::test]
+    async fn ec2_metadata_rejections_allow_both_providers_to_use_unsigned_reads() {
+        for cloud in [Cloud::Gcs, Cloud::Azure] {
+            for status in [401, 404] {
+                let response = reply(status, Some(("server", "EC2ws")), "");
+                assert_absent(credential_request(cloud, true, response, None).await);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn confirms_foreign_azure_and_google_services_with_credential_free_probes() {
+        let azure = reply(200, None, r#"{"apiVersions":["2025-04-07"]}"#);
+        assert_absent(
+            credential_request(Cloud::Gcs, true, reply(400, None, ""), Some(azure)).await,
+        );
+
+        let google = reply(200, Some(("metadata-flavor", "Google")), "");
+        assert_absent(
+            credential_request(Cloud::Azure, true, reply(404, None, ""), Some(google)).await,
+        );
+
+        let no_identity = reply(
+            400,
+            None,
+            r#"{"error":"invalid_request","error_description":"Identity not found"}"#,
+        );
+        assert_absent(credential_request(Cloud::Azure, true, no_identity, None).await);
+
+        let google = reply(403, Some(("metadata-flavor", "Google")), "");
+        assert_absent(credential_request(Cloud::Azure, true, google, None).await);
+    }
+
+    #[tokio::test]
+    async fn preserves_signed_responses_outages_and_explicit_metadata_failures() {
+        for cloud in [Cloud::Gcs, Cloud::Azure] {
+            let explicit = reply(401, Some(("server", "EC2ws")), "auth");
+            let result = credential_request(cloud, false, explicit, None)
+                .await
+                .unwrap();
+            assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+
+            for status in [200, 429, 503] {
+                let result =
+                    credential_request(cloud, true, reply(status, None, "original body"), None)
+                        .await
+                        .unwrap();
+                assert_eq!(result.status().as_u16(), status);
+                assert_eq!(result.into_body().bytes().await.unwrap(), "original body");
+            }
+
+            let unknown = reply(200, None, r#"{"unrelated":"response"}"#);
+            let result = credential_request(
+                cloud,
+                true,
+                reply(404, None, "original failure"),
+                Some(unknown),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                result.into_body().bytes().await.unwrap(),
+                "original failure"
+            );
+        }
     }
 }
