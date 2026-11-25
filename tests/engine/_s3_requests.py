@@ -10,6 +10,7 @@ class S3Response:
     path: str
     body_bytes: int
     query: str
+    range_header: str | None
 
 
 def record_s3_reads(app, responses: list[S3Response]):
@@ -30,7 +31,15 @@ def record_s3_reads(app, responses: list[S3Response]):
             # HEAD advertises object size but has no response body. Count full or
             # ranged response bodies without headers or other transport overhead.
             body_bytes = 0 if method == "HEAD" else int(dict(headers)["Content-Length"])
-            responses.append(S3Response("LIST" if is_listing else method, path, body_bytes, query))
+            responses.append(
+                S3Response(
+                    "LIST" if is_listing else method,
+                    path,
+                    body_bytes,
+                    query,
+                    environ.get("HTTP_RANGE"),
+                )
+            )
             return start_response(status, headers, exc_info)
 
         return app(environ, record)
