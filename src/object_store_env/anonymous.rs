@@ -25,6 +25,7 @@ use object_store::{
 use reqwest::{header::SERVER, Method, StatusCode};
 use tokio::sync::OnceCell;
 
+use super::DirectoryProbe;
 use crate::source_io::SourceConnector;
 
 #[derive(Debug, Clone, Copy)]
@@ -405,6 +406,7 @@ pub(super) struct CloudReads {
     signed: SignedCloud,
     unsigned: Arc<dyn ObjectStore>,
     rebuild_signed: Arc<dyn Fn() -> Result<SignedCloud> + Send + Sync>,
+    directory_probe: Option<Arc<DirectoryProbe>>,
     signed_reads: Arc<OnceCell<bool>>,
     refreshed: Arc<OnceCell<Arc<dyn ObjectStore>>>,
 }
@@ -413,12 +415,14 @@ impl CloudReads {
     pub(super) fn new(
         signed: SignedCloud,
         unsigned: impl ObjectStore,
+        directory_probe: Option<Arc<DirectoryProbe>>,
         rebuild_signed: impl Fn() -> Result<SignedCloud> + Send + Sync + 'static,
     ) -> Self {
         Self {
             signed,
             unsigned: Arc::new(unsigned),
             rebuild_signed: Arc::new(rebuild_signed),
+            directory_probe,
             signed_reads: Arc::new(OnceCell::new()),
             refreshed: Arc::new(OnceCell::new()),
         }
@@ -489,7 +493,14 @@ impl CloudReads {
                 Some(offset) => initial.list_with_offset(prefix.as_ref(), offset),
                 None => initial.list(prefix.as_ref()),
             };
-            if !Arc::ptr_eq(&initial, &store.unsigned) {
+            // An object can be public even when listing its container is denied.
+            // The literal-object HEAD can refresh if access is denied there too.
+            if !Arc::ptr_eq(&initial, &store.unsigned)
+                || store
+                    .directory_probe
+                    .as_ref()
+                    .is_some_and(|probe| probe.active.load(Ordering::Relaxed))
+            {
                 return Ok(listing);
             }
             Ok::<_, object_store::Error>(

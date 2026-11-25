@@ -103,7 +103,13 @@ def cloud_peer(request, monkeypatch, tmp_path):
             )
             if "comp" in query or "list-type" in query:
                 prefix = query.get("prefix", [""])[0]
-                if prefix == "paged/":
+                if prefix == "private-dir/":
+                    if signed:
+                        self.respond(200, _list_page(cloud, ["private-dir/a.csv"], more=False))
+                    else:
+                        state["discovery"] = "signed"
+                        self.respond(403)
+                elif prefix == "paged/":
                     if signed:
                         state["page_resume"] = query.get("start-after", query.get("startFrom"))
                         names = (
@@ -182,6 +188,31 @@ def test_anonymous_public_object_reads(cloud_peer):
     assert state["metadata_requests"] > 0
     assert {method for method, _, _ in state["storage_requests"]} == {"GET", "HEAD"}
     assert all(auth is None for _, _, auth in state["storage_requests"])
+
+
+def test_object_only_public_reader_discovers_credentials_once(cloud_peer):
+    from chowder.engine._backends import _open_remote_listing
+
+    cloud, uri, state = cloud_peer
+    public = f"{uri}/public.csv"
+    source, entries = _open_remote_listing(public, {}, frozenset({"csv"}))
+    assert [source.get_pinned(entry) for entry in entries] == [b"value\n42\n"]
+    # A single GCS discovery tries both metadata addresses when credentials are absent.
+    assert state["metadata_requests"] == (2 if cloud == "gcs" else 1)
+    assert state["storage_requests"][0] == ("GET", "/bucket", None)
+    assert state["storage_requests"][-1] == ("GET", "/bucket/public.csv", None)
+
+
+def test_directory_scan_refreshes_after_a_denied_probe(cloud_peer):
+    from chowder.engine._backends import _open_remote_listing
+
+    cloud, uri, state = cloud_peer
+    _, entries = _open_remote_listing(f"{uri}/private-dir/", {}, frozenset({"csv"}))
+    # Opening the reader does the probe. Consuming the listing may refresh credentials.
+    lookups = 2 if cloud == "gcs" else 1
+    assert state["metadata_requests"] == lookups
+    assert [entry[0] for entry in entries] == [f"{uri}/private-dir/a.csv"]
+    assert state["metadata_requests"] == lookups + 1
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])

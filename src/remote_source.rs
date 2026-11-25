@@ -23,7 +23,7 @@ use pyo3::types::PyBytes;
 use url::{Position, Url};
 
 use crate::object_store_env::{
-    build_object_store_with_probe, is_cloud_anonymous_denial, store_err,
+    build_object_store_with_probe, is_cloud_anonymous_denial, store_err, DirectoryProbe,
 };
 use crate::source_io::python::ByteSourceHandle;
 use crate::source_io::{io_runtime, ByteSource, ObjectSource};
@@ -93,10 +93,10 @@ fn list_prefix(key_glob: &str) -> String {
 fn parse_glob(
     glob: &str,
     config: &HashMap<String, String>,
-    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
+    probe: Option<Arc<DirectoryProbe>>,
 ) -> PyResult<(Arc<dyn ObjectStore>, String, String)> {
     let (scheme, authority, key) = parse_url(glob)?;
-    let store = build_object_store_with_probe(&scheme, &authority, config, denied)?;
+    let store = build_object_store_with_probe(&scheme, &authority, config, probe)?;
     Ok((store, authority, key))
 }
 
@@ -168,37 +168,36 @@ impl RemoteSource {
     fn new(glob: String, config: Option<HashMap<String, String>>) -> PyResult<Self> {
         let config = config.unwrap_or_default();
         let (store, authority, key_glob) = parse_glob(&glob, &config, None)?;
-        if key_glob.is_empty() {
-            return Err(PyValueError::new_err(format!(
-                "remote glob {glob:?} has no object key/pattern after the bucket"
-            )));
-        }
-        // A wildcard-free URI is one object: HEAD+GET it directly (no `list`, so it works on plain
-        // HTTP too). Only a pattern needs `list` + matcher.
-        let listing = if key_glob.contains(['*', '?', '[', '{']) {
-            // `literal_separator(true)` = local `glob.glob` semantics: `*`/`?` don't cross `/`
-            // (so `*.pdf` ≠ `a/b.pdf`), but `**` still spans directories (`2024/**/*.pdf`).
-            let matcher = GlobBuilder::new(&key_glob)
-                .literal_separator(true)
-                .build()
-                .map_err(|e| PyValueError::new_err(format!("bad glob pattern {key_glob:?}: {e}")))?
-                .compile_matcher();
-            let prefix = list_prefix(&key_glob);
-            let prefix = (!prefix.is_empty())
-                .then(|| parse_key(&prefix))
-                .transpose()?;
-            Listing::Glob {
-                stream: store.list(prefix.as_ref()),
-                matcher,
+        Self::from_parts(&glob, store, authority, &key_glob)
+    }
+
+    /// Resolve a cloud directory or literal object and reuse the probe's store for reading.
+    #[staticmethod]
+    #[pyo3(signature = (glob, config=None))]
+    fn discover(
+        py: Python<'_>,
+        glob: String,
+        config: Option<HashMap<String, String>>,
+    ) -> PyResult<(Self, bool)> {
+        let probe = Arc::new(DirectoryProbe::new());
+        let (store, authority, key) =
+            parse_glob(&glob, &config.unwrap_or_default(), Some(probe.clone()))?;
+        let directory = probe_directory(py, &store, &authority, &glob, &key, &probe, true)?;
+        probe.finish();
+        let pattern = if directory {
+            let key = key.trim_end_matches('/');
+            if key.is_empty() {
+                "**/*".to_owned()
+            } else {
+                format!("{key}/**/*")
             }
         } else {
-            Listing::Literal(Some(parse_key(&key_glob)?))
+            key
         };
-        Ok(Self {
-            store,
-            listing: Mutex::new(listing),
-            authority,
-        })
+        Ok((
+            Self::from_parts(&glob, store, authority, &pattern)?,
+            directory,
+        ))
     }
 
     /// Bind an already resolved, concrete URL without interpreting its filename
@@ -228,36 +227,10 @@ impl RemoteSource {
         glob: String,
         config: Option<HashMap<String, String>>,
     ) -> PyResult<bool> {
-        let config = config.unwrap_or_default();
-        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (store, authority, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
-        let literal = !glob.ends_with('/');
-        let key = key.trim_end_matches('/');
-        if key.is_empty() {
-            return Ok(true);
-        }
-        let prefix = parse_key(key)?;
-        run_io(py, || async {
-            let mut stream = store.list(Some(&prefix));
-            match stream.next().await {
-                Some(Ok(_)) => Ok(true),
-                Some(Err(error))
-                    if literal
-                        && denied.load(std::sync::atomic::Ordering::Relaxed)
-                        && (authority.starts_with("s3://")
-                            || is_cloud_anonymous_denial(&error)) =>
-                {
-                    // A missing or denied marker must not replace the directory's listing error.
-                    match store.head(&prefix).await {
-                        Ok(_) => Ok(false),
-                        Err(head) if missing_or_denied(&head) => Err(store_err(error)),
-                        Err(head) => Err(store_err(head)),
-                    }
-                }
-                Some(Err(error)) => Err(store_err(error)),
-                None => Ok(false),
-            }
-        })
+        let probe = Arc::new(DirectoryProbe::new());
+        let (store, authority, key) =
+            parse_glob(&glob, &config.unwrap_or_default(), Some(probe.clone()))?;
+        probe_directory(py, &store, &authority, &glob, &key, &probe, false)
     }
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -345,7 +318,88 @@ impl RemoteSource {
     }
 }
 
+/// For a reader, defer an unresolved anonymous LIST refusal to the actual directory
+/// scan, where credential refresh is enabled again.
+fn probe_directory(
+    py: Python<'_>,
+    store: &Arc<dyn ObjectStore>,
+    authority: &str,
+    glob: &str,
+    key: &str,
+    probe: &DirectoryProbe,
+    scan_if_denied: bool,
+) -> PyResult<bool> {
+    let key = key.trim_end_matches('/');
+    if key.is_empty() {
+        return Ok(true);
+    }
+    let prefix = parse_key(key)?;
+    run_io(py, || async {
+        let mut stream = store.list(Some(&prefix));
+        let error = match stream.next().await {
+            Some(Ok(_)) => return Ok(true),
+            None => return Ok(false),
+            Some(Err(error)) => error,
+        };
+        let anonymous = is_cloud_anonymous_denial(&error);
+        if !glob.ends_with('/')
+            && probe.denied.load(std::sync::atomic::Ordering::Relaxed)
+            && (authority.starts_with("s3://") || anonymous)
+        {
+            match store.head(&prefix).await {
+                Ok(_) => return Ok(false),
+                // A missing or denied marker must not replace the directory's listing error.
+                Err(head) if missing_or_denied(&head) => {}
+                Err(head) => return Err(store_err(head)),
+            }
+        }
+        if scan_if_denied && anonymous {
+            return Ok(true);
+        }
+        Err(store_err(error))
+    })
+}
+
 impl RemoteSource {
+    fn from_parts(
+        glob: &str,
+        store: Arc<dyn ObjectStore>,
+        authority: String,
+        key_glob: &str,
+    ) -> PyResult<Self> {
+        if key_glob.is_empty() {
+            return Err(PyValueError::new_err(format!(
+                "remote glob {glob:?} has no object key/pattern after the bucket"
+            )));
+        }
+        // A wildcard-free URI is one object: HEAD+GET it directly (no `list`, so it works on plain
+        // HTTP too). Only a pattern needs `list` + matcher.
+        let listing = if key_glob.contains(['*', '?', '[', '{']) {
+            // `literal_separator(true)` = local `glob.glob` semantics: `*`/`?` don't cross `/`
+            // (so `*.pdf` ≠ `a/b.pdf`), but `**` still spans directories (`2024/**/*.pdf`).
+            let matcher = GlobBuilder::new(key_glob)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| PyValueError::new_err(format!("bad glob pattern {key_glob:?}: {e}")))?
+                .compile_matcher();
+            let prefix = list_prefix(key_glob);
+            let prefix = (!prefix.is_empty())
+                .then(|| parse_key(&prefix))
+                .transpose()?;
+            Listing::Glob {
+                stream: store.list(prefix.as_ref()),
+                matcher,
+            }
+        } else {
+            Listing::Literal(Some(parse_key(key_glob)?))
+        };
+        Ok(Self {
+            store,
+            listing: Mutex::new(listing),
+            authority,
+        })
+    }
+
     fn object_source(&self, listed: ListedObject) -> PyResult<ObjectSource> {
         let (uri, size, etag, version, last_modified_ns) = listed;
         let meta = ObjectMeta {

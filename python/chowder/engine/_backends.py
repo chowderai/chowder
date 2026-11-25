@@ -405,7 +405,11 @@ def _open_remote_listing(
 
     base: str | None = None
     listable = glob.startswith(_LISTABLE_SCHEMES) and not _has_glob_magic(glob)
-    if listable and RemoteSource.is_dir(glob, config):
+    if listable and glob.startswith(("gs://", *_AZURE_SCHEMES)):
+        source, directory = RemoteSource.discover(glob, config)
+        if directory:
+            base = glob.rstrip("/")
+    elif listable and RemoteSource.is_dir(glob, config):
         base = glob.rstrip("/")
         source = RemoteSource(base + "/**/*", config)
     else:

@@ -5,6 +5,7 @@
 //! mutating process-global environment variables.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -225,12 +226,31 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
+/// Track the optional directory probe before handing the store to a reader.
+pub(crate) struct DirectoryProbe {
+    pub(crate) denied: Arc<AtomicBool>,
+    active: AtomicBool,
+}
+
+impl DirectoryProbe {
+    pub(crate) fn new() -> Self {
+        Self {
+            denied: Arc::new(AtomicBool::new(false)),
+            active: AtomicBool::new(true),
+        }
+    }
+
+    pub(crate) fn finish(&self) {
+        self.active.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Record listing denials eligible for the directory probe’s literal-object fallback.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,
     authority: &str,
     config: &HashMap<String, String>,
-    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
+    probe: Option<Arc<DirectoryProbe>>,
 ) -> Result<Arc<dyn ObjectStore>, PyErr> {
     use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
     use object_store::http::HttpBuilder;
@@ -261,6 +281,7 @@ pub(crate) fn build_object_store_with_probe(
             }
         }};
     }
+    let denied = probe.as_ref().map(|probe| probe.denied.clone());
     Ok(match scheme {
         "s3" => {
             let mut builder = AmazonS3Builder::from_env()
@@ -345,7 +366,7 @@ pub(crate) fn build_object_store_with_probe(
                 .with_http_connector(unsigned)
                 .build()
                 .map_err(store_err)?;
-            Arc::new(CloudReads::new(signed, unsigned, move || {
+            Arc::new(CloudReads::new(signed, unsigned, probe, move || {
                 gcs_signed(configure())
             }))
         }
@@ -371,7 +392,7 @@ pub(crate) fn build_object_store_with_probe(
                 .with_http_connector(unsigned)
                 .build()
                 .map_err(store_err)?;
-            Arc::new(CloudReads::new(signed, unsigned, move || {
+            Arc::new(CloudReads::new(signed, unsigned, probe, move || {
                 azure_signed(configure())
             }))
         }
