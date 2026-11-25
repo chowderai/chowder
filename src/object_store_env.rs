@@ -5,11 +5,14 @@
 //! mutating process-global environment variables.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use datafusion::common::{internal_datafusion_err, Result as DFResult};
 use datafusion::execution::object_store::{DefaultObjectStoreRegistry, ObjectStoreRegistry};
+use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
+use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
 use object_store::{ObjectStore, RetryConfig};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::PyErr;
@@ -18,7 +21,8 @@ use url::{Position, Url};
 mod anonymous;
 mod s3;
 
-use anonymous::{Cloud, CloudConnector, CloudReads, Discovery};
+pub(crate) use anonymous::is_cloud_anonymous_denial;
+use anonymous::{Cloud, CloudConnector, CloudReads, Discovery, SignedCloud};
 
 fn enabled(value: Option<String>) -> bool {
     value.is_some_and(|value| {
@@ -29,7 +33,7 @@ fn enabled(value: Option<String>) -> bool {
     })
 }
 
-fn gcs_adc_exists() -> Result<bool, PyErr> {
+fn gcs_adc_exists() -> object_store::Result<bool> {
     let (home, relative) = if cfg!(windows) {
         ("APPDATA", "gcloud/application_default_credentials.json")
     } else {
@@ -44,11 +48,78 @@ fn gcs_adc_exists() -> Result<bool, PyErr> {
     std::path::Path::new(&home)
         .join(relative)
         .try_exists()
-        .map_err(|error| {
-            PyIOError::new_err(format!(
+        .map_err(|error| object_store::Error::Generic {
+            store: "GCS",
+            source: format!(
                 "could not check for Google Cloud Application Default Credentials: {error}"
-            ))
+            )
+            .into(),
         })
+}
+
+fn gcs_signed(builder: GoogleCloudStorageBuilder) -> object_store::Result<SignedCloud> {
+    let explicit = [
+        GoogleConfigKey::ServiceAccount,
+        GoogleConfigKey::ServiceAccountKey,
+        GoogleConfigKey::ApplicationCredentials,
+    ]
+    .iter()
+    .any(|key| builder.get_config_value(key).is_some())
+        || gcs_adc_exists()?;
+    if explicit {
+        return Ok(SignedCloud::new(builder.build()?, None));
+    }
+    let absences = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let default_endpoint = ["GCE_METADATA_HOST", "GCE_METADATA_ROOT", "GCE_METADATA_IP"]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none());
+    let signed = builder
+        .with_http_connector(CloudConnector::GcsMetadata {
+            absences: absences.clone(),
+            default_endpoint,
+        })
+        .build()?;
+    let discovery = Discovery::Gcs(signed.credentials().clone(), absences);
+    Ok(SignedCloud::new(signed, Some(discovery)))
+}
+
+fn azure_signed(mut builder: MicrosoftAzureBuilder) -> object_store::Result<SignedCloud> {
+    let explicit = [
+        AzureConfigKey::Token,
+        AzureConfigKey::AccessKey,
+        AzureConfigKey::SasKey,
+        AzureConfigKey::ClientId,
+        AzureConfigKey::ClientSecret,
+        AzureConfigKey::AuthorityId,
+        AzureConfigKey::FederatedTokenFile,
+        AzureConfigKey::ObjectId,
+        AzureConfigKey::MsiResourceId,
+        AzureConfigKey::FabricTokenServiceUrl,
+        AzureConfigKey::FabricWorkloadHost,
+        AzureConfigKey::FabricSessionToken,
+        AzureConfigKey::FabricClusterIdentifier,
+    ]
+    .iter()
+    .any(|key| builder.get_config_value(key).is_some())
+        || enabled(builder.get_config_value(&AzureConfigKey::UseEmulator))
+        || std::env::var_os("IDENTITY_HEADER").is_some();
+    if explicit {
+        return Ok(SignedCloud::new(builder.build()?, None));
+    }
+    let cli = enabled(builder.get_config_value(&AzureConfigKey::UseAzureCli));
+    if !cli {
+        let default_endpoint = builder
+            .get_config_value(&AzureConfigKey::MsiEndpoint)
+            .is_none();
+        builder = builder.with_http_connector(CloudConnector::AzureMetadata { default_endpoint });
+    }
+    let signed = builder.build()?;
+    let discovery = if cli {
+        Discovery::AzureCli(signed.credentials().clone())
+    } else {
+        Discovery::Azure(signed.credentials().clone())
+    };
+    Ok(SignedCloud::new(signed, Some(discovery)))
 }
 
 /// Azure ABFS URLs carry the container in the username. DataFusion's default registry
@@ -155,32 +226,62 @@ pub(crate) fn build_object_store(
     build_object_store_with_probe(scheme, authority, config, None)
 }
 
+/// Track the optional directory probe before handing the store to a reader.
+pub(crate) struct DirectoryProbe {
+    pub(crate) denied: Arc<AtomicBool>,
+    active: AtomicBool,
+}
+
+impl DirectoryProbe {
+    pub(crate) fn new() -> Self {
+        Self {
+            denied: Arc::new(AtomicBool::new(false)),
+            active: AtomicBool::new(true),
+        }
+    }
+
+    pub(crate) fn finish(&self) {
+        self.active.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Record listing denials eligible for the directory probe’s literal-object fallback.
 pub(crate) fn build_object_store_with_probe(
     scheme: &str,
     authority: &str,
     config: &HashMap<String, String>,
-    denied: Option<Arc<std::sync::atomic::AtomicBool>>,
+    probe: Option<Arc<DirectoryProbe>>,
 ) -> Result<Arc<dyn ObjectStore>, PyErr> {
     use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
-    use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
-    use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
     use object_store::http::HttpBuilder;
-    macro_rules! configured_builder {
+    macro_rules! cloud_builder_factory {
         ($b:ty, $k:ty) => {{
-            let mut builder = <$b>::from_env()
-                .with_url(authority)
-                .with_http_connector(crate::source_io::SourceConnector)
-                .with_retry(interactive_retry());
-            for (key, value) in config {
-                let parsed = key.parse::<$k>().map_err(|e| {
-                    PyValueError::new_err(format!("object-store config key {key:?}: {e}"))
-                })?;
-                builder = builder.with_config(parsed, value.as_str());
+            let authority = authority.to_owned();
+            let options = config
+                .iter()
+                .map(|(key, value)| {
+                    key.parse::<$k>()
+                        .map(|key| (key, value.clone()))
+                        .map_err(|error| {
+                            PyValueError::new_err(format!(
+                                "object-store config key {key:?}: {error}"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            move || {
+                let mut builder = <$b>::from_env()
+                    .with_url(&authority)
+                    .with_http_connector(crate::source_io::SourceConnector)
+                    .with_retry(interactive_retry());
+                for (key, value) in &options {
+                    builder = builder.with_config(*key, value.as_str());
+                }
+                builder
             }
-            builder
         }};
     }
+    let denied = probe.as_ref().map(|probe| probe.denied.clone());
     Ok(match scheme {
         "s3" => {
             let mut builder = AmazonS3Builder::from_env()
@@ -245,7 +346,8 @@ pub(crate) fn build_object_store_with_probe(
             }
         }
         "gs" => {
-            let builder = configured_builder!(GoogleCloudStorageBuilder, GoogleConfigKey);
+            let configure = cloud_builder_factory!(GoogleCloudStorageBuilder, GoogleConfigKey);
+            let builder = configure();
             let unsigned = CloudConnector::Unsigned(Cloud::Gcs, denied);
             if enabled(builder.get_config_value(&GoogleConfigKey::SkipSignature)) {
                 return Ok(Arc::new(
@@ -255,40 +357,23 @@ pub(crate) fn build_object_store_with_probe(
                         .map_err(store_err)?,
                 ));
             }
-            let explicit = [
-                GoogleConfigKey::ServiceAccount,
-                GoogleConfigKey::ServiceAccountKey,
-                GoogleConfigKey::ApplicationCredentials,
-            ]
-            .iter()
-            .any(|key| builder.get_config_value(key).is_some())
-                || gcs_adc_exists()?;
-            if explicit {
-                return Ok(Arc::new(builder.build().map_err(store_err)?));
+            let signed = gcs_signed(builder.clone()).map_err(store_err)?;
+            if signed.discovery.is_none() {
+                return Ok(signed.store);
             }
-            let absences = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let default_endpoint = ["GCE_METADATA_HOST", "GCE_METADATA_ROOT", "GCE_METADATA_IP"]
-                .iter()
-                .all(|key| std::env::var_os(key).is_none());
-            let signed = builder
-                .clone()
-                .with_http_connector(CloudConnector::GcsMetadata {
-                    absences: absences.clone(),
-                    default_endpoint,
-                })
-                .build()
-                .map_err(store_err)?;
-            let discovery = Discovery::Gcs(signed.credentials().clone(), absences);
             let unsigned = builder
                 .with_skip_signature(true)
                 .with_http_connector(unsigned)
                 .build()
                 .map_err(store_err)?;
-            Arc::new(CloudReads::new(signed, unsigned, discovery))
+            Arc::new(CloudReads::new(signed, unsigned, probe, move || {
+                gcs_signed(configure())
+            }))
         }
         // Mirror engine/_backends._AZURE_SCHEMES so every routed Azure spelling is accepted.
         "az" | "abfs" | "abfss" | "adl" | "azure" => {
-            let builder = configured_builder!(MicrosoftAzureBuilder, AzureConfigKey);
+            let configure = cloud_builder_factory!(MicrosoftAzureBuilder, AzureConfigKey);
+            let builder = configure();
             let unsigned = CloudConnector::Unsigned(Cloud::Azure, denied);
             if enabled(builder.get_config_value(&AzureConfigKey::SkipSignature)) {
                 return Ok(Arc::new(
@@ -298,49 +383,18 @@ pub(crate) fn build_object_store_with_probe(
                         .map_err(store_err)?,
                 ));
             }
-            let explicit = [
-                AzureConfigKey::Token,
-                AzureConfigKey::AccessKey,
-                AzureConfigKey::SasKey,
-                AzureConfigKey::ClientId,
-                AzureConfigKey::ClientSecret,
-                AzureConfigKey::AuthorityId,
-                AzureConfigKey::FederatedTokenFile,
-                AzureConfigKey::ObjectId,
-                AzureConfigKey::MsiResourceId,
-                AzureConfigKey::FabricTokenServiceUrl,
-                AzureConfigKey::FabricWorkloadHost,
-                AzureConfigKey::FabricSessionToken,
-                AzureConfigKey::FabricClusterIdentifier,
-            ]
-            .iter()
-            .any(|key| builder.get_config_value(key).is_some())
-                || enabled(builder.get_config_value(&AzureConfigKey::UseEmulator))
-                || std::env::var_os("IDENTITY_HEADER").is_some();
-            if explicit {
-                return Ok(Arc::new(builder.build().map_err(store_err)?));
+            let signed = azure_signed(builder.clone()).map_err(store_err)?;
+            if signed.discovery.is_none() {
+                return Ok(signed.store);
             }
-            let cli = enabled(builder.get_config_value(&AzureConfigKey::UseAzureCli));
-            let mut signed = builder.clone();
-            if !cli {
-                let default_endpoint = builder
-                    .get_config_value(&AzureConfigKey::MsiEndpoint)
-                    .is_none();
-                signed =
-                    signed.with_http_connector(CloudConnector::AzureMetadata { default_endpoint });
-            }
-            let signed = signed.build().map_err(store_err)?;
-            let discovery = if cli {
-                Discovery::AzureCli(signed.credentials().clone())
-            } else {
-                Discovery::Azure(signed.credentials().clone())
-            };
             let unsigned = builder
                 .with_skip_signature(true)
                 .with_http_connector(unsigned)
                 .build()
                 .map_err(store_err)?;
-            Arc::new(CloudReads::new(signed, unsigned, discovery))
+            Arc::new(CloudReads::new(signed, unsigned, probe, move || {
+                azure_signed(configure())
+            }))
         }
         "http" | "https" => {
             // object_store is https-only by default; a plain-http endpoint (MinIO, an internal
