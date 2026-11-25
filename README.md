@@ -206,7 +206,10 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 
 Native `read_csv`, `read_json`, and `read_parquet` refresh local and object-store
 file selections and metadata between executions, including saved relations,
-views, and prepared statements. Keep source files stable during each query.
+views, and prepared statements. A saved relation's first `to_arrow_table()`
+uses the file selection made when `engine.sql()` created the relation. Later
+materializations discover the files again. Keep source files stable during each
+query.
 Saved relations keep their bound columns, types, and file or directory selector.
 Recreate a relation to infer a new schema, to read a source that had no matching
 files when it was bound, or if a path switches between a file and a directory.
