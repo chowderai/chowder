@@ -294,7 +294,15 @@ async fn infer_native_tabular_table(
             return Ok(None);
         }
         let store = state.runtime_env().object_store(url.object_store())?;
-        let schema = options.format.infer_schema(state, &store, &files).await?;
+        let schema = if let Some(csv) = options
+            .format
+            .downcast_ref::<datafusion::datasource::file_format::csv::CsvFormat>(
+        ) {
+            files.sort_by(|left, right| left.location.cmp(&right.location));
+            crate::csv_headers::infer_schema(csv, state, &store, &files).await?
+        } else {
+            options.format.infer_schema(state, &store, &files).await?
+        };
         // Keep the original selector, including any glob suffix or Azure alias.
         // HTTP userinfo and query parameters may carry credentials.
         let display_source = if matches!(url.scheme(), "http" | "https") {

@@ -825,6 +825,7 @@ dependencies = [
  "bytes",
  "cc",
  "crc32fast",
+ "csv-core",
  "datafusion",
  "datafusion-datasource",
  "datafusion-datasource-json",

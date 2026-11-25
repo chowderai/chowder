@@ -31,6 +31,7 @@ mod source_stop;
 // Native lazy MCAP source over local and object-store inputs.
 mod mcap;
 
+mod csv_headers;
 mod image_probe;
 mod image_scan;
 mod knn;

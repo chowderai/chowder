@@ -81,7 +81,16 @@ impl TableProvider for TabularTable {
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();
-        self.format.create_physical_plan(state, config).await
+        let plan = self.format.create_physical_plan(state, config).await?;
+        if self
+            .format
+            .downcast_ref::<datafusion::datasource::file_format::csv::CsvFormat>()
+            .is_some()
+        {
+            crate::csv_headers::check_scan_headers(plan)
+        } else {
+            Ok(plan)
+        }
     }
 
     fn supports_filters_pushdown(

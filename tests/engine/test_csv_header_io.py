@@ -17,23 +17,25 @@ from tests.engine._s3_requests import S3Response
 
 
 @pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+@pytest.mark.parametrize("saved", [False, True], ids=["new", "saved"])
 @pytest.mark.parametrize(
-    ("payload", "expected"),
+    ("payload", "header"),
     [
-        pytest.param(b"b,a\n20,10\n", [{"a": 20, "b": 10}], id="reordered"),
-        pytest.param(b"a,c\n10,30\n", [{"a": 10, "b": 30}], id="missing-name-same-width"),
-        pytest.param(b"a\n10\n", None, id="missing-field"),
-        pytest.param(b"", [], id="empty"),
-        pytest.param(b"\n\r\n", [], id="blank"),
-        pytest.param(b"a,b\n", [], id="header-only"),
+        pytest.param(b"b,a\n20,10\n", '["b", "a"]', id="reordered"),
+        pytest.param(b"a,c\n10,30\n", '["a", "c"]', id="missing-name-same-width"),
+        pytest.param(b"a\n10\n", '["a"]', id="missing-field"),
+        pytest.param(b"", None, id="empty"),
+        pytest.param(b"\n\r\n", None, id="blank"),
+        pytest.param(b"a,b\n", None, id="header-only"),
     ],
 )
-def test_saved_csv_header_baseline(
+def test_csv_validates_ordered_headers(
     tmp_path: Path,
     request: pytest.FixtureRequest,
     remote: bool,
+    saved: bool,
     payload: bytes,
-    expected: list[dict[str, int]] | None,
+    header: str | None,
 ) -> None:
     client = request.getfixturevalue("moto_s3")[0] if remote else None
 
@@ -45,17 +47,34 @@ def test_saved_csv_header_baseline(
 
     write("first.csv", b"a,b\n1,2\n")
     source = "s3://docs/headers/" if remote else f"{tmp_path}/"
-    first = {"a": 1, "b": 2}
+    query = f"SELECT a FROM read_csv('{source}') ORDER BY a"
     with chowder.Engine() as engine:
-        relation = engine.sql(f"SELECT a, b FROM read_csv('{source}') ORDER BY a")
-        assert relation.to_arrow_table().to_pylist() == [first]
+        relation = engine.sql(query) if saved else None
+        if relation is not None:
+            assert relation.to_arrow_table().to_pylist() == [{"a": 1}]
         write("second.csv", payload)
-        # Current behavior decodes the new file by position against the saved schema.
-        if expected is None:
-            with pytest.raises(chowder.SQLExecutionError, match="incorrect number of fields"):
-                relation.to_arrow_table()
-        else:
-            assert relation.to_arrow_table().to_pylist() == [first, *expected]
+
+        def read() -> pa.Table:
+            return (relation if relation is not None else engine.sql(query)).to_arrow_table()
+
+        if header is None:
+            assert read().to_pylist() == [{"a": 1}]
+            return
+        error = chowder.SQLExecutionError if saved else chowder.SQLPlanningError
+        with pytest.raises(error, match=r"CSV header mismatch in .*second\.csv") as caught:
+            read()
+        assert f'expected ["a", "b"], found {header}' in str(caught.value)
+
+
+def test_csv_validates_headers_beyond_the_inference_sample(tmp_path: Path) -> None:
+    (tmp_path / "first.csv").write_text("a,b\n" + "1,2\n" * 2000)
+    (tmp_path / "second.csv").write_text("b,a\n20,10\n")
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT a FROM read_csv('{tmp_path}/')")
+        with pytest.raises(
+            chowder.SQLExecutionError, match=r"CSV header mismatch in .*second\.csv"
+        ):
+            relation.to_arrow_table()
 
 
 @pytest.mark.parametrize(

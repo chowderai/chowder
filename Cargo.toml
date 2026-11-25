@@ -14,6 +14,7 @@ datafusion = { version = "54" }
 datafusion-datasource = "54"
 datafusion-datasource-json = "54"
 arrow = "58"
+csv-core = "0.1"
 async-trait = "0.1"
 futures = "0.3"
 bytes = "1"
