@@ -8,39 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-
-@dataclass(frozen=True)
-class S3Response:
-    method: str
-    path: str
-    body_bytes: int
-
-
-@pytest.fixture
-def s3_responses() -> list[S3Response]:
-    return []
-
-
-@pytest.fixture
-def moto_s3_app(moto_s3_app, s3_responses: list[S3Response]):
-    def app(environ, start_response):
-        method = environ["REQUEST_METHOD"]
-        path = environ["PATH_INFO"]
-        query = environ["QUERY_STRING"]
-
-        def record(status, headers, exc_info=None):
-            is_listing = method == "GET" and path.rstrip("/") == "/docs" and "list-type=2" in query
-            is_object = method in {"GET", "HEAD"} and path.startswith("/docs/filtered/")
-            if is_listing or is_object:
-                # Content-Length is the full or ranged response body size. HEAD advertises
-                # the object size but transfers no body. Exclude headers and socket overhead.
-                body_bytes = 0 if method == "HEAD" else int(dict(headers)["Content-Length"])
-                s3_responses.append(S3Response("LIST" if is_listing else method, path, body_bytes))
-            return start_response(status, headers, exc_info)
-
-        return moto_s3_app(environ, record)
-
-    return app
+from tests.engine._s3_requests import S3Response
 
 
 @dataclass(frozen=True)

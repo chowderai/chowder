@@ -11,6 +11,8 @@ from typing import Any
 import pyarrow as pa
 import pytest
 
+from tests.engine._s3_requests import S3Response, record_s3_reads
+
 
 @pytest.fixture
 def serve_flight():
@@ -81,12 +83,20 @@ def docs_table() -> pa.Table:
 
 
 @pytest.fixture
-def moto_s3_app():
-    """Allow tests to observe S3 requests by wrapping the Moto application."""
+def s3_responses() -> list[S3Response]:
+    return []
+
+
+@pytest.fixture
+def moto_s3_app(request: pytest.FixtureRequest):
+    """Record reads on the docs bucket for tests that request s3_responses."""
     pytest.importorskip("moto")
     from moto.server import DomainDispatcherApplication, create_backend_app
 
-    return DomainDispatcherApplication(create_backend_app)
+    app = DomainDispatcherApplication(create_backend_app)
+    if "s3_responses" in request.fixturenames:
+        return record_s3_reads(app, request.getfixturevalue("s3_responses"))
+    return app
 
 
 @pytest.fixture
