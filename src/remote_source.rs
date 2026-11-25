@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use url::{Position, Url};
 
-use crate::object_store_env::{build_object_store_with_probe, store_err};
+use crate::object_store_env::{
+    build_object_store_with_probe, is_cloud_anonymous_denial, store_err,
+};
 use crate::source_io::python::ByteSourceHandle;
 use crate::source_io::{io_runtime, ByteSource, ObjectSource};
 
@@ -228,7 +230,7 @@ impl RemoteSource {
     ) -> PyResult<bool> {
         let config = config.unwrap_or_default();
         let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (store, _, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
+        let (store, authority, key) = parse_glob(&glob, &config, Some(denied.clone()))?;
         let literal = !glob.ends_with('/');
         let key = key.trim_end_matches('/');
         if key.is_empty() {
@@ -240,7 +242,10 @@ impl RemoteSource {
             match stream.next().await {
                 Some(Ok(_)) => Ok(true),
                 Some(Err(error))
-                    if literal && denied.load(std::sync::atomic::Ordering::Relaxed) =>
+                    if literal
+                        && denied.load(std::sync::atomic::Ordering::Relaxed)
+                        && (authority.starts_with("s3://")
+                            || is_cloud_anonymous_denial(&error)) =>
                 {
                     // A missing or denied marker must not replace the directory's listing error.
                     match store.head(&prefix).await {

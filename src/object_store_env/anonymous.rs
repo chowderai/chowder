@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::future::Future;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -269,24 +270,57 @@ impl HttpService for CloudService {
                 if let Some(denied) = denied.as_ref().filter(|_| list) {
                     denied.store(true, Ordering::Relaxed);
                 }
-                let help = match cloud {
-                    Cloud::Gcs => "configure Google Cloud Application Default Credentials",
-                    Cloud::Azure => {
-                        "configure Azure storage credentials or sign in with `az login`"
-                    }
-                };
-                let message = format!(
-                    "Anonymous access was denied (HTTP {}). This location may require authentication. To read private data, {help}.",
-                    response.status(),
-                );
                 return Err(HttpError::new(
                     HttpErrorKind::Decode,
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, message),
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        AnonymousDenied {
+                            cloud: *cloud,
+                            status: response.status(),
+                        },
+                    ),
                 ));
             }
         }
         Ok(response)
     }
+}
+
+#[derive(Debug)]
+struct AnonymousDenied {
+    cloud: Cloud,
+    status: StatusCode,
+}
+
+impl fmt::Display for AnonymousDenied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let help = match self.cloud {
+            Cloud::Gcs => "configure Google Cloud Application Default Credentials",
+            Cloud::Azure => "configure Azure storage credentials or sign in with `az login`",
+        };
+        write!(
+            f,
+            "Anonymous access was denied (HTTP {}). This location may require authentication. To read private data, {help}.",
+            self.status,
+        )
+    }
+}
+
+impl Error for AnonymousDenied {}
+
+pub(crate) fn is_cloud_anonymous_denial(error: &object_store::Error) -> bool {
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if error.is::<AnonymousDenied>() {
+            return true;
+        }
+        // io::Error::source skips the wrapped error if it has no source of its own.
+        cause = match error.downcast_ref::<std::io::Error>() {
+            Some(error) => error.get_ref().map(|inner| inner as &(dyn Error + 'static)),
+            None => error.source(),
+        };
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -337,46 +371,175 @@ impl Discovery {
     }
 }
 
-/// Resolve once per store, on the first read. Explicit credentials and writes use the
-/// original signed store. A successful discovery decision lasts for the life of the store.
 #[derive(Debug, Clone)]
+pub(super) struct SignedCloud {
+    pub(super) store: Arc<dyn ObjectStore>,
+    pub(super) discovery: Option<Discovery>,
+}
+
+impl SignedCloud {
+    pub(super) fn new(store: impl ObjectStore, discovery: Option<Discovery>) -> Self {
+        Self {
+            store: Arc::new(store),
+            discovery,
+        }
+    }
+
+    async fn has_credentials(&self) -> Result<bool> {
+        match &self.discovery {
+            Some(discovery) => discovery.has_credentials().await,
+            None => Ok(true), // The signed builder found an explicit credential source.
+        }
+    }
+}
+
+enum RefreshError {
+    NoCredentials,
+    Provider(object_store::Error),
+}
+
+/// Cache the initial decision. After an unsigned denial, refresh the credential chain
+/// once for that operation and retain any newly authenticated store for subsequent reads.
+#[derive(Clone)]
 pub(super) struct CloudReads {
-    signed: Arc<dyn ObjectStore>,
+    signed: SignedCloud,
     unsigned: Arc<dyn ObjectStore>,
-    discovery: Discovery,
+    rebuild_signed: Arc<dyn Fn() -> Result<SignedCloud> + Send + Sync>,
     signed_reads: Arc<OnceCell<bool>>,
+    refreshed: Arc<OnceCell<Arc<dyn ObjectStore>>>,
 }
 
 impl CloudReads {
     pub(super) fn new(
-        signed: impl ObjectStore,
+        signed: SignedCloud,
         unsigned: impl ObjectStore,
-        discovery: Discovery,
+        rebuild_signed: impl Fn() -> Result<SignedCloud> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            signed: Arc::new(signed),
+            signed,
             unsigned: Arc::new(unsigned),
-            discovery,
+            rebuild_signed: Arc::new(rebuild_signed),
             signed_reads: Arc::new(OnceCell::new()),
+            refreshed: Arc::new(OnceCell::new()),
         }
     }
 
-    async fn read_store(&self) -> Result<&Arc<dyn ObjectStore>> {
+    async fn read_store(&self) -> Result<Arc<dyn ObjectStore>> {
+        if let Some(signed) = self.refreshed.get() {
+            return Ok(signed.clone());
+        }
         let signed = self
             .signed_reads
-            .get_or_try_init(|| self.discovery.has_credentials())
+            .get_or_try_init(|| self.signed.has_credentials())
             .await?;
         Ok(if *signed {
-            &self.signed
+            self.signed.store.clone()
         } else {
-            &self.unsigned
+            self.unsigned.clone()
         })
+    }
+
+    async fn refresh_after_denial(
+        &self,
+        denial: object_store::Error,
+    ) -> Result<&Arc<dyn ObjectStore>> {
+        match self
+            .refreshed
+            .get_or_try_init(|| async {
+                let signed = (self.rebuild_signed)().map_err(RefreshError::Provider)?;
+                if signed
+                    .has_credentials()
+                    .await
+                    .map_err(RefreshError::Provider)?
+                {
+                    Ok(signed.store)
+                } else {
+                    Err(RefreshError::NoCredentials)
+                }
+            })
+            .await
+        {
+            Ok(signed) => Ok(signed),
+            Err(RefreshError::NoCredentials) => Err(denial),
+            Err(RefreshError::Provider(error)) => Err(error),
+        }
+    }
+
+    async fn read<T, F>(&self, operation: impl Fn(Arc<dyn ObjectStore>) -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        match operation(self.read_store().await?).await {
+            Err(denial) if is_cloud_anonymous_denial(&denial) => {
+                operation(self.refresh_after_denial(denial).await?.clone()).await
+            }
+            result => result,
+        }
+    }
+
+    fn list_from(
+        &self,
+        prefix: Option<Path>,
+        offset: Option<Path>,
+    ) -> BoxStream<'static, Result<ObjectMeta>> {
+        let store = self.clone();
+        stream::once(async move {
+            let initial = store.read_store().await?;
+            let listing = match offset.as_ref() {
+                Some(offset) => initial.list_with_offset(prefix.as_ref(), offset),
+                None => initial.list(prefix.as_ref()),
+            };
+            if !Arc::ptr_eq(&initial, &store.unsigned) {
+                return Ok(listing);
+            }
+            Ok::<_, object_store::Error>(
+                stream::try_unfold(
+                    (store, prefix, offset, listing, false),
+                    |(store, prefix, offset, mut listing, mut retried)| async move {
+                        let item = match listing.next().await {
+                            Some(Err(denial)) if !retried && is_cloud_anonymous_denial(&denial) => {
+                                let signed = store.refresh_after_denial(denial).await?;
+                                // Resume after the last emitted key to avoid duplicating a page.
+                                listing = match offset.as_ref() {
+                                    Some(offset) => {
+                                        signed.list_with_offset(prefix.as_ref(), offset)
+                                    }
+                                    None => signed.list(prefix.as_ref()),
+                                };
+                                retried = true;
+                                listing.next().await
+                            }
+                            item => item,
+                        };
+                        Ok::<_, object_store::Error>(item.transpose()?.map(|item| {
+                            let next_offset = (!retried).then(|| item.location.clone());
+                            (item, (store, prefix, next_offset, listing, retried))
+                        }))
+                    },
+                )
+                .boxed(),
+            )
+        })
+        .try_flatten()
+        .boxed()
+    }
+
+    fn write_store(&self) -> &Arc<dyn ObjectStore> {
+        self.refreshed.get().unwrap_or(&self.signed.store)
+    }
+}
+
+impl fmt::Debug for CloudReads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloudReads")
+            .field("signed", &self.signed.store)
+            .finish_non_exhaustive()
     }
 }
 
 impl fmt::Display for CloudReads {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.signed)
+        write!(f, "{}", self.signed.store)
     }
 }
 
@@ -384,24 +547,20 @@ impl fmt::Display for CloudReads {
 #[deny(clippy::missing_trait_methods)]
 impl ObjectStore for CloudReads {
     async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
-        self.read_store().await?.get_opts(location, options).await
+        self.read(|store| {
+            let options = options.clone();
+            async move { store.get_opts(location, options).await }
+        })
+        .await
     }
 
     async fn get_ranges(&self, location: &Path, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
-        self.read_store().await?.get_ranges(location, ranges).await
+        self.read(|store| async move { store.get_ranges(location, ranges).await })
+            .await
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
-        let prefix = prefix.cloned();
-        let store = self.clone();
-        stream::once(async move {
-            store
-                .read_store()
-                .await
-                .map(|inner| inner.list(prefix.as_ref()))
-        })
-        .try_flatten()
-        .boxed()
+        self.list_from(prefix.cloned(), None)
     }
 
     fn list_with_offset(
@@ -409,21 +568,12 @@ impl ObjectStore for CloudReads {
         prefix: Option<&Path>,
         offset: &Path,
     ) -> BoxStream<'static, Result<ObjectMeta>> {
-        let prefix = prefix.cloned();
-        let offset = offset.clone();
-        let store = self.clone();
-        stream::once(async move {
-            store
-                .read_store()
-                .await
-                .map(|inner| inner.list_with_offset(prefix.as_ref(), &offset))
-        })
-        .try_flatten()
-        .boxed()
+        self.list_from(prefix.cloned(), Some(offset.clone()))
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
-        self.read_store().await?.list_with_delimiter(prefix).await
+        self.read(|store| async move { store.list_with_delimiter(prefix).await })
+            .await
     }
 
     async fn put_opts(
@@ -432,7 +582,7 @@ impl ObjectStore for CloudReads {
         payload: PutPayload,
         options: PutOptions,
     ) -> Result<PutResult> {
-        self.signed.put_opts(path, payload, options).await
+        self.write_store().put_opts(path, payload, options).await
     }
 
     async fn put_multipart_opts(
@@ -440,22 +590,22 @@ impl ObjectStore for CloudReads {
         path: &Path,
         options: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
-        self.signed.put_multipart_opts(path, options).await
+        self.write_store().put_multipart_opts(path, options).await
     }
 
     fn delete_stream(
         &self,
         locations: BoxStream<'static, Result<Path>>,
     ) -> BoxStream<'static, Result<Path>> {
-        self.signed.delete_stream(locations)
+        self.write_store().delete_stream(locations)
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
-        self.signed.copy_opts(from, to, options).await
+        self.write_store().copy_opts(from, to, options).await
     }
 
     async fn rename_opts(&self, from: &Path, to: &Path, options: RenameOptions) -> Result<()> {
-        self.signed.rename_opts(from, to, options).await
+        self.write_store().rename_opts(from, to, options).await
     }
 }
 
