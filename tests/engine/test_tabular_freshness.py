@@ -109,7 +109,6 @@ def test_file_changes_match_duckdb(
                 read_chowder()
             assert read_chowder(f"SELECT * FROM read_{kind}('{source}/')").num_rows == 0
         else:
-            # Empty file sets are valid for directory and glob scans.
             assert read_chowder(f"SELECT * FROM read_{kind}('{source}')").num_rows == 0
         write(a, [300])
         check([300])

@@ -367,7 +367,8 @@ pub(crate) fn build_http_client(api_key: Option<&str>) -> DFResult<reqwest::Clie
 /// to that route's pin as `vision=True`, upgrading the resident server in place. It is only sent
 /// when true, so ordinary text calls keep the plain `call0` shape.
 ///
-/// `confidence_required` follows the root output type, independently of the model route and grammar.
+/// With `confidence_required`, use the local scoring method or the method advertised by the
+/// remote route.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_runtime(
     target: &ComputeTarget,
