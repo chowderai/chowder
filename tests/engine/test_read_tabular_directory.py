@@ -80,6 +80,44 @@ def test_saved_single_file_relation_errors_when_file_disappears(
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+def test_initial_missing_file_is_distinct_from_prefix_and_glob(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool
+) -> None:
+    root = tmp_path / "data"
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(
+        root,
+        kind,
+        [
+            (f"missing.{kind}.bak", 1),
+            (f"folders.{kind}/part.{kind}", 7),
+            ("other-format/notes.txt", 9),
+        ],
+        client,
+    )
+    base = "s3://docs/data" if remote else str(root)
+    missing = f"{base}/missing.{kind}"
+    with chowder.Engine() as engine:
+        with pytest.raises(chowder.SQLPlanningError, match="file not found") as error:
+            engine.sql(f"SELECT * FROM read_{kind}('{missing}')")
+        assert missing in str(error.value)
+
+        folder = f"{base}/folders.{kind}"
+        rows = engine.sql(f"SELECT v FROM read_{kind}('{folder}')").to_arrow_table()
+        assert rows.to_pylist() == [{"v": 7}]
+        for selector in [f"missing-*.{kind}", "other-format"]:
+            rows = engine.sql(f"SELECT * FROM read_{kind}('{base}/{selector}')").to_arrow_table()
+            assert rows.num_rows == 0
+
+
+def test_initial_empty_directory_file_uri_without_trailing_slash(tmp_path: Path) -> None:
+    with chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT * FROM read_csv('{tmp_path.as_uri()}')").to_arrow_table()
+    assert rows.num_rows == 0
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
 def test_saved_glob_listing_error_names_reader_and_full_glob(tmp_path: Path, moto_s3, kind: str):
     client, _ = moto_s3
     filename = f"nested/part.{kind}"

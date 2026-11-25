@@ -338,20 +338,40 @@ impl TabularSource {
             url,
             extensions: None,
         };
+        let mut require_prefix = false;
         if source.url.get_glob().is_none() {
-            if !source.url.is_collection() {
-                let store = state
-                    .runtime_env()
-                    .object_store(source.url.object_store())?;
-                match store.head(source.url.prefix()).await {
+            let url = &source.url;
+            if !url.is_collection() {
+                let store = state.runtime_env().object_store(url.object_store())?;
+                match store.head(url.prefix()).await {
                     Ok(file) => return Ok((source, vec![file])),
                     Err(StoreError::NotFound { .. }) => {}
                     Err(error) => return Err(error.into()),
                 }
+                let not_found = || exec_datafusion_err!("file not found: {}", url.prefix());
+                require_prefix = match url.scheme() {
+                    "http" | "https" => return Err(not_found()),
+                    "file" => {
+                        // A file URI can name an empty directory without a trailing slash.
+                        let path = url.get_url().to_file_path().map_err(|()| {
+                            exec_datafusion_err!("invalid local file URL: {}", url.prefix())
+                        })?;
+                        match tokio::fs::metadata(path).await {
+                            Ok(metadata) if metadata.is_dir() => false,
+                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                                return Err(error.into());
+                            }
+                            _ => return Err(not_found()),
+                        }
+                    }
+                    _ => true,
+                };
             }
             source.extensions = Some(extensions);
         }
-        let files = source.discover(state).await?;
+        let files =
+            list_native_tabular_files(state, &source.url, source.extensions, require_prefix)
+                .await?;
         Ok((source, files))
     }
 
@@ -369,7 +389,7 @@ impl TabularSource {
             };
         }
 
-        list_native_tabular_files(state, url, self.extensions).await
+        list_native_tabular_files(state, url, self.extensions, false).await
     }
 }
 
@@ -391,6 +411,7 @@ async fn list_native_tabular_files(
     state: &dyn Session,
     url: &ListingTableUrl,
     directory_extensions: Option<&[&str]>,
+    require_prefix: bool,
 ) -> DFResult<Vec<ObjectMeta>> {
     let store = state.runtime_env().object_store(url.object_store())?;
     // List directly so both inference and execution see fresh object metadata.
@@ -400,7 +421,10 @@ async fn list_native_tabular_files(
     };
     let mut files = store.list(Some(url.prefix()));
     let mut metadata = Vec::new();
+    let mut prefix_exists = false;
     while let Some(file) = files.try_next().await? {
+        // A zero-byte directory marker or a file of another format still proves the prefix exists.
+        prefix_exists = true;
         if file.size == 0 {
             continue;
         }
@@ -458,6 +482,9 @@ async fn list_native_tabular_files(
             continue;
         }
         metadata.push(file);
+    }
+    if require_prefix && !prefix_exists {
+        return Err(exec_datafusion_err!("file not found: {}", url.prefix()));
     }
     Ok(metadata)
 }
