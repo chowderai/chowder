@@ -81,7 +81,16 @@ def docs_table() -> pa.Table:
 
 
 @pytest.fixture
-def moto_s3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def moto_s3_app():
+    """Allow tests to observe S3 requests by wrapping the Moto application."""
+    pytest.importorskip("moto")
+    from moto.server import DomainDispatcherApplication, create_backend_app
+
+    return DomainDispatcherApplication(create_backend_app)
+
+
+@pytest.fixture
+def moto_s3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, moto_s3_app):
     """A real in-process S3 server (moto, server mode) with the env chain pointed at it, a
     boto3 client for seeding objects, and a matching pyarrow ``S3FileSystem``. Server mode is
     REQUIRED — chowder's reads go Rust object_store → reqwest, bypassing boto3, so moto's
@@ -95,16 +104,15 @@ def moto_s3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     the user's real cache — and
     so the URI cache persists across runs *within* a test (the v2 warm-cache proof needs that)."""
     monkeypatch.setenv("CHOWDER_CACHE_DIR", str(tmp_path / "results"))
-    pytest.importorskip("moto")
     boto3 = pytest.importorskip("boto3")
     import pyarrow.fs as pafs
-    from moto.server import ThreadedMotoServer
+    from werkzeug.serving import make_server
 
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
-    server.start()
+    server = make_server("127.0.0.1", 0, moto_s3_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
-        host, port = server.get_host_and_port()
-        endpoint = f"http://{host}:{port}"
+        endpoint = f"http://127.0.0.1:{server.server_port}"
         # Reset moto’s process-global S3 state so objects from one server/test cannot
         # contaminate later glob results.
         import urllib.request
@@ -140,4 +148,6 @@ def moto_s3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         )
         yield s3, s3fs
     finally:
-        server.stop()
+        server.shutdown()
+        thread.join()
+        server.server_close()
