@@ -49,6 +49,55 @@ def test_saved_single_file_relation_reads_replacement(
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+def test_saved_single_file_relation_errors_when_file_disappears(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool
+) -> None:
+    root = tmp_path / "data"
+    filename = f"data.{kind}"
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(root, kind, [(filename, 7)], client)
+    base = "s3://docs/data" if remote else str(root)
+    explicit_source = f"{base}/{filename}"
+
+    with chowder.Engine() as engine:
+        explicit = engine.sql(f"SELECT v FROM read_{kind}('{explicit_source}')")
+        glob = engine.sql(f"SELECT v FROM read_{kind}('{base}/*.{kind}')")
+        assert explicit.to_arrow_table().to_pylist() == [{"v": 7}]
+        assert glob.to_arrow_table().to_pylist() == [{"v": 7}]
+
+        if client is None:
+            (root / filename).unlink()
+        else:
+            client.delete_object(Bucket="docs", Key=f"data/{filename}")
+
+        with pytest.raises(
+            chowder.SQLPlanningError, match=rf"file not found: .*data\.{kind}"
+        ) as error:
+            explicit.to_arrow_table()
+        assert f"read_{kind}('{explicit_source}')" in str(error.value)
+        assert glob.to_arrow_table().num_rows == 0
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+def test_saved_glob_listing_error_names_reader_and_full_glob(tmp_path: Path, moto_s3, kind: str):
+    client, _ = moto_s3
+    filename = f"nested/part.{kind}"
+    _write_glob_files(tmp_path / "data", kind, [(filename, 7)], client)
+    source = f"s3://docs/data/*/part.{kind}"
+
+    with chowder.Engine() as engine:
+        relation = engine.sql(f"SELECT v FROM read_{kind}('{source}')")
+        assert relation.to_arrow_table().to_pylist() == [{"v": 7}]
+        client.delete_object(Bucket="docs", Key=f"data/{filename}")
+        client.delete_bucket(Bucket="docs")
+
+        with pytest.raises(chowder.SQLPlanningError, match="NoSuchBucket") as error:
+            relation.to_arrow_table()
+        assert f"read_{kind}('{source}')" in str(error.value)
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
 @pytest.mark.parametrize("spelling", ["path", "path_slash", "uri", "uri_slash"])
 def test_mixed_directory_filters_by_format(tmp_path: Path, kind: str, spelling: str) -> None:
     tmp_path = tmp_path / "mixed files % 日本"

@@ -64,6 +64,16 @@ def test_file_changes_match_duckdb(
             engine.sql(f"CREATE VIEW changing_files AS {sql}").close()
             reference_engine.execute(f"CREATE VIEW changing_files AS {reference_sql}")
 
+        def read_chowder(query: str = sql) -> pa.Table:
+            result = (
+                relation
+                if relation is not None
+                else engine.sql(
+                    "SELECT * FROM changing_files ORDER BY v" if mode == "view" else query
+                )
+            )
+            return result.to_arrow_table()
+
         def check(expected: list[int]) -> None:
             reference_rows = (
                 reference_relation.fetchall()
@@ -72,15 +82,8 @@ def test_file_changes_match_duckdb(
                     "SELECT * FROM changing_files ORDER BY v" if mode == "view" else reference_sql
                 ).fetchall()
             )
-            result = (
-                relation
-                if relation is not None
-                else engine.sql(
-                    "SELECT * FROM changing_files ORDER BY v" if mode == "view" else sql
-                )
-            )
             assert [row[0] for row in reference_rows] == expected
-            assert result.to_arrow_table().to_pylist() == [{"v": value} for value in expected]
+            assert read_chowder().to_pylist() == [{"v": value} for value in expected]
 
         check([1, 2, 3])
         write(b, [4, 5])
@@ -96,18 +99,12 @@ def test_file_changes_match_duckdb(
         remove(b)
         check(replacement)
         remove(a)
-        # DuckDB rejects an empty glob. A fresh Chowder source has no schema
-        # without matches, and saved plans still have the bound schema.
-        result = (
-            relation
-            if relation is not None
-            else engine.sql(
-                "SELECT * FROM changing_files"
-                if mode == "view"
-                else f"SELECT * FROM read_{kind}('{source}')"
-            )
-        )
-        assert result.to_arrow_table().num_rows == 0
+        if selection == "file" and mode != "query":
+            with pytest.raises(chowder.SQLPlanningError, match=rf"file not found: .*a\.{kind}"):
+                read_chowder()
+        else:
+            # Empty file sets are valid for directory/glob scans and newly resolved paths.
+            assert read_chowder(f"SELECT * FROM read_{kind}('{source}')").num_rows == 0
         write(a, [300])
         check([300])
 

@@ -22,6 +22,7 @@ pub(crate) struct TabularTable {
     source: TabularSource,
     format: Arc<dyn FileFormat>,
     target_partitions: usize,
+    discovery_context: String,
 }
 
 impl TabularTable {
@@ -30,12 +31,14 @@ impl TabularTable {
         source: TabularSource,
         format: Arc<dyn FileFormat>,
         target_partitions: usize,
+        discovery_context: String,
     ) -> Self {
         Self {
             schema,
             source,
             format,
             target_partitions,
+            discovery_context,
         }
     }
 }
@@ -57,7 +60,11 @@ impl TableProvider for TabularTable {
         _filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let files = self.source.discover(state).await?;
+        let files = self
+            .source
+            .discover(state)
+            .await
+            .map_err(|error| error.context(self.discovery_context.clone()))?;
         if files.is_empty() {
             return Ok(Arc::new(EmptyExec::new(project_schema(
                 &self.schema,
