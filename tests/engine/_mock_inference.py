@@ -318,10 +318,11 @@ def _embedding_input_key(req: dict[str, Any]) -> str:
 
 
 def _completion_transport(req: dict[str, Any]) -> str:
-    """Which `infer` decoding mode a `/v1/chat/completions` request is, read off the REQUEST BODY —
-    the same three-way split the Rust transport creates. `response_format` is sent only for
-    constrained decoding. The Boolean fallback requests one token; free-form TEXT requests
-    answer-token logprobs without a grammar."""
+    """Classify the Rust transport's chat requests by their wire fields.
+
+    Constrained requests send `response_format`. The Boolean fallback sends
+    `logprobs` with a one-token budget. Remaining requests are free-form.
+    """
     if "response_format" in req:
         return "constrained"
     if req.get("max_tokens") == 1 and "logprobs" in req:
@@ -492,9 +493,6 @@ class _StubBackedServer:
 
                 raw = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
                 req = json.loads(raw or b"{}")
-                # Distinguish chat modes by real wire fields: response_format for constrained,
-                # a one-token budget for Boolean, otherwise free-form. Count all as completions
-                # and update finer transport counters under the handler lock.
                 kind = "embed" if self.path.startswith("/v1/embeddings") else "completion"
                 transport = None if kind == "embed" else _completion_transport(req)
                 outer._enter(kind, transport)

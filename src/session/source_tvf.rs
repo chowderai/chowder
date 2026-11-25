@@ -205,7 +205,6 @@ fn build_native_listing_table(
         return build_native_text_table(registry, glob);
     }
 
-    // The format factory keeps schema inference and scan decoding consistent.
     let file_format = native_file_format(kind)?;
     let fn_name = format!("read_{kind}");
 
@@ -236,10 +235,6 @@ fn build_native_listing_table(
         .with_runtime_env(runtime_env)
         .with_default_features()
         .build();
-    // Spawn onto the inference runtime + block a channel — NOT `block_on` (we're already inside the
-    // query runtime's, and nesting would panic). For a glob we LIST first: a glob matching no files
-    // yields an empty result (0 rows, SQL convention — never an "inference failed" error), and only a
-    // non-empty match runs schema inference, preserving errors from invalid matching data.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
     let task = infer_handle.spawn(async move {
@@ -290,6 +285,7 @@ async fn infer_native_tabular_table(
         let url = &urls[0]; // Non-HF resolution returns one URL.
         let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
         files.retain(|file| file.size > 0);
+        // Empty glob matches yield an empty table. Invalid matching data still fails inference.
         if files.is_empty() {
             return Ok(None);
         }

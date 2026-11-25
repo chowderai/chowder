@@ -933,7 +933,6 @@ class Engine:
                 continue
             if not uri.startswith(object_store_schemes):
                 continue
-            # Native planning uses the same normalized Azure authority for scans.
             store_uri, _ = _normalize_azure_uri(uri)
             parts = store_uri.split("/", 3)  # ["s3:", "", "bucket", "rest…"]
             authority = "/".join(parts[:3]) if len(parts) >= 3 else store_uri

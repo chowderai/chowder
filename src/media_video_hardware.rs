@@ -343,7 +343,7 @@ fn nvdec_supports_dimensions(codec: ffi::AVCodecID, width: u32, height: u32) -> 
     !(1..min_width).contains(&width) && !(1..min_height).contains(&height)
 }
 
-/// Select the decoder and session pool before opening a device.
+/// Choose the hardware backend or CPU fallback before opening a device.
 pub(crate) fn decodes_on(
     hardware: Hardware,
     codec: ffi::AVCodecID,

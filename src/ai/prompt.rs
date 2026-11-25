@@ -2,7 +2,6 @@
 
 use serde_json::Value;
 
-/// Build model-template-independent instructions followed by the input document.
 pub(crate) fn build_infer_content(
     question: &str,
     document: &str,

@@ -348,8 +348,7 @@ fn expand_neighbors_in_plan(plan: LogicalPlan) -> DFResult<Transformed<LogicalPl
     let input_changed = children.transformed || subqueries.transformed;
     let node = subqueries.data;
 
-    // Single-input only — a join's two schemas make `*` genuinely ambiguous, so it's rejected
-    // there (that's an ill-defined query, not an incompleteness).
+    // A join's two input schemas make `*` ambiguous.
     let mapped = if node.inputs().len() != 1 {
         for e in node.expressions() {
             reject_unexpanded_neighbors(&e)?;
