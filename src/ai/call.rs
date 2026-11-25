@@ -374,7 +374,7 @@ impl AiCall {
         }
     }
 
-    /// Whether this call uses the generative confidence method.
+    /// Whether this call needs the runtime to resolve a confidence method.
     pub(crate) fn requires_confidence(&self) -> bool {
         matches!(self, AiCall::Infer { .. })
     }

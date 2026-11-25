@@ -285,7 +285,7 @@ async fn infer_native_tabular_table(
         let url = &urls[0]; // Non-HF resolution returns one URL.
         let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
         files.retain(|file| file.size > 0);
-        // Empty glob matches yield an empty table. Invalid matching data still fails inference.
+        // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
             return Ok(None);
         }
