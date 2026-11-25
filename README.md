@@ -156,9 +156,6 @@ The Chowder MCP `query` tool lets your AI agent run SQL using your local filesys
 
 Read data directly from local disk or remote storage using your existing credentials and permissions.
 
-For CSV, JSON, and Parquet globs, `*` matches within one folder and `**` crosses folders.
-Hive partition folders such as `year=2024` can be matched by name, or are skipped when the pattern doesn't name them.
-
 Supported remote data sources include:
 
 - Hugging Face datasets and buckets
@@ -166,9 +163,6 @@ Supported remote data sources include:
 - Google Cloud Storage
 - Azure Blob Storage
 - Direct HTTPS URLs
-
-Chowder tries unsigned reads for Amazon S3, Google Cloud Storage, and Azure Blob Storage when
-credential discovery finds no credentials. Private data requires credentials with read access.
 
 See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 

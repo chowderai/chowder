@@ -338,20 +338,40 @@ impl TabularSource {
             url,
             extensions: None,
         };
+        let mut require_prefix = false;
         if source.url.get_glob().is_none() {
-            if !source.url.is_collection() {
-                let store = state
-                    .runtime_env()
-                    .object_store(source.url.object_store())?;
-                match store.head(source.url.prefix()).await {
+            let url = &source.url;
+            if !url.is_collection() {
+                let store = state.runtime_env().object_store(url.object_store())?;
+                match store.head(url.prefix()).await {
                     Ok(file) => return Ok((source, vec![file])),
                     Err(StoreError::NotFound { .. }) => {}
                     Err(error) => return Err(error.into()),
                 }
+                let not_found = || exec_datafusion_err!("file not found: {}", url.prefix());
+                require_prefix = match url.scheme() {
+                    "http" | "https" => return Err(not_found()),
+                    "file" => {
+                        // A file URI can name an empty directory without a trailing slash.
+                        let path = url.get_url().to_file_path().map_err(|()| {
+                            exec_datafusion_err!("invalid local file URL: {}", url.prefix())
+                        })?;
+                        match tokio::fs::metadata(path).await {
+                            Ok(metadata) if metadata.is_dir() => false,
+                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                                return Err(error.into());
+                            }
+                            _ => return Err(not_found()),
+                        }
+                    }
+                    _ => true,
+                };
             }
             source.extensions = Some(extensions);
         }
-        let files = source.discover(state).await?;
+        let files =
+            list_native_tabular_files(state, &source.url, source.extensions, require_prefix)
+                .await?;
         Ok((source, files))
     }
 
@@ -369,7 +389,7 @@ impl TabularSource {
             };
         }
 
-        list_native_tabular_files(state, url, self.extensions).await
+        list_native_tabular_files(state, url, self.extensions, false).await
     }
 }
 
@@ -391,6 +411,7 @@ async fn list_native_tabular_files(
     state: &dyn Session,
     url: &ListingTableUrl,
     directory_extensions: Option<&[&str]>,
+    require_prefix: bool,
 ) -> DFResult<Vec<ObjectMeta>> {
     let store = state.runtime_env().object_store(url.object_store())?;
     // List directly so both inference and execution see fresh object metadata.
@@ -400,24 +421,43 @@ async fn list_native_tabular_files(
     };
     let mut files = store.list(Some(url.prefix()));
     let mut metadata = Vec::new();
+    let mut prefix_exists = false;
     while let Some(file) = files.try_next().await? {
+        // A zero-byte directory marker or a file of another format still proves the prefix exists.
+        prefix_exists = true;
         if file.size == 0 {
             continue;
         }
-        if let Some(pattern) = url.get_glob() {
-            let Some(segments) = url.strip_prefix(&file.location) else {
+        let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
+            continue;
+        };
+        let relative = if url.prefix().is_root() || relative.is_empty() {
+            relative
+        } else {
+            let Some(relative) = relative.strip_prefix('/') else {
                 continue;
             };
-            let mut segments = segments.collect::<Vec<_>>();
-            if segments.is_empty() {
+            relative
+        };
+        // Visibility is relative to the selected directory or literal glob prefix.
+        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        if filename.starts_with('.')
+            || directories
+                .split('/')
+                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
+        {
+            continue;
+        }
+        if let Some(pattern) = url.get_glob() {
+            if filename.is_empty() {
                 continue;
             }
-            if pattern.matches_with(&segments.join("/"), glob_options) {
+            if pattern.matches_with(relative, glob_options) {
                 metadata.push(file);
                 continue;
             }
             // Preserve implicit traversal when the pattern skips Hive partition folders.
-            let filename = segments.pop().expect("the path has a filename");
+            let mut segments = directories.split_terminator('/').collect::<Vec<_>>();
             let folder_count = segments.len();
             segments.retain(|segment| !segment.contains('='));
             if segments.len() == folder_count {
@@ -427,9 +467,6 @@ async fn list_native_tabular_files(
             if pattern.matches_with(&segments.join("/"), glob_options) {
                 metadata.push(file);
             }
-            continue;
-        }
-        if !url.contains(&file.location, false) {
             continue;
         }
         let Some(extensions) = directory_extensions else {
@@ -443,21 +480,10 @@ async fn list_native_tabular_files(
         }) {
             continue;
         }
-        let relative = file
-            .location
-            .as_ref()
-            .strip_prefix(url.prefix().as_ref())
-            .unwrap_or_default()
-            .trim_start_matches('/');
-        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
-        if filename.starts_with('.')
-            || directories
-                .split('/')
-                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
-        {
-            continue;
-        }
         metadata.push(file);
+    }
+    if require_prefix && !prefix_exists {
+        return Err(exec_datafusion_err!("file not found: {}", url.prefix()));
     }
     Ok(metadata)
 }

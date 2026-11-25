@@ -99,11 +99,17 @@ def test_file_changes_match_duckdb(
         remove(b)
         check(replacement)
         remove(a)
-        if selection == "file" and mode != "query":
+        if selection == "file":
             with pytest.raises(chowder.SQLPlanningError, match=rf"file not found: .*a\.{kind}"):
                 read_chowder()
+        elif selection == "directory" and mode == "query" and remote:
+            # After the last object is removed, a new query needs a trailing slash to
+            # identify this as a prefix. Saved queries already know it is a prefix.
+            with pytest.raises(chowder.SQLPlanningError, match="file not found: data"):
+                read_chowder()
+            assert read_chowder(f"SELECT * FROM read_{kind}('{source}/')").num_rows == 0
         else:
-            # Empty file sets are valid for directory/glob scans and newly resolved paths.
+            # Empty file sets are valid for directory and glob scans.
             assert read_chowder(f"SELECT * FROM read_{kind}('{source}')").num_rows == 0
         write(a, [300])
         check([300])
