@@ -428,20 +428,36 @@ async fn list_native_tabular_files(
         if file.size == 0 {
             continue;
         }
-        if let Some(pattern) = url.get_glob() {
-            let Some(segments) = url.strip_prefix(&file.location) else {
+        let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
+            continue;
+        };
+        let relative = if url.prefix().is_root() || relative.is_empty() {
+            relative
+        } else {
+            let Some(relative) = relative.strip_prefix('/') else {
                 continue;
             };
-            let mut segments = segments.collect::<Vec<_>>();
-            if segments.is_empty() {
+            relative
+        };
+        // Visibility is relative to the selected directory or literal glob prefix.
+        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        if filename.starts_with('.')
+            || directories
+                .split('/')
+                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
+        {
+            continue;
+        }
+        if let Some(pattern) = url.get_glob() {
+            if filename.is_empty() {
                 continue;
             }
-            if pattern.matches_with(&segments.join("/"), glob_options) {
+            if pattern.matches_with(relative, glob_options) {
                 metadata.push(file);
                 continue;
             }
             // Preserve implicit traversal when the pattern skips Hive partition folders.
-            let filename = segments.pop().expect("the path has a filename");
+            let mut segments = directories.split_terminator('/').collect::<Vec<_>>();
             let folder_count = segments.len();
             segments.retain(|segment| !segment.contains('='));
             if segments.len() == folder_count {
@@ -453,9 +469,6 @@ async fn list_native_tabular_files(
             }
             continue;
         }
-        if !url.contains(&file.location, false) {
-            continue;
-        }
         let Some(extensions) = directory_extensions else {
             metadata.push(file);
             continue;
@@ -465,20 +478,6 @@ async fn list_native_tabular_files(
                 .iter()
                 .any(|allowed| extension.eq_ignore_ascii_case(allowed))
         }) {
-            continue;
-        }
-        let relative = file
-            .location
-            .as_ref()
-            .strip_prefix(url.prefix().as_ref())
-            .unwrap_or_default()
-            .trim_start_matches('/');
-        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
-        if filename.starts_with('.')
-            || directories
-                .split('/')
-                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
-        {
             continue;
         }
         metadata.push(file);

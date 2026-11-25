@@ -1,4 +1,4 @@
-"""Native tabular readers filter directories, while files and globs select explicitly."""
+"""Native tabular directory, glob, and file selection."""
 
 import logging
 from pathlib import Path
@@ -342,6 +342,42 @@ def _write_glob_files(root: Path, kind: str, files: list[tuple[str, int]], clien
         _write(path, kind, value)
         if client is not None:
             client.put_object(Bucket="docs", Key=f"{root.name}/{name}", Body=path.read_bytes())
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+def test_tabular_glob_skips_hidden_files_and_staging_folders(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool
+) -> None:
+    root = tmp_path / "data"
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    _write_glob_files(
+        root,
+        kind,
+        [
+            (f"part.{kind}", 1),
+            (f"nested/_kept.{kind}", 2),
+            (f"_partition=one/part.{kind}", 3),
+            (f".hidden.{kind}", 4),
+            (f".hidden/part.{kind}", 5),
+            (f"nested/_temporary/part.{kind}", 6),
+        ],
+        client,
+    )
+    base = "s3://docs/data" if remote else str(root)
+    with chowder.Engine() as engine:
+        recursive = engine.sql(
+            f"SELECT v FROM read_{kind}('{base}/**/*.{kind}') ORDER BY v"
+        ).to_arrow_table()
+        assert recursive.to_pylist() == [{"v": 1}, {"v": 2}, {"v": 3}]
+        hive = engine.sql(
+            f"SELECT v FROM read_{kind}('{base}/part*.{kind}') ORDER BY v"
+        ).to_arrow_table()
+        assert hive.to_pylist() == [{"v": 1}, {"v": 3}]
+        staging = engine.sql(
+            f"SELECT v FROM read_{kind}('{base}/nested/_temporary/*.{kind}')"
+        ).to_arrow_table()
+        assert staging.to_pylist() == [{"v": 6}]
 
 
 @pytest.mark.parametrize(

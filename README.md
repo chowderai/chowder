@@ -158,6 +158,8 @@ Read data directly from local disk or remote storage using your existing credent
 
 For CSV, JSON, and Parquet globs, `*` matches within one folder and `**` crosses folders.
 Hive partition folders such as `year=2024` can be matched by name, or are skipped when the pattern doesn't name them.
+Globs skip dot-prefixed files and folders, and skip underscore-prefixed folders unless they are Hive partitions.
+To search one of those folders, name it in the path before the first wildcard.
 
 Supported remote data sources include:
 
