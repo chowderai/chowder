@@ -316,20 +316,19 @@ impl VideoDecoder {
 
     pub(crate) fn set_hardware_before_decode(&mut self, hardware: Hardware) {
         assert!(self.decoder.is_none());
-        self.hardware = hardware;
-    }
-
-    /// The hardware this decoder's pictures will be decoded on, before it
-    /// opens any device: CPU when the codec has no configuration for the
-    /// hardware it was given.
-    pub(crate) fn decodes_on(&self) -> Hardware {
         let codec = self
             .input
             .stream(self.stream)
             .map_or(ffmpeg::ffi::AVCodecID::AV_CODEC_ID_NONE, |stream| {
                 stream.parameters().id().into()
             });
-        media_video_hardware::decodes_on(self.hardware, codec)
+        self.hardware =
+            media_video_hardware::decodes_on(hardware, codec, self.info.width, self.info.height);
+    }
+
+    /// The reader uses the same hardware selection to count sessions.
+    pub(crate) fn decodes_on(&self) -> Hardware {
+        self.hardware
     }
 
     #[cfg(test)]

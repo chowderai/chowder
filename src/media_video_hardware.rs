@@ -320,12 +320,26 @@ unsafe fn offers_device(codec: *const ffi::AVCodec, device_type: ffi::AVHWDevice
     }
 }
 
-/// The hardware `configure` would decode `codec` on: CPU when the codec has
-/// no matching upstream configuration. Opens no device.
-pub(crate) fn decodes_on(hardware: Hardware, codec: ffi::AVCodecID) -> Hardware {
+fn nvdec_supports_dimensions(codec: ffi::AVCodecID, width: u32, height: u32) -> bool {
+    // NVIDIA documents a 48x16 minimum for MPEG-4 across NVDEC GPUs.
+    // A zero dimension is unknown, so let FFmpeg negotiate it.
+    codec != ffi::AVCodecID::AV_CODEC_ID_MPEG4
+        || (!(1..48).contains(&width) && !(1..16).contains(&height))
+}
+
+/// Select the decoder and session pool before opening a device.
+pub(crate) fn decodes_on(
+    hardware: Hardware,
+    codec: ffi::AVCodecID,
+    width: u32,
+    height: u32,
+) -> Hardware {
     let Some(device_type) = hardware.device_type() else {
         return Hardware::Cpu;
     };
+    if !nvdec_supports_dimensions(codec, width, height) {
+        return Hardware::Cpu;
+    }
     let decoder = unsafe { ffi::avcodec_find_decoder(codec) };
     if !decoder.is_null() && unsafe { offers_device(decoder, device_type) } {
         hardware
@@ -370,6 +384,21 @@ pub(crate) fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpeg4_nvdec_minimum_dimensions() {
+        let mpeg4 = ffi::AVCodecID::AV_CODEC_ID_MPEG4;
+        assert!(!nvdec_supports_dimensions(mpeg4, 32, 24));
+        assert!(!nvdec_supports_dimensions(mpeg4, 47, 16));
+        assert!(!nvdec_supports_dimensions(mpeg4, 48, 15));
+        assert!(nvdec_supports_dimensions(mpeg4, 48, 16));
+        assert!(nvdec_supports_dimensions(mpeg4, 0, 0));
+        assert!(nvdec_supports_dimensions(
+            ffi::AVCodecID::AV_CODEC_ID_H264,
+            32,
+            24
+        ));
+    }
 
     #[test]
     fn host_selection_respects_absence_and_cuda_visibility() {
