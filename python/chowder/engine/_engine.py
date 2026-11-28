@@ -1161,6 +1161,9 @@ class Engine:
             counted=counted,
             native_source=native_source,
             source_progress=source_progress,
+            remote_ai_dispatched=(
+                execution.remote_ai_dispatched if counted and self._location else None
+            ),
         )
 
     def _progress_active(self) -> bool:

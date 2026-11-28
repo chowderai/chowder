@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Protocol
 
 from chowder._progress._native import RowMonitor, UdfSnapshot
@@ -35,6 +36,7 @@ class ExecutionProgress:
         counted: bool,
         native_source: bool,
         source_progress: _NativeSourceProgress,
+        remote_ai_dispatched: Callable[[], bool] | None = None,
     ) -> None:
         self._router = router
         self._execution_id = execution_id
@@ -43,6 +45,7 @@ class ExecutionProgress:
         self._counted = counted
         self._native_source = native_source
         self._source_progress = source_progress
+        self._remote_ai_dispatched = remote_ai_dispatched
         self._reporter: ProgressSink | None = None
         self._monitor: RowMonitor | None = None
         self._track_output = False
@@ -87,6 +90,7 @@ class ExecutionProgress:
                     source_snapshot=(
                         self._source_progress.snapshot if self._native_source else None
                     ),
+                    remote_ai_dispatched=self._remote_ai_dispatched,
                 )
                 self._monitor.start()
             except Exception as exc:

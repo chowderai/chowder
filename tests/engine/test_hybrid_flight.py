@@ -295,7 +295,10 @@ def test_remote_projection_limit_still_pushes_below_the_operator(
         server.shutdown()
 
 
-def test_remote_results_are_cached_across_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("progress", ["tty", "plain", "json", False])
+def test_remote_results_are_cached_across_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], progress
+) -> None:
     """A REPEAT remote query must hit the persistent results cache, like the local arm does.
 
     The LMDB cache used to live inside the
@@ -330,14 +333,27 @@ def test_remote_results_are_cached_across_runs(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("CHOWDER_API_URL", f"http://127.0.0.1:{port}")
     try:
         t = pa.table({"c": pa.array([f"yes doc {i}" for i in range(8)])})  # noqa: F841
-        q = "SELECT infer(c, 'q?', BOOL) AS e FROM t"
-        with chowder.Engine(progress=False) as e:
+        q = "SELECT infer(c, 'q?', BOOL) AS e, infer(c, 'second?', BOOL) AS e2 FROM t"
+        notice = "Running AI compute on the remote server"
+        with chowder.Engine(progress=progress) as e:
             first = e.sql(q).to_arrow_table()
             ran_first = mock.requests
+            cold_output = capsys.readouterr()
             second = e.sql(q).to_arrow_table()
             ran_second = mock.requests - ran_first
-        assert ran_first == 8, f"cold run must infer every distinct row, got {ran_first}"
+            warm_output = capsys.readouterr()
+        assert ran_first == 16, f"cold run must infer every distinct row, got {ran_first}"
         assert ran_second == 0, f"a repeat remote query must be served from cache, got {ran_second}"
+        assert not cold_output.out and not warm_output.out
+        assert cold_output.err.count(notice) == int(bool(progress))
+        assert notice not in warm_output.err
+        assert f"127.0.0.1:{port}" not in cold_output.err
+        if progress == "json":
+            events = [json.loads(line) for line in cold_output.err.splitlines()]
+            assert [
+                (event["kind"], event["label"]) for event in events if event["event"] == "notice"
+            ] == [("remote_ai", notice)]
+            assert events[-1]["event"] == "finished"
         cold = [r["output"] for r in first.column("e").to_pylist()]
         warm = [r["output"] for r in second.column("e").to_pylist()]
         assert cold == warm and all(cold)
@@ -645,6 +661,7 @@ def test_chowder_serve_embed_face_round_trips(
         )
         assert mock.peak_inflight == 4, "the server-side batch must use bounded concurrency"
         events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+        assert [event["kind"] for event in events if event["event"] == "notice"] == ["remote_ai"]
         finished = [
             event for event in events if event["kind"] == "embed" and event["event"] == "finished"
         ]

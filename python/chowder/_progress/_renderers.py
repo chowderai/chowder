@@ -257,6 +257,9 @@ class TqdmRenderer:
         layout.display = "none"
 
     def emit(self, event: ProgressEvent) -> None:
+        if event.event == "notice":
+            self._cls.write(event.label, file=sys.stderr)
+            return
         if event.kind == "query":
             return  # the query has no bar — see the class docstring; the lifecycle is event-only
         if event.kind == "model_prepare":

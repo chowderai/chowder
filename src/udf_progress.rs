@@ -10,7 +10,7 @@
 //! the session instance is a fallback for direct calls outside a query.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub(crate) const PROGRESS_SCHEMA_VERSION: u64 = 6;
@@ -203,6 +203,7 @@ impl CallCounter {
 #[derive(Debug)]
 pub(crate) struct UdfProgress {
     enabled: bool,
+    remote_ai_dispatched: AtomicBool,
     calls: RwLock<HashMap<String, Arc<CallCounter>>>,
 }
 
@@ -221,12 +222,23 @@ impl UdfProgress {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            remote_ai_dispatched: AtomicBool::default(),
             calls: RwLock::default(),
         }
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub(crate) fn mark_remote_ai_dispatched(&self) {
+        if self.enabled {
+            self.remote_ai_dispatched.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn remote_ai_dispatched(&self) -> bool {
+        self.remote_ai_dispatched.load(Ordering::Relaxed)
     }
 
     fn resolve(&self, label: &str) -> Arc<CallCounter> {

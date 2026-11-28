@@ -529,7 +529,7 @@ async fn drive(
             _ => Some("embed"),
         }
         .ok_or_else(|| exec_datafusion_err!("an AI command names no route"))?;
-        let (leased, lease) = lease_route(&config, route, execution).await?;
+        let (leased, lease) = lease_route(&config, route, execution.clone()).await?;
         (leased, Some(lease))
     } else {
         (config, None)
@@ -571,6 +571,9 @@ async fn drive(
     let mut client = config.flight_client(config.channel().await?)?;
     let mut upload = tonic::Request::new(encoded);
     *upload.metadata_mut() = client.metadata().clone();
+    if let Some(execution) = execution.and_then(|execution| execution.upgrade()) {
+        execution.progress().mark_remote_ai_dispatched();
+    }
     // A conveyor may process an arbitrarily long source. Bound each row's wait
     // above, not the lifetime of the whole multi-row stream.
     let response = client

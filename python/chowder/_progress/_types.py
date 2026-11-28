@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 
 ProgressMode = Literal["auto", "tty", "plain", "json", "off"]
 ProgressScope = Literal["consume", "maintenance"]
-ProgressEventType = Literal["started", "updated", "finished"]
+ProgressEventType = Literal["started", "updated", "finished", "notice"]
 ProgressStatus = Literal["running", "success", "failed", "cancelled"]
 TerminationReason = Literal[
     "completed",
@@ -35,7 +35,7 @@ def download_total(value: object) -> int | None:
 
 @dataclass(frozen=True, slots=True)
 class ProgressEvent:
-    """One query or phase lifecycle event.
+    """One query or phase lifecycle event, or a one-time query notice.
 
     Rendered output uses ``phase_id``, ``kind``, and the sanitized ``label``. ``sequence`` is
     monotonic in delivery order within one ``run_id``. ``scope`` distinguishes explicit query
@@ -148,6 +148,8 @@ class ProgressSink(Protocol):
     def run_id(self) -> str: ...
 
     def start(self) -> None: ...
+
+    def announce_remote_ai(self) -> None: ...
 
     def start_phase(
         self,
