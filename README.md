@@ -1,9 +1,5 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/chowder-readme-banner-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/chowder-readme-banner.svg">
-    <img src="assets/chowder-readme-banner.svg" alt="Chowder cat mascot and wordmark" width="100%">
-  </picture>
+  <img src="assets/chowder-readme-banner-card.png" alt="Chowder cat mascot and wordmark" width="100%">
   <br>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache 2.0" height="20"></a>
     <!-- After publishing 0.1.0, use https://img.shields.io/pypi/v/chowder.svg and link to https://pypi.org/project/chowder/. -->
