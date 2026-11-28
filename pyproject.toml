@@ -6,7 +6,7 @@ build-backend = "maturin"
 
 [project]
 name = "chowder"
-version = "0.0.1"
+version = "0.1.0"
 description = "Chowder is an AI-native SQL engine for multimodal data analytics. Run SQL on documents, text, images, video, audio, and more."
 readme = "README.md"
 # Keep this in sync with PyO3's `abi3-py312` feature in Cargo.toml.
