@@ -149,6 +149,8 @@ class ProgressSink(Protocol):
 
     def start(self) -> None: ...
 
+    def announce_remote_ai(self) -> None: ...
+
     def start_phase(
         self,
         phase: str,

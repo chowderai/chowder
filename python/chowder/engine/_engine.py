@@ -354,9 +354,6 @@ def _embed_pin_factory(
 # The most GPUs one GPU stage may ask for: the protocol bound (servers apply their own limits).
 MAX_NUM_GPUS = 64
 
-#: Where a remote engine connects when neither ``location=`` nor ``CHOWDER_API_URL`` says.
-DEFAULT_API_URL = "grpc+tls://api.chowder.ai:443"
-
 
 def _resolve_compute_location(
     location: str | None, remote: bool | None, token: str | None
@@ -364,7 +361,7 @@ def _resolve_compute_location(
     """The engine's remote endpoint and credential, decided once so Python and Rust agree.
 
     An explicit ``location`` is remote. Otherwise ``remote`` (else ``CHOWDER_REMOTE``) opts in,
-    and the endpoint is ``CHOWDER_API_URL``, else ``DEFAULT_API_URL``. The credential is
+    and remote compute requires an endpoint in ``CHOWDER_API_URL``. The credential is
     ``token``, else ``CHOWDER_API_TOKEN``. ``(None, None)`` is a local engine, whatever else is
     configured."""
     if remote is not None and type(remote) is not bool:
@@ -374,7 +371,12 @@ def _resolve_compute_location(
             raise ValueError("location= selects a remote engine; remote=False contradicts it")
         endpoint: str | None = location
     elif remote if remote is not None else env_flag("CHOWDER_REMOTE"):
-        endpoint = env_nonblank("CHOWDER_API_URL") or DEFAULT_API_URL
+        endpoint = env_nonblank("CHOWDER_API_URL")
+        if endpoint is None:
+            raise ValueError(
+                "Remote compute requires an endpoint. "
+                "Set CHOWDER_API_URL or pass location= to chowder.Engine()."
+            )
     else:
         return None, None
     if token is None or not token.strip():
@@ -413,15 +415,11 @@ class Engine:
     ``progress`` controls progress reporting
     (all keyword-only — see ``__init__``).
 
-    **Local vs remote (hybrid).** ``Engine()`` parses and runs AI inference on this box unless
-    remote compute is chosen explicitly: ``remote=True`` (or ``CHOWDER_REMOTE=1``) connects to
-    ``CHOWDER_API_URL`` (default ``grpc+tls://api.chowder.ai:443``) with ``CHOWDER_API_TOKEN``.
-    Setting those two alone never makes an engine remote. Pass ``location`` (a ``grpc://`` /
-    ``grpc+tls://`` endpoint of a ``chowder.serve()`` server) ``+ token`` to flip BOTH
-    ``read_documents`` and ``infer`` to that remote server — the client reads file bytes
-    locally and ships them, the server parses + infers, and the **AI-aware planner stays
-    here** (the operator still short-circuits/reorders client-side). AI execution in remote
-    mode follows the server's configured upstream routes.
+    ``Engine()`` runs locally by default. Set ``remote=True`` or ``CHOWDER_REMOTE=1`` to enable
+    remote compute. Set ``CHOWDER_API_URL`` unless you pass ``location=``. An explicit
+    ``location=`` enables remote compute for that engine and takes precedence over the
+    environment URL. Document parsing and inference run on the server, while SQL planning stays
+    local.
     """
 
     def __init__(
@@ -442,11 +440,11 @@ class Engine:
         Args:
             cache_dir: Root for Chowder's durable result cache. The default follows
                 ``CHOWDER_CACHE_DIR`` and then the platform cache directory.
-            location: Flight endpoint for remote execution; giving one makes the engine remote.
-            remote: ``True`` makes the engine remote at ``CHOWDER_API_URL`` (default
-                ``grpc+tls://api.chowder.ai:443``) when no ``location`` is given; ``False`` keeps
-                it local. ``None`` follows ``CHOWDER_REMOTE`` (off when unset). An engine is
-                in-process unless ``location`` or this opts in.
+            location: Flight endpoint for remote execution. Giving one selects remote compute
+                and takes precedence over ``CHOWDER_API_URL``.
+            remote: ``True`` opts into remote compute. ``None`` follows ``CHOWDER_REMOTE``
+                (off when unset). Remote compute requires ``CHOWDER_API_URL`` when ``location``
+                is omitted. ``False`` forces local execution and conflicts with ``location``.
             num_gpus: GPUs to ask for each GPU stage of a query on a remote location (an
                 integer from 1 to 64): ``read_documents`` → ``infer`` → ``embed`` asks for this
                 many for each of the three. ``None`` uses the server's default, which may be the
@@ -1044,9 +1042,33 @@ class Engine:
                 callback()
 
         try:
-            pending, used_counted, used_native_source, source_progress, plan = self._execute_stream(
-                query, execution=execution
-            )
+            eager_progress_started = False
+            with contextlib.ExitStack() as progress_stack:
+
+                def start_eager_progress() -> None:
+                    nonlocal eager_progress_started
+                    progress_stack.enter_context(
+                        self._execution_progress(
+                            counted=False,
+                            native_source=False,
+                            source_progress=None,
+                            execution=execution,
+                            eager=True,
+                        )
+                    )
+                    eager_progress_started = True
+
+                pending, used_counted, used_native_source, source_progress, plan = (
+                    self._execute_stream(
+                        query,
+                        execution=execution,
+                        on_eager_execution=(
+                            start_eager_progress
+                            if self._location and self._progress_active()
+                            else None
+                        ),
+                    )
+                )
             if plan is None:
                 result: SqlResult = StatementResult(
                     self,
@@ -1057,6 +1079,7 @@ class Engine:
                     source_progress=source_progress,
                     execution=execution,
                     on_close=on_close,
+                    progress_on_consume=not eager_progress_started,
                 )
             else:
                 result = Relation(
@@ -1087,6 +1110,7 @@ class Engine:
         query: str,
         *,
         execution: _QueryExecution | None = None,
+        on_eager_execution: Callable[[], None] | None = None,
     ) -> tuple[
         QueryStream,
         bool,
@@ -1101,7 +1125,7 @@ class Engine:
         """
         self._check_open()
         reader, used_counted, used_native_source, source_progress, plan = self._session.sql(
-            query, execution
+            query, execution, on_eager_execution
         )
         return (
             reader,
@@ -1148,6 +1172,7 @@ class Engine:
         native_source: bool,
         source_progress: Any,
         execution: _QueryExecution,
+        eager: bool = False,
     ) -> Any:
         """Build the lifecycle owner for one exact query execution.
 
@@ -1163,6 +1188,9 @@ class Engine:
             counted=counted,
             native_source=native_source,
             source_progress=source_progress,
+            remote_ai_dispatched=(
+                execution.remote_ai_dispatched if self._location and (counted or eager) else None
+            ),
         )
 
     def _progress_active(self) -> bool:

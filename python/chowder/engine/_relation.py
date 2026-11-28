@@ -15,6 +15,7 @@ from __future__ import annotations
 import html as _html
 import weakref
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self
 
 from chowder._cancel import (
@@ -44,6 +45,7 @@ class _ResultBase:
         source_progress: Any,
         execution: _QueryExecution,
         on_close: Callable[[], None] | None = None,
+        progress_on_consume: bool = True,
     ) -> None:
         self._engine = engine
         self._query = query
@@ -53,6 +55,7 @@ class _ResultBase:
         self._pending_source_progress = source_progress
         self._used_counted = used_counted
         self._used_native_source = used_native_source
+        self._progress_on_consume = progress_on_consume
         self._schema = pending.schema
         # A finalize object runs its callback at most once and holds only the callback, never self.
         self._finalizer = weakref.finalize(self, on_close) if on_close is not None else None
@@ -105,17 +108,19 @@ class _ResultBase:
     def __iter__(self) -> Iterator[pa.RecordBatch]:
         """Execute and stream Arrow RecordBatches."""
         reader, source_progress, execution = self._execute()
-        with (
+        progress_context = (
             self._engine._execution_progress(
                 counted=self._used_counted,
                 native_source=self._used_native_source,
                 source_progress=source_progress,
                 execution=execution,
-            ) as progress,
-            self._engine._reclaim_generators(),
-        ):
+            )
+            if self._progress_on_consume
+            else nullcontext()
+        )
+        with progress_context as progress, self._engine._reclaim_generators():
             try:
-                if progress.tracks_output:
+                if progress is not None and progress.tracks_output:
                     for batch in reader:
                         progress.advance_output(batch.num_rows)
                         yield batch
@@ -164,7 +169,7 @@ class _ResultBase:
         raise their own Arrow exception rather than Chowder's typed SQL exceptions; use direct
         iteration or a Chowder materializer when exception taxonomy matters.
         """
-        if not self._engine._progress_active():
+        if not self._progress_on_consume or not self._engine._progress_active():
             reader, _source_progress, _execution = self._execute()
             return reader.__arrow_c_stream__(requested_schema)
         return self._progress_reader().__arrow_c_stream__(requested_schema)

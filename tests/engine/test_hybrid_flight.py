@@ -8,6 +8,8 @@ capabilities and completion receipts. No retired batch protocol is kept as a tes
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import chowder
@@ -226,6 +228,72 @@ def test_remote_boolean_under_limit_tears_down_cleanly(monkeypatch: pytest.Monke
         server.shutdown()
 
 
+def test_remote_create_table_announces_during_submission(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from chowder._progress._renderers import LineRenderer
+
+    server, port = _serve_stub()
+    notice = "Running AI compute on the remote server"
+    processing = threading.Event()
+    release = threading.Event()
+    announced = threading.Event()
+    boolean = server._boolean
+    write_progress = LineRenderer._write
+
+    def process_row(docs, writer):
+        processing.set()
+        assert release.wait(timeout=20)
+        boolean(docs, writer)
+
+    def record_progress(renderer, event):
+        write_progress(renderer, event)
+        if event.label == notice:
+            announced.set()
+
+    monkeypatch.setattr(server, "_boolean", process_row)
+    monkeypatch.setattr(LineRenderer, "_write", record_progress)
+    try:
+        with chowder.Engine(
+            location=f"grpc://127.0.0.1:{port}", cache_dir=str(tmp_path), progress="json"
+        ) as engine:
+            engine._session.register_memtable("data", pa.table({"text": ["yes"]}))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                statement = pool.submit(
+                    engine.sql,
+                    "CREATE TABLE inferred AS SELECT infer(text, 'affirmative?', BOOL)['output'] "
+                    "AS out FROM data",
+                )
+                try:
+                    assert processing.wait(timeout=5), "the Flight request never reached the server"
+                    assert announced.wait(timeout=5), "no progress while the server was processing"
+                    assert not statement.done()
+                finally:
+                    release.set()
+                result = statement.result(timeout=5)
+            submission = capsys.readouterr()
+            assert not submission.out
+            events = [json.loads(line) for line in submission.err.splitlines()]
+            assert len({event["run_id"] for event in events}) == 1
+            assert [
+                (event["event"], event["label"]) for event in events if event["kind"] == "query"
+            ] == [
+                ("started", "Chowder query"),
+                ("updated", notice),
+                ("finished", "Chowder query"),
+            ]
+            assert server.exchanges == 1
+
+            result.to_arrow_table()
+            assert not capsys.readouterr().err
+            assert server.exchanges == 1
+            assert engine.sql("SELECT out FROM inferred").to_arrow_table().to_pylist() == [
+                {"out": True}
+            ]
+    finally:
+        server.shutdown()
+
+
 class _VersionedConfidenceStub(_StubInferServer):
     """Advertises the scoring identity needed for safe constrained-result caching."""
 
@@ -295,7 +363,10 @@ def test_remote_projection_limit_still_pushes_below_the_operator(
         server.shutdown()
 
 
-def test_remote_results_are_cached_across_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("progress", ["tty", "plain", "json", False])
+def test_remote_results_are_cached_across_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], progress
+) -> None:
     """A REPEAT remote query must hit the persistent results cache, like the local arm does.
 
     The LMDB cache used to live inside the
@@ -330,14 +401,29 @@ def test_remote_results_are_cached_across_runs(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("CHOWDER_API_URL", f"http://127.0.0.1:{port}")
     try:
         t = pa.table({"c": pa.array([f"yes doc {i}" for i in range(8)])})  # noqa: F841
-        q = "SELECT infer(c, 'q?', BOOL) AS e FROM t"
-        with chowder.Engine(progress=False) as e:
+        q = "SELECT infer(c, 'q?', BOOL) AS e, infer(c, 'second?', BOOL) AS e2 FROM t"
+        notice = "Running AI compute on the remote server"
+        with chowder.Engine(progress=progress) as e:
             first = e.sql(q).to_arrow_table()
             ran_first = mock.requests
+            cold_output = capsys.readouterr()
             second = e.sql(q).to_arrow_table()
             ran_second = mock.requests - ran_first
-        assert ran_first == 8, f"cold run must infer every distinct row, got {ran_first}"
+            warm_output = capsys.readouterr()
+        assert ran_first == 16, f"cold run must infer every distinct row, got {ran_first}"
         assert ran_second == 0, f"a repeat remote query must be served from cache, got {ran_second}"
+        assert not cold_output.out and not warm_output.out
+        assert cold_output.err.count(notice) == int(bool(progress))
+        assert notice not in warm_output.err
+        assert f"127.0.0.1:{port}" not in cold_output.err
+        if progress == "plain":
+            line = next(line for line in cold_output.err.splitlines() if notice in line)
+            assert "event=updated phase=query kind=query" in line
+        if progress == "json":
+            events = [json.loads(line) for line in cold_output.err.splitlines()]
+            assert [
+                (event["event"], event["label"]) for event in events if event["kind"] == "query"
+            ] == [("started", "Chowder query"), ("updated", notice), ("finished", "Chowder query")]
         cold = [r["output"] for r in first.column("e").to_pylist()]
         warm = [r["output"] for r in second.column("e").to_pylist()]
         assert cold == warm and all(cold)
@@ -645,6 +731,11 @@ def test_chowder_serve_embed_face_round_trips(
         )
         assert mock.peak_inflight == 4, "the server-side batch must use bounded concurrency"
         events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+        assert [
+            event["label"]
+            for event in events
+            if event["kind"] == "query" and event["event"] == "updated"
+        ] == ["Running AI compute on the remote server"]
         finished = [
             event for event in events if event["kind"] == "embed" and event["event"] == "finished"
         ]

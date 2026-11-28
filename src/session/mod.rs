@@ -22,7 +22,7 @@ pub(crate) use error::{
     remote_status_of, remote_status_pyerr, QueryCancelledError, SQLError, SQLExecutionError,
     SQLPlanningError, SqlErrorPhase,
 };
-pub(crate) use execution::ChowderSession;
+pub(crate) use execution::{prepare_query_state, ChowderSession};
 pub(crate) use lifecycle::{QueryExecution, QueryPlan};
 pub(crate) use media_flight::{
     DocumentLane, MediaFlightExchange, MediaFlightTransport, NativeFlightConnection,

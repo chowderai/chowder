@@ -159,10 +159,12 @@ class RowMonitor:
         reporter: ProgressSink,
         *,
         source_snapshot: SourceSnapshot | None = None,
+        remote_ai_dispatched: Callable[[], bool] | None = None,
         interval: float = _MIN_INTERVAL_S,
     ) -> None:
         self._snapshot = snapshot
         self._source_snapshot = source_snapshot
+        self._remote_ai_dispatched = remote_ai_dispatched
         self._reporter = reporter
         self._interval = interval
         self._stop = threading.Event()
@@ -198,6 +200,9 @@ class RowMonitor:
         return identity
 
     def _tick(self) -> None:
+        if self._remote_ai_dispatched is not None and self._remote_ai_dispatched():
+            self._remote_ai_dispatched = None
+            self._reporter.announce_remote_ai()
         self._tick_udfs()
         self._tick_sources()
 

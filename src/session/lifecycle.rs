@@ -195,6 +195,10 @@ impl QueryExecution {
     fn udf_progress_snapshot(&self) -> crate::udf_progress::ProgressSnapshot {
         self.cancellation.progress().snapshot()
     }
+
+    fn remote_ai_dispatched(&self) -> bool {
+        self.cancellation.progress().remote_ai_dispatched()
+    }
 }
 
 impl Drop for QueryExecution {
