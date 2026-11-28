@@ -415,13 +415,11 @@ class Engine:
     ``progress`` controls progress reporting
     (all keyword-only — see ``__init__``).
 
-    ``Engine()`` runs locally by default, even with ``CHOWDER_API_URL`` and ``CHOWDER_API_TOKEN``
-    configured. ``remote=True`` or ``CHOWDER_REMOTE=1`` opts into remote compute and requires an
-    endpoint in ``CHOWDER_API_URL`` when ``location`` is omitted. Passing a Flight endpoint as
-    ``location`` selects remote compute for this engine and takes precedence over the environment
-    URL. A remote engine runs both ``read_documents`` and ``infer`` on the server. The client
-    reads and sends file bytes and keeps the AI-aware planner local. AI execution in remote mode
-    follows the server's configured upstream routes.
+    ``Engine()`` runs locally by default. Set ``remote=True`` or ``CHOWDER_REMOTE=1`` to enable
+    remote compute. Set ``CHOWDER_API_URL`` unless you pass ``location=``. An explicit
+    ``location=`` enables remote compute for that engine and takes precedence over the
+    environment URL. Document parsing and inference run on the server, while SQL planning stays
+    local.
     """
 
     def __init__(
