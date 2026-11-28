@@ -102,6 +102,10 @@ class ExecutionProgress:
                 )
         return self
 
+    def announce_remote_ai(self) -> None:
+        if self._reporter is not None:
+            self._reporter.announce_remote_ai()
+
     def advance_output(self, rows: int) -> None:
         if not self._track_output or self._reporter is None or rows <= 0:
             return

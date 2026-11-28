@@ -226,6 +226,38 @@ def test_remote_boolean_under_limit_tears_down_cleanly(monkeypatch: pytest.Monke
         server.shutdown()
 
 
+def test_remote_create_table_announces_during_submission(
+    capsys: pytest.CaptureFixture[str], tmp_path
+) -> None:
+    server, port = _serve_stub()
+    notice = "Running AI compute on the remote server"
+    try:
+        data = pa.table({"text": ["yes"]})  # noqa: F841 — autocaptured
+        with chowder.Engine(
+            location=f"grpc://127.0.0.1:{port}", cache_dir=str(tmp_path), progress="json"
+        ) as engine:
+            result = engine.sql(
+                "CREATE TABLE inferred AS SELECT infer(text, 'affirmative?', BOOL)['output'] "
+                "AS out FROM data"
+            )
+            submission = capsys.readouterr()
+            assert not submission.out
+            events = [json.loads(line) for line in submission.err.splitlines()]
+            assert [
+                (event["kind"], event["event"]) for event in events if event["label"] == notice
+            ] == [("query", "updated")]
+            assert server.exchanges == 1
+
+            result.to_arrow_table()
+            assert notice not in capsys.readouterr().err
+            assert server.exchanges == 1
+            assert engine.sql("SELECT out FROM inferred").to_arrow_table().to_pylist() == [
+                {"out": True}
+            ]
+    finally:
+        server.shutdown()
+
+
 class _VersionedConfidenceStub(_StubInferServer):
     """Advertises the scoring identity needed for safe constrained-result caching."""
 

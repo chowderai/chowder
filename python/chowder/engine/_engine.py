@@ -1045,6 +1045,14 @@ class Engine:
             pending, used_counted, used_native_source, source_progress, plan = self._execute_stream(
                 query, execution=execution
             )
+            if self._location and execution.remote_ai_dispatched():
+                with self._execution_progress(
+                    counted=False,
+                    native_source=False,
+                    source_progress=source_progress,
+                    execution=execution,
+                ) as progress:
+                    progress.announce_remote_ai()
             if plan is None:
                 result: SqlResult = StatementResult(
                     self,
@@ -1162,7 +1170,9 @@ class Engine:
             native_source=native_source,
             source_progress=source_progress,
             remote_ai_dispatched=(
-                execution.remote_ai_dispatched if counted and self._location else None
+                execution.remote_ai_dispatched
+                if counted and self._location and not execution.remote_ai_dispatched()
+                else None
             ),
         )
 

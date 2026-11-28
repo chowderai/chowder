@@ -25,7 +25,7 @@ use std::sync::Arc;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
 use datafusion::logical_expr::expr::ScalarFunction;
-use datafusion::logical_expr::logical_plan::DescribeTable;
+use datafusion::logical_expr::logical_plan::{DdlStatement, DescribeTable};
 use datafusion::logical_expr::utils::{expand_qualified_wildcard, expand_wildcard};
 use datafusion::logical_expr::{Expr as LogicalExpr, LogicalPlan};
 use datafusion::prelude::{DataFrame, SessionContext};
@@ -522,8 +522,18 @@ fn canonicalize_infer_schema_args(
 
 /// Plan `query`: the session's single planning entry — `ChowderSession::{sql,
 /// physical_plan_string}` all come through here so execution and EXPLAIN agree.
-pub(crate) async fn plan_query(ctx: &SessionContext, query: &str) -> DFResult<PlannedQuery> {
+pub(crate) async fn plan_query(
+    ctx: &SessionContext,
+    query: &str,
+    execution: &Arc<crate::query_cancel::QueryCancellation>,
+) -> DFResult<PlannedQuery> {
     let plan = crate::sql_types::normalize_describe(build_query_plan(ctx, query).await?)?;
+    if matches!(&plan, LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(_))) {
+        // DataFusion collects the input here. Keep its execution context in the task config
+        // while registering the table through the shared catalog.
+        let state = crate::session::prepare_query_state(ctx.state(), execution);
+        return execute_plan(&SessionContext::new_with_state(state), plan).await;
+    }
     execute_plan(ctx, plan).await
 }
 

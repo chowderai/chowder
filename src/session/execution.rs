@@ -93,7 +93,7 @@ where
 /// Stamp one execution's cancellation token and start time into an independent query state.
 /// Physical execution and plan inspection both use this helper so the plan they build cannot drift
 /// in cancellation visibility or time-dependent expression semantics.
-pub(super) fn prepare_query_state(
+pub(crate) fn prepare_query_state(
     mut query_state: SessionState,
     cancellation: &Arc<QueryCancellation>,
 ) -> SessionState {
