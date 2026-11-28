@@ -380,12 +380,13 @@ impl ChowderSession {
     /// planning finish here; DataFusion's `execute_stream()` waits for the reader's first poll so
     /// operators that spawn from `execute()` cannot run behind an untouched lazy result.
     /// Nothing is materialized; a `LIMIT` short-circuits the parse as the reader drains.
-    #[pyo3(signature = (query, execution=None))]
+    #[pyo3(signature = (query, execution=None, on_eager_execution=None))]
     fn sql(
         &self,
         py: Python<'_>,
         query: String,
         execution: Option<PyRef<'_, QueryExecution>>,
+        on_eager_execution: Option<Py<PyAny>>,
     ) -> PyResult<InitiallyPlannedQuery> {
         // `Runtime::block_on` panics when a Python-backed source calls back into Chowder while the
         // outer DataFusion plan is already being polled on this runtime. Same-engine Relations
@@ -404,7 +405,15 @@ impl ChowderSession {
             // their ordinary persistent semantics. Read-only results retain the already-bound plan
             // for reruns and relation composition; statement results expose only this pending run.
             let planned = block_on_interruptible(py, &self.rt, &cancellation, async {
-                crate::dialect::plan_query(&self.ctx, &query, &cancellation).await
+                crate::dialect::plan_query(&self.ctx, &query, &cancellation, || {
+                    if let Some(callback) = on_eager_execution {
+                        Python::attach(|py| callback.call0(py)).map_err(|error| {
+                            datafusion::common::DataFusionError::External(Box::new(error))
+                        })?;
+                    }
+                    Ok(())
+                })
+                .await
             })?
             .ok_or_else(|| cancellation.take_pyerr())?
             .map_err(|error| map_query_error(&error, &cancellation, SqlErrorPhase::Planning))?;
@@ -495,7 +504,8 @@ impl ChowderSession {
         let (cancellation, planning) = self.take_execution(None)?;
         let result = (|| {
             let built = block_on_interruptible(py, &self.rt, &cancellation, async {
-                let planned = crate::dialect::plan_query(&self.ctx, &query, &cancellation).await?;
+                let planned =
+                    crate::dialect::plan_query(&self.ctx, &query, &cancellation, || Ok(())).await?;
                 let (query_state, logical_plan) = planned.dataframe.into_parts();
                 build_physical_plan_string(query_state, logical_plan, &cancellation).await
             })?

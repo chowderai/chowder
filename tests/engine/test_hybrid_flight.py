@@ -8,6 +8,8 @@ capabilities and completion receipts. No retired batch protocol is kept as a tes
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import chowder
@@ -227,29 +229,63 @@ def test_remote_boolean_under_limit_tears_down_cleanly(monkeypatch: pytest.Monke
 
 
 def test_remote_create_table_announces_during_submission(
-    capsys: pytest.CaptureFixture[str], tmp_path
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
+    from chowder._progress._renderers import LineRenderer
+
     server, port = _serve_stub()
     notice = "Running AI compute on the remote server"
+    processing = threading.Event()
+    release = threading.Event()
+    announced = threading.Event()
+    boolean = server._boolean
+    write_progress = LineRenderer._write
+
+    def process_row(docs, writer):
+        processing.set()
+        assert release.wait(timeout=20)
+        boolean(docs, writer)
+
+    def record_progress(renderer, event):
+        write_progress(renderer, event)
+        if event.label == notice:
+            announced.set()
+
+    monkeypatch.setattr(server, "_boolean", process_row)
+    monkeypatch.setattr(LineRenderer, "_write", record_progress)
     try:
-        data = pa.table({"text": ["yes"]})  # noqa: F841 — autocaptured
         with chowder.Engine(
             location=f"grpc://127.0.0.1:{port}", cache_dir=str(tmp_path), progress="json"
         ) as engine:
-            result = engine.sql(
-                "CREATE TABLE inferred AS SELECT infer(text, 'affirmative?', BOOL)['output'] "
-                "AS out FROM data"
-            )
+            engine._session.register_memtable("data", pa.table({"text": ["yes"]}))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                statement = pool.submit(
+                    engine.sql,
+                    "CREATE TABLE inferred AS SELECT infer(text, 'affirmative?', BOOL)['output'] "
+                    "AS out FROM data",
+                )
+                try:
+                    assert processing.wait(timeout=5), "the Flight request never reached the server"
+                    assert announced.wait(timeout=5), "no progress while the server was processing"
+                    assert not statement.done()
+                finally:
+                    release.set()
+                result = statement.result(timeout=5)
             submission = capsys.readouterr()
             assert not submission.out
             events = [json.loads(line) for line in submission.err.splitlines()]
+            assert len({event["run_id"] for event in events}) == 1
             assert [
-                (event["kind"], event["event"]) for event in events if event["label"] == notice
-            ] == [("query", "updated")]
+                (event["event"], event["label"]) for event in events if event["kind"] == "query"
+            ] == [
+                ("started", "Chowder query"),
+                ("updated", notice),
+                ("finished", "Chowder query"),
+            ]
             assert server.exchanges == 1
 
             result.to_arrow_table()
-            assert notice not in capsys.readouterr().err
+            assert not capsys.readouterr().err
             assert server.exchanges == 1
             assert engine.sql("SELECT out FROM inferred").to_arrow_table().to_pylist() == [
                 {"out": True}

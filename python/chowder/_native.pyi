@@ -370,6 +370,7 @@ class ChowderSession:
         self,
         query: str,
         execution: _QueryExecution | None = None,
+        on_eager_execution: Callable[[], None] | None = None,
     ) -> tuple[QueryStream, bool, bool, NativeSourceProgress, _QueryPlan | None]: ...
     def execute_plan(
         self,

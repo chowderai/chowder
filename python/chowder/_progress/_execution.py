@@ -35,7 +35,7 @@ class ExecutionProgress:
         scope: ProgressScope = "consume",
         counted: bool,
         native_source: bool,
-        source_progress: _NativeSourceProgress,
+        source_progress: _NativeSourceProgress | None,
         remote_ai_dispatched: Callable[[], bool] | None = None,
     ) -> None:
         self._router = router
@@ -82,13 +82,15 @@ class ExecutionProgress:
             return self
         self._reporter = reporter
         self._track_output = config.effective_mode in {"plain", "json"}
-        if self._counted or self._native_source:
+        if self._counted or self._native_source or self._remote_ai_dispatched is not None:
             try:
                 self._monitor = RowMonitor(
                     self._snapshot if self._counted else None,
                     self._reporter,
                     source_snapshot=(
-                        self._source_progress.snapshot if self._native_source else None
+                        self._source_progress.snapshot
+                        if self._native_source and self._source_progress is not None
+                        else None
                     ),
                     remote_ai_dispatched=self._remote_ai_dispatched,
                 )
@@ -101,10 +103,6 @@ class ExecutionProgress:
                     exc,
                 )
         return self
-
-    def announce_remote_ai(self) -> None:
-        if self._reporter is not None:
-            self._reporter.announce_remote_ai()
 
     def advance_output(self, rows: int) -> None:
         if not self._track_output or self._reporter is None or rows <= 0:

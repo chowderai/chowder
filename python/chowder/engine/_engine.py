@@ -1042,17 +1042,33 @@ class Engine:
                 callback()
 
         try:
-            pending, used_counted, used_native_source, source_progress, plan = self._execute_stream(
-                query, execution=execution
-            )
-            if self._location and execution.remote_ai_dispatched():
-                with self._execution_progress(
-                    counted=False,
-                    native_source=False,
-                    source_progress=source_progress,
-                    execution=execution,
-                ) as progress:
-                    progress.announce_remote_ai()
+            eager_progress_started = False
+            with contextlib.ExitStack() as progress_stack:
+
+                def start_eager_progress() -> None:
+                    nonlocal eager_progress_started
+                    progress_stack.enter_context(
+                        self._execution_progress(
+                            counted=False,
+                            native_source=False,
+                            source_progress=None,
+                            execution=execution,
+                            eager=True,
+                        )
+                    )
+                    eager_progress_started = True
+
+                pending, used_counted, used_native_source, source_progress, plan = (
+                    self._execute_stream(
+                        query,
+                        execution=execution,
+                        on_eager_execution=(
+                            start_eager_progress
+                            if self._location and self._progress_active()
+                            else None
+                        ),
+                    )
+                )
             if plan is None:
                 result: SqlResult = StatementResult(
                     self,
@@ -1063,6 +1079,7 @@ class Engine:
                     source_progress=source_progress,
                     execution=execution,
                     on_close=on_close,
+                    progress_on_consume=not eager_progress_started,
                 )
             else:
                 result = Relation(
@@ -1093,6 +1110,7 @@ class Engine:
         query: str,
         *,
         execution: _QueryExecution | None = None,
+        on_eager_execution: Callable[[], None] | None = None,
     ) -> tuple[
         QueryStream,
         bool,
@@ -1107,7 +1125,7 @@ class Engine:
         """
         self._check_open()
         reader, used_counted, used_native_source, source_progress, plan = self._session.sql(
-            query, execution
+            query, execution, on_eager_execution
         )
         return (
             reader,
@@ -1154,6 +1172,7 @@ class Engine:
         native_source: bool,
         source_progress: Any,
         execution: _QueryExecution,
+        eager: bool = False,
     ) -> Any:
         """Build the lifecycle owner for one exact query execution.
 
@@ -1170,9 +1189,7 @@ class Engine:
             native_source=native_source,
             source_progress=source_progress,
             remote_ai_dispatched=(
-                execution.remote_ai_dispatched
-                if counted and self._location and not execution.remote_ai_dispatched()
-                else None
+                execution.remote_ai_dispatched if self._location and (counted or eager) else None
             ),
         )
 

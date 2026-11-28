@@ -526,9 +526,11 @@ pub(crate) async fn plan_query(
     ctx: &SessionContext,
     query: &str,
     execution: &Arc<crate::query_cancel::QueryCancellation>,
+    on_eager_execution: impl FnOnce() -> DFResult<()> + Send,
 ) -> DFResult<PlannedQuery> {
     let plan = crate::sql_types::normalize_describe(build_query_plan(ctx, query).await?)?;
     if matches!(&plan, LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(_))) {
+        on_eager_execution()?;
         // DataFusion collects the input here. Keep its execution context in the task config
         // while registering the table through the shared catalog.
         let state = crate::session::prepare_query_state(ctx.state(), execution);
