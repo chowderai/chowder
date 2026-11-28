@@ -348,12 +348,14 @@ def test_remote_results_are_cached_across_runs(
         assert cold_output.err.count(notice) == int(bool(progress))
         assert notice not in warm_output.err
         assert f"127.0.0.1:{port}" not in cold_output.err
+        if progress == "plain":
+            line = next(line for line in cold_output.err.splitlines() if notice in line)
+            assert "event=updated phase=query kind=query" in line
         if progress == "json":
             events = [json.loads(line) for line in cold_output.err.splitlines()]
             assert [
-                (event["kind"], event["label"]) for event in events if event["event"] == "notice"
-            ] == [("remote_ai", notice)]
-            assert events[-1]["event"] == "finished"
+                (event["event"], event["label"]) for event in events if event["kind"] == "query"
+            ] == [("started", "Chowder query"), ("updated", notice), ("finished", "Chowder query")]
         cold = [r["output"] for r in first.column("e").to_pylist()]
         warm = [r["output"] for r in second.column("e").to_pylist()]
         assert cold == warm and all(cold)
@@ -661,7 +663,11 @@ def test_chowder_serve_embed_face_round_trips(
         )
         assert mock.peak_inflight == 4, "the server-side batch must use bounded concurrency"
         events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-        assert [event["kind"] for event in events if event["event"] == "notice"] == ["remote_ai"]
+        assert [
+            event["label"]
+            for event in events
+            if event["kind"] == "query" and event["event"] == "updated"
+        ] == ["Running AI compute on the remote server"]
         finished = [
             event for event in events if event["kind"] == "embed" and event["event"] == "finished"
         ]

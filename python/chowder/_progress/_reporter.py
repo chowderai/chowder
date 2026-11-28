@@ -183,13 +183,14 @@ class ProgressReporter:
                 return
             notice = _Phase(
                 phase_id="query",
-                kind="remote_ai",
+                kind="query",
                 label="Running AI compute on the remote server",
                 total=None,
-                unit="",
+                unit="row",
                 started=self._started,
+                completed=self._output_rows,
             )
-            self._emit(self._event(notice, event="notice"))
+            self._emit(self._event(notice, event="updated"))
 
     def start_phase(
         self,
