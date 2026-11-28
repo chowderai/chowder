@@ -225,6 +225,28 @@ See the [models documentation](https://docs.chowder.ai/concepts/models) for the 
 
 Offload AI compute to managed GPUs for fast and cost-efficient analytical inference at
 scale. SQL execution and result caching stay in your application.
+
+To enable remote compute for `chowder.Engine()` and `chowder.sql()`, use the
+endpoint and token from your Cloud dashboard.
+
+```bash
+export CHOWDER_REMOTE=1
+export CHOWDER_API_URL="<your Cloud endpoint>"
+export CHOWDER_API_TOKEN="<your Cloud token>"
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `CHOWDER_REMOTE` | Set to `1` to opt into remote compute. Local execution is the default. |
+| `CHOWDER_API_URL` | Flight endpoint. A nonblank endpoint is required for remote compute unless you pass `location=` to `chowder.Engine()`. |
+| `CHOWDER_API_TOKEN` | Account credential used for remote compute. |
+
+To offload individual jobs, save the endpoint and token without setting
+`CHOWDER_REMOTE`, and use `chowder.Engine(remote=True)` for those jobs.
+`chowder.Engine(remote=False)` forces local execution even with `CHOWDER_REMOTE=1`.
+Passing `location=` opts that engine into remote compute and takes precedence over
+`CHOWDER_API_URL`.
+
 [Get started with Chowder Cloud](https://docs.chowder.ai/cloud/quickstart).
 
 ## Contributing
