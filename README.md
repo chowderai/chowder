@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/chowder-readme-banner-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/chowder-readme-banner.svg">
-    <img src="assets/chowder-readme-banner.svg" alt="Chowder cat mascot and wordmark" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://chowder.ai/assets/chowder-readme-banner-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://chowder.ai/assets/chowder-readme-banner.png">
+    <img src="https://chowder.ai/assets/chowder-readme-banner.png" alt="Chowder cat mascot and wordmark" width="100%">
   </picture>
   <br>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache 2.0" height="20"></a>
@@ -10,10 +10,11 @@
     <a href="https://docs.chowder.ai/installation"><img src="https://img.shields.io/badge/pypi-v0.1.0%20soon-3776ab.svg" alt="PyPI: v0.1.0 coming soon" height="20"></a>
   <br>
     <a href="https://chowder.ai">Website</a> ·
-    <a href="https://docs.chowder.ai">Documentation</a> ·
+    <a href="https://docs.chowder.ai">Docs</a> ·
     <a href="https://chowder.ai/blog">Blog</a> ·
     <a href="https://x.com/chowderai">X</a> ·
-    <a href="https://www.linkedin.com/company/chowderai">LinkedIn</a>
+    <a href="https://www.linkedin.com/company/chowderai">LinkedIn</a> ·
+    <a href="https://discord.chowder.ai">Discord</a>
 </div>
 
 ## Chowder
