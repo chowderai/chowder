@@ -1,6 +1,6 @@
 {
   "format_version": 5,
-  "chowder_version": "0.0.1",
+  "chowder_version": "0.1.0",
   "targets": {
     "runtime.llama-server": {
       "kind": "runtime",

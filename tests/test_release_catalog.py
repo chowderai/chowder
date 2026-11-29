@@ -151,7 +151,7 @@ def test_packaged_catalog_is_complete_semantic_and_version_matched() -> None:
 
     assert packaged == checkout == catalog_module.release_catalog_bytes()
     assert catalog.format_version == 5
-    assert catalog.chowder_version == "0.0.1"
+    assert catalog.chowder_version == "0.1.0"
     assert len(catalog.targets) == 23
     # Includes model legal sidecars and TATR's complete graph/tensor/metadata group.
     assert len(release_files) == 123
