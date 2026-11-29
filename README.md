@@ -192,8 +192,8 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | --- | --- |
 | [`read_documents()`](https://docs.chowder.ai/reference/table-functions/read-documents) | Parse PDF pages into Markdown and layout blocks |
 | [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata |
-| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and timestamped speech |
-| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Read audio windows and transcriptions |
+| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract a video frame and transcribe speech for each time window |
+| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Transcribe speech by time window |
 | [`read_text()`](https://docs.chowder.ai/reference/table-functions/read-text) | Read text and log files, one row per line |
 | [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON, including `.jsonl` files |
 | [`read_csv()`](https://docs.chowder.ai/reference/table-functions/read-csv) | Read CSV files, one row per record |
