@@ -190,15 +190,15 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 
 | Function | Description |
 | --- | --- |
-| [`read_documents()`](https://docs.chowder.ai/reference/table-functions/read-documents) | Parse PDF pages into Markdown and layout blocks |
-| [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata |
-| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract a video frame and transcribe speech for each time window |
-| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Transcribe speech by time window |
+| [`read_documents()`](https://docs.chowder.ai/reference/table-functions/read-documents) | Parse PDFs into Markdown and layout blocks, one row per page |
+| [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata, one row per image |
+| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and transcribe audio, one row per time window |
+| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Transcribe audio, one row per time window |
+| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames, one row per message |
+| [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read Parquet files, one SQL row per source row |
 | [`read_text()`](https://docs.chowder.ai/reference/table-functions/read-text) | Read text and log files, one row per line |
-| [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON, including `.jsonl` files |
+| [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON (`.json` or `.jsonl`), one row per JSON value |
 | [`read_csv()`](https://docs.chowder.ai/reference/table-functions/read-csv) | Read CSV files, one row per record |
-| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames |
-| [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
 
 ### Column functions
 
