@@ -186,7 +186,7 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 
 ## Chowder SQL functions
 
-### Multimodal table functions
+### Table functions
 
 | Function | Description |
 | --- | --- |
@@ -194,19 +194,23 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata |
 | [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and timestamped speech |
 | [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Read audio windows and transcriptions |
+| [`read_text()`](https://docs.chowder.ai/reference/table-functions/read-text) | Read text and log files, one row per line |
+| [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON, including `.jsonl` files |
+| [`read_csv()`](https://docs.chowder.ai/reference/table-functions/read-csv) | Read CSV files, one row per record |
 | [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames |
 | [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
 
-### AI column functions
+### Column functions
 
 | Function | Description |
 | --- | --- |
-| [`infer()`](https://docs.chowder.ai/reference/functions/infer) | Classify, answer questions, and extract typed results |
-| [`tokens()`](https://docs.chowder.ai/reference/functions/tokens) | Count tokens and bound model inputs |
-| [`embed()`](https://docs.chowder.ai/reference/functions/embed) | Embed text and images in a shared vector space |
-| [`sim()`](https://docs.chowder.ai/reference/functions/sim) | Rank results by cosine similarity |
-| [`neighbors()`](https://docs.chowder.ai/reference/functions/neighbors) | Find each record's nearest neighbors |
-| [`clusterize()`](https://docs.chowder.ai/reference/functions/clusterize) | Group similar records into clusters |
+| [`infer()`](https://docs.chowder.ai/reference/column-functions/infer) | Classify, answer questions, and extract typed results |
+| [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens and bound model inputs |
+| [`tokenize()`](https://docs.chowder.ai/reference/column-functions/tokenize) | Split text into token strings |
+| [`embed()`](https://docs.chowder.ai/reference/column-functions/embed) | Embed text and images in a shared vector space |
+| [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Rank results by cosine similarity |
+| [`neighbors()`](https://docs.chowder.ai/reference/column-functions/neighbors) | Find each record's nearest neighbors |
+| [`clusterize()`](https://docs.chowder.ai/reference/column-functions/clusterize) | Group similar records into clusters |
 
 See the [models documentation](https://docs.chowder.ai/concepts/models) for the models used in Chowder.
 
