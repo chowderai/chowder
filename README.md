@@ -194,7 +194,7 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata, one row per image |
 | [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and transcribe audio, one row per time window |
 | [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Transcribe audio, one row per time window |
-| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames, one row per message |
+| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames from MCAP files, one row per message |
 | [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read Parquet files, one SQL row per source row |
 | [`read_text()`](https://docs.chowder.ai/reference/table-functions/read-text) | Read text and log files, one row per line |
 | [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON (`.json` or `.jsonl`), one row per JSON value |
@@ -216,11 +216,10 @@ See the [models documentation](https://docs.chowder.ai/concepts/models) for the 
 
 ## Chowder Cloud
 
-Offload AI compute to managed GPUs for fast and cost-efficient analytical inference at
+Offload AI compute to dedicated GPUs for fast and cost-efficient analytical inference at
 scale. SQL execution and result caching stay in your application.
 
-To enable remote compute for `chowder.Engine()` and `chowder.sql()`, use the
-endpoint and token from your Cloud dashboard.
+To enable remote compute, use the endpoint and token from your Cloud dashboard.
 
 ```bash
 export CHOWDER_REMOTE=1
