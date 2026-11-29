@@ -197,18 +197,6 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames |
 | [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
 
-Native `read_csv`, `read_json`, and `read_parquet` refresh local and object-store
-file selections and metadata between executions, including saved relations,
-views, and prepared statements. Keep source files stable during each query.
-Saved relations keep their bound columns, types, and file or directory selector.
-Recreate a relation to infer a new schema, to read a source that had no matching
-files when it was bound, or if a path switches between a file and a directory.
-
-CSV files in a source must use the same column order. Parquet keeps DataFusion's
-normal footer cache, so a rewrite preserving size and modification time may reuse
-the previous footer. Hugging Face file selections still resolve when the
-relation is created.
-
 ### AI column functions
 
 | Function | Description |
@@ -236,19 +224,7 @@ export CHOWDER_API_URL="<your Cloud endpoint>"
 export CHOWDER_API_TOKEN="<your Cloud token>"
 ```
 
-| Variable | Purpose |
-| --- | --- |
-| `CHOWDER_REMOTE` | Set to `1` to opt into remote compute. Local execution is the default. |
-| `CHOWDER_API_URL` | Flight endpoint. A nonblank endpoint is required for remote compute unless you pass `location=` to `chowder.Engine()`. |
-| `CHOWDER_API_TOKEN` | Account credential used for remote compute. |
-
-To offload individual jobs, save the endpoint and token without setting
-`CHOWDER_REMOTE`, and use `chowder.Engine(remote=True)` for those jobs.
-`chowder.Engine(remote=False)` forces local execution even with `CHOWDER_REMOTE=1`.
-Passing `location=` opts that engine into remote compute and takes precedence over
-`CHOWDER_API_URL`.
-
-[Get started with Chowder Cloud](https://docs.chowder.ai/cloud/quickstart).
+See the [Chowder Cloud documentation](https://docs.chowder.ai/cloud/quickstart) for more details.
 
 ## Contributing
 
@@ -258,7 +234,7 @@ See the [contribution guidelines](CONTRIBUTING.md) for source development instru
 
 Chowder is licensed under the
 [Apache License 2.0](LICENSE). Redistributed copies must preserve the applicable
-license and attribution notices; see [NOTICE](NOTICE) and
+license and attribution notices. See [NOTICE](NOTICE) and
 [third-party notices](THIRD_PARTY_NOTICES.txt).
 Third-party components retain their own copyrights and license terms.
 
