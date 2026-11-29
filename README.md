@@ -182,7 +182,7 @@ Introducing AI-native OLAP for multimodal data. [Explore the architecture](https
 
 Chowder’s core engine is written in Rust and built on [Apache Arrow](https://arrow.apache.org/) and [Apache DataFusion](https://datafusion.apache.org/).
 
-[![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](assets/chowder-architecture.svg)](assets/chowder-architecture.png)
+[![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](assets/chowder-architecture.png)](assets/chowder-architecture.png)
 
 ## Chowder SQL functions
 
