@@ -6,10 +6,11 @@
     <a href="https://docs.chowder.ai/installation"><img src="https://img.shields.io/badge/pypi-v0.1.0%20soon-3776ab.svg" alt="PyPI: v0.1.0 coming soon" height="20"></a>
   <br>
     <a href="https://chowder.ai">Website</a> ·
-    <a href="https://docs.chowder.ai">Documentation</a> ·
+    <a href="https://docs.chowder.ai">Docs</a> ·
     <a href="https://chowder.ai/blog">Blog</a> ·
     <a href="https://x.com/chowderai">X</a> ·
-    <a href="https://www.linkedin.com/company/chowderai">LinkedIn</a>
+    <a href="https://www.linkedin.com/company/chowderai">LinkedIn</a> ·
+    <a href="https://discord.chowder.ai">Discord</a>
 </div>
 
 ## Chowder
