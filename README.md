@@ -65,10 +65,8 @@ for batch in relation:
 result = relation.to_polars()
 ```
 
-Define the AI output schema using native SQL types such as `BOOLEAN`, `STRUCT`, and `ARRAY`.
-Typed `infer` outputs include confidence scores; `STRUCT` and `ARRAY` outputs mirror
-scores through their nested values. TEXT confidence measures token likelihood, not
-the probability that the response is correct.
+Define the AI output schema using native SQL types such as `BOOLEAN`, `STRUCT`, `ARRAY`, and `ENUM`.
+Results from `infer()` include [field-level confidence scores](https://docs.chowder.ai/concepts/confidence).
 
 ```sql
 SELECT
@@ -105,7 +103,7 @@ FROM read_images('hf://buckets/chowderai/chowder-demo/image/data/amazon-products
 LIMIT 3;
 ```
 
-Try Chowder’s [multimodal table functions](#multimodal-table-functions) on real datasets.
+Try Chowder’s [table functions](https://docs.chowder.ai/reference/table-functions/overview) on real datasets.
 
 ```sql
 SELECT * FROM read_documents('hf://buckets/chowderai/chowder-demo/pdf/data/*.pdf') LIMIT 5;
@@ -116,7 +114,7 @@ SELECT * FROM read_mcap('hf://buckets/chowderai/chowder-demo/mcap/data/road-spra
 SELECT * FROM read_parquet('hf://datasets/chowderai/cust-convo/data/*.parquet') LIMIT 5;
 ```
 
-Explore Chowder’s [AI column functions](#ai-column-functions) for inference, embeddings, nearest neighbors, and clustering.
+Explore Chowder’s [column functions](https://docs.chowder.ai/reference/column-functions/overview) for inference, tokenization, and vector operations, including finding each row’s nearest neighbors and clustering similar rows.
 
 ## Command line
 
@@ -186,49 +184,40 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 
 ## Chowder SQL functions
 
-### Multimodal table functions
+### Table functions
 
 | Function | Description |
 | --- | --- |
-| [`read_documents()`](https://docs.chowder.ai/reference/table-functions/read-documents) | Parse PDF pages into Markdown and layout blocks |
-| [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata |
-| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and timestamped speech |
-| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Read audio windows and transcriptions |
-| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames |
-| [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read columnar tables |
+| [`read_documents()`](https://docs.chowder.ai/reference/table-functions/read-documents) | Parse PDFs into Markdown and layout blocks, one row per page |
+| [`read_images()`](https://docs.chowder.ai/reference/table-functions/read-images) | Read images and their metadata, one row per image |
+| [`read_videos()`](https://docs.chowder.ai/reference/table-functions/read-videos) | Extract video frames and transcribe audio, one row per time window |
+| [`read_audio()`](https://docs.chowder.ai/reference/table-functions/read-audio) | Transcribe audio, one row per time window |
+| [`read_mcap()`](https://docs.chowder.ai/reference/table-functions/read-mcap) | Read robotics messages and camera frames from MCAP files, one row per message |
+| [`read_parquet()`](https://docs.chowder.ai/reference/table-functions/read-parquet) | Read Parquet files, one SQL row per source row |
+| [`read_text()`](https://docs.chowder.ai/reference/table-functions/read-text) | Read text and log files, one row per line |
+| [`read_json()`](https://docs.chowder.ai/reference/table-functions/read-json) | Read line-delimited JSON (`.json` or `.jsonl`), one row per JSON object |
+| [`read_csv()`](https://docs.chowder.ai/reference/table-functions/read-csv) | Read CSV files, one row per record |
 
-Native `read_csv`, `read_json`, and `read_parquet` refresh local and object-store
-file selections and metadata between executions, including saved relations,
-views, and prepared statements. Keep source files stable during each query.
-Saved relations keep their bound columns, types, and file or directory selector.
-Recreate a relation to infer a new schema, to read a source that had no matching
-files when it was bound, or if a path switches between a file and a directory.
-
-CSV files in a source must use the same column order. Parquet keeps DataFusion's
-normal footer cache, so a rewrite preserving size and modification time may reuse
-the previous footer. Hugging Face file selections still resolve when the
-relation is created.
-
-### AI column functions
+### Column functions
 
 | Function | Description |
 | --- | --- |
-| [`infer()`](https://docs.chowder.ai/reference/functions/infer) | Classify, answer questions, and extract typed results |
-| [`tokens()`](https://docs.chowder.ai/reference/functions/tokens) | Count tokens and bound model inputs |
-| [`embed()`](https://docs.chowder.ai/reference/functions/embed) | Embed text and images in a shared vector space |
-| [`sim()`](https://docs.chowder.ai/reference/functions/sim) | Rank results by cosine similarity |
-| [`neighbors()`](https://docs.chowder.ai/reference/functions/neighbors) | Find each record's nearest neighbors |
-| [`clusterize()`](https://docs.chowder.ai/reference/functions/clusterize) | Group similar records into clusters |
+| [`infer()`](https://docs.chowder.ai/reference/column-functions/infer) | Run a prompt on text or images and get typed responses |
+| [`embed()`](https://docs.chowder.ai/reference/column-functions/embed) | Embed text and images in a shared vector space |
+| [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens in text using a model’s tokenizer |
+| [`tokenize()`](https://docs.chowder.ai/reference/column-functions/tokenize) | Split text into tokens using a model’s tokenizer |
+| [`neighbors()`](https://docs.chowder.ai/reference/column-functions/neighbors) | Find each row’s nearest neighbors in vector space |
+| [`clusterize()`](https://docs.chowder.ai/reference/column-functions/clusterize) | Cluster similar rows in vector space |
+| [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Compute cosine similarity between vectors |
 
 See the [models documentation](https://docs.chowder.ai/concepts/models) for the models used in Chowder.
 
 ## Chowder Cloud
 
-Offload AI compute to managed GPUs for fast and cost-efficient analytical inference at
+Offload AI compute to dedicated GPUs for fast and cost-efficient analytical inference at
 scale. SQL execution and result caching stay in your application.
 
-To enable remote compute for `chowder.Engine()` and `chowder.sql()`, use the
-endpoint and token from your Cloud dashboard.
+To enable remote compute, use the endpoint and token from your Cloud dashboard.
 
 ```bash
 export CHOWDER_REMOTE=1
@@ -236,19 +225,7 @@ export CHOWDER_API_URL="<your Cloud endpoint>"
 export CHOWDER_API_TOKEN="<your Cloud token>"
 ```
 
-| Variable | Purpose |
-| --- | --- |
-| `CHOWDER_REMOTE` | Set to `1` to opt into remote compute. Local execution is the default. |
-| `CHOWDER_API_URL` | Flight endpoint. A nonblank endpoint is required for remote compute unless you pass `location=` to `chowder.Engine()`. |
-| `CHOWDER_API_TOKEN` | Account credential used for remote compute. |
-
-To offload individual jobs, save the endpoint and token without setting
-`CHOWDER_REMOTE`, and use `chowder.Engine(remote=True)` for those jobs.
-`chowder.Engine(remote=False)` forces local execution even with `CHOWDER_REMOTE=1`.
-Passing `location=` opts that engine into remote compute and takes precedence over
-`CHOWDER_API_URL`.
-
-[Get started with Chowder Cloud](https://docs.chowder.ai/cloud/quickstart).
+See the [Chowder Cloud documentation](https://docs.chowder.ai/cloud/quickstart) for more details.
 
 ## Contributing
 
@@ -258,7 +235,7 @@ See the [contribution guidelines](CONTRIBUTING.md) for source development instru
 
 Chowder is licensed under the
 [Apache License 2.0](LICENSE). Redistributed copies must preserve the applicable
-license and attribution notices; see [NOTICE](NOTICE) and
+license and attribution notices. See [NOTICE](NOTICE) and
 [third-party notices](THIRD_PARTY_NOTICES.txt).
 Third-party components retain their own copyrights and license terms.
 
