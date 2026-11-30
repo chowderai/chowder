@@ -205,7 +205,7 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | Function | Description |
 | --- | --- |
 | [`infer()`](https://docs.chowder.ai/reference/column-functions/infer) | Classify, answer questions, and extract typed results |
-| [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens and bound model inputs |
+| [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens in text using a model’s tokenizer |
 | [`tokenize()`](https://docs.chowder.ai/reference/column-functions/tokenize) | Split text into token strings |
 | [`embed()`](https://docs.chowder.ai/reference/column-functions/embed) | Embed text and images in a shared vector space |
 | [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Compute cosine similarity between vectors |
