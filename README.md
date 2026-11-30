@@ -209,7 +209,7 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens in text using a model’s tokenizer |
 | [`tokenize()`](https://docs.chowder.ai/reference/column-functions/tokenize) | Split text into tokens using a model’s tokenizer |
 | [`neighbors()`](https://docs.chowder.ai/reference/column-functions/neighbors) | Find each record's nearest neighbors in vector space |
-| [`clusterize()`](https://docs.chowder.ai/reference/column-functions/clusterize) | Group similar records into clusters |
+| [`clusterize()`](https://docs.chowder.ai/reference/column-functions/clusterize) | Cluster similar records in vector space |
 | [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Compute cosine similarity between vectors |
 
 See the [models documentation](https://docs.chowder.ai/concepts/models) for the models used in Chowder.
