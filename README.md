@@ -205,12 +205,12 @@ Chowder’s core engine is written in Rust and built on [Apache Arrow](https://a
 | Function | Description |
 | --- | --- |
 | [`infer()`](https://docs.chowder.ai/reference/column-functions/infer) | Classify, answer questions, and extract typed results |
+| [`embed()`](https://docs.chowder.ai/reference/column-functions/embed) | Embed text and images in a shared vector space |
 | [`tokens()`](https://docs.chowder.ai/reference/column-functions/tokens) | Count tokens in text using a model’s tokenizer |
 | [`tokenize()`](https://docs.chowder.ai/reference/column-functions/tokenize) | Split text into tokens using a model’s tokenizer |
-| [`embed()`](https://docs.chowder.ai/reference/column-functions/embed) | Embed text and images in a shared vector space |
-| [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Compute cosine similarity between vectors |
 | [`neighbors()`](https://docs.chowder.ai/reference/column-functions/neighbors) | Find each record's nearest neighbors |
 | [`clusterize()`](https://docs.chowder.ai/reference/column-functions/clusterize) | Group similar records into clusters |
+| [`sim()`](https://docs.chowder.ai/reference/column-functions/sim) | Compute cosine similarity between vectors |
 
 See the [models documentation](https://docs.chowder.ai/concepts/models) for the models used in Chowder.
 
