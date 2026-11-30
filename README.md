@@ -66,9 +66,7 @@ result = relation.to_polars()
 ```
 
 Define the AI output schema using native SQL types such as `BOOLEAN`, `STRUCT`, `ARRAY`, and `ENUM`.
-Typed `infer` outputs include confidence scores; `STRUCT` and `ARRAY` outputs mirror
-scores through their nested values. TEXT confidence measures token likelihood, not
-the probability that the response is correct.
+Results from `infer()` include [field-level confidence scores](https://docs.chowder.ai/concepts/confidence).
 
 ```sql
 SELECT
