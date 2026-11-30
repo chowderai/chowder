@@ -103,7 +103,7 @@ FROM read_images('hf://buckets/chowderai/chowder-demo/image/data/amazon-products
 LIMIT 3;
 ```
 
-Try Chowder’s [table functions](#table-functions) on real datasets.
+Try Chowder’s [table functions](https://docs.chowder.ai/reference/table-functions/overview) on real datasets.
 
 ```sql
 SELECT * FROM read_documents('hf://buckets/chowderai/chowder-demo/pdf/data/*.pdf') LIMIT 5;
@@ -114,7 +114,7 @@ SELECT * FROM read_mcap('hf://buckets/chowderai/chowder-demo/mcap/data/road-spra
 SELECT * FROM read_parquet('hf://datasets/chowderai/cust-convo/data/*.parquet') LIMIT 5;
 ```
 
-Explore Chowder’s [column functions](#column-functions) for inference, tokenization, and vector operations, including finding each row’s nearest neighbors and clustering similar rows.
+Explore Chowder’s [column functions](https://docs.chowder.ai/reference/column-functions/overview) for inference, tokenization, and vector operations, including finding each row’s nearest neighbors and clustering similar rows.
 
 ## Command line
 
