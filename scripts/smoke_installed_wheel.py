@@ -3,10 +3,10 @@
 
 Run on Linux or macOS in a clean environment where only the wheel (and its dependencies) is
 installed, with no FFMPEG_DIR or loader overrides. It checks that the bundled
-FFmpeg/dav1d/TurboJPEG libraries load from the wheel, then reads an image, a small PDF, and the
-video frames and audio windows of a two-second clip. The PDF content scan resolves triage and
-conditional PDF model artifacts; credentials depend on the configured artifact source. The media
-fixture needs an ffmpeg CLI to encode it.
+FFmpeg/dav1d/TurboJPEG libraries load from the wheel, then reads an image and the video frames and
+audio windows of a two-second clip. Pass a PDF to also check content extraction, which can resolve
+model artifacts. Use --skip-pdf to check the wheel without downloading models.
+The media fixture needs an ffmpeg CLI to encode it.
 
     python scripts/smoke_installed_wheel.py tests/data/synthetic-text-one-page.pdf
 """
@@ -76,7 +76,9 @@ def _cli_and_mcp() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pdf", type=pathlib.Path)
+    pdf_check = parser.add_mutually_exclusive_group(required=True)
+    pdf_check.add_argument("pdf", type=pathlib.Path, nargs="?")
+    pdf_check.add_argument("--skip-pdf", action="store_true")
     args = parser.parse_args()
     for key in ("FFMPEG_DIR", "LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH"):
         if os.environ.get(key):
@@ -127,16 +129,15 @@ def main() -> None:
             assert frames and all(row["image"] for row in frames), "no decoded video frames"
             audio = _rows(engine, f"SELECT source, start_s FROM read_audio('{clip}', 1)")
             assert audio, "no audio windows"
-            pages = _rows(
-                engine, f"SELECT content FROM read_documents('{args.pdf.resolve()}') LIMIT 1"
-            )
-            assert pages and pages[0]["content"].strip(), "no parsed PDF content"
+            if args.pdf is not None:
+                pages = _rows(
+                    engine, f"SELECT content FROM read_documents('{args.pdf.resolve()}') LIMIT 1"
+                )
+                assert pages and pages[0]["content"].strip(), "no parsed PDF content"
+                print(f"PDF page chars {len(pages[0]['content'])}")
         finally:
             engine.close()
-        print(
-            f"images {len(images)}, video windows {len(frames)}, audio windows {len(audio)}, "
-            f"PDF page chars {len(pages[0]['content'])}"
-        )
+        print(f"images {len(images)}, video windows {len(frames)}, audio windows {len(audio)}")
 
     mapped = _loaded_libraries()
     for name in ("libavcodec", "libavformat", "libdav1d", "libturbojpeg"):
