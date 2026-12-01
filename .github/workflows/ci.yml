@@ -290,19 +290,6 @@ jobs:
           --output "$GITHUB_ENV" --append
       - name: Install uv
         uses: astral-sh/setup-uv@v7
-      # Key by manifest content: version/build pins move artifact paths. A frozen key would
-      # restore stale paths and suppress cache saves, forcing cold downloads on every run.
-      - name: Restore complete E2E artifact cache
-        if: matrix.python == '3.13' && inputs.artifact_access != 'anonymous'
-        id: e2e-model-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~/.cache/chowder/models
-            ~/.cache/chowder/llama-bin
-            ~/.cache/chowder/artifacts
-            ~/.cache/huggingface
-          key: chowder-e2e-artifacts-${{ runner.os }}-${{ hashFiles('python/chowder/runtime/release-manifest.json') }}
       - name: Set up Python ${{ matrix.python }}
         run: uv python install "${{ matrix.python }}"
       - name: Install dependencies
@@ -462,15 +449,3 @@ jobs:
             tests/engine/test_read_videos.py::test_read_videos_transcribes_speech
           )
           uv run --no-sync pytest "${whisper_tests[@]}"
-      # Only successful, complete E2E runs on main save this immutable model cache. Other jobs
-      # restore it, avoiding concurrent partial writes and redundant branch copies.
-      - name: Save complete E2E artifact cache
-        if: matrix.python == '3.13' && inputs.artifact_access != 'anonymous' && success() && steps.e2e-model-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.cache/chowder/models
-            ~/.cache/chowder/llama-bin
-            ~/.cache/chowder/artifacts
-            ~/.cache/huggingface
-          key: chowder-e2e-artifacts-${{ runner.os }}-${{ hashFiles('python/chowder/runtime/release-manifest.json') }}
