@@ -19,11 +19,7 @@ on:
       - LICENSE
       - NOTICE
       - THIRD_PARTY_NOTICES.txt
-      - python/chowder/_native*
-      - python/chowder/_third_party_sources/**
-      - python/chowder/pdf/models/**
-      - python/chowder/runtime/model-notices/**
-      - python/chowder/runtime/release-manifest.json
+      - python/chowder/**
       - scripts/build_reader_runtime.py
       - scripts/check_macos_wheel.py
       - scripts/smoke_installed_wheel.py
