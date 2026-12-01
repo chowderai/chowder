@@ -23,6 +23,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 
 
 def _rows(engine, query: str) -> list[dict]:
@@ -72,6 +73,28 @@ def _cli_and_mcp() -> None:
 
     asyncio.run(check_mcp())
     print("Installed CLI and stdio MCP query passed")
+
+
+def _check_audio_pcm(clip: pathlib.Path) -> None:
+    import numpy as np
+    from chowder.arrow._producer.media_stream import (
+        READ_SIZE,
+        NativeMediaSource,
+        native_source_for_handle,
+    )
+
+    with clip.open("rb") as handle:
+        source, _ = native_source_for_handle(handle)
+        with closing(source):
+            audio_info = source.probe_audio(READ_SIZE)
+            assert audio_info is not None, "no audio track in the AAC fixture"
+            _, origin = audio_info
+            blocks = list(NativeMediaSource(source, READ_SIZE).blocks(origin, None))
+
+    assert blocks, "the native AAC decoder returned no PCM"
+    pcm = np.concatenate(blocks)
+    assert np.isfinite(pcm).all() and np.any(pcm != 0), "expected finite, nonzero PCM from the tone"
+    print(f"Native AAC decoder produced {pcm.size} PCM samples")
 
 
 def main() -> None:
@@ -129,6 +152,7 @@ def main() -> None:
             assert frames and all(row["image"] for row in frames), "no decoded video frames"
             audio = _rows(engine, f"SELECT source, start_s FROM read_audio('{clip}', 1)")
             assert audio, "no audio windows"
+            _check_audio_pcm(clip)
             if args.pdf is not None:
                 pages = _rows(
                     engine, f"SELECT content FROM read_documents('{args.pdf.resolve()}') LIMIT 1"
