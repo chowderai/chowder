@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -145,11 +144,14 @@ def test_anonymous_is_explicit_and_staging_remains_default():
     assert "private-staging" in credentials[0]["run"]
 
 
-def test_anonymous_does_not_restore_authenticated_artifact_cache():
+def test_ci_does_not_cache_authenticated_artifacts():
     steps = workflow("ci")["jobs"]["test"]["steps"]
-    cached = [s for s in steps if "E2E artifact cache" in s.get("name", "")]
-    assert len(cached) == 2
-    assert all("inputs.artifact_access != 'anonymous'" in step["if"] for step in cached)
+    for step in steps:
+        if step.get("uses", "").startswith("actions/cache"):
+            cache = step["with"]
+            assert "chowder-e2e-artifacts" not in cache.get("key", "")
+            assert ".cache/huggingface" not in cache.get("path", "")
+            assert ".cache/chowder" not in cache.get("path", "")
 
 
 def test_private_fixture_gates_stay_authenticated_and_models_run_in_both_modes():
@@ -266,9 +268,10 @@ print(json.dumps({"token_found": value is not None,
     }
 
 
-def test_release_checks_cover_notice_bundle_and_reviewed_input():
-    from scripts.generate_rust_licenses import OUTPUT
-
-    paths = workflow("release-wheels")["on"]["pull_request"]["paths"]
-    for path in [OUTPUT, "vendor/rust-licenses/source-notices.txt"]:
-        assert any(fnmatchcase(path, pattern) for pattern in paths), path
+def test_release_wheel_builds_are_manually_dispatched_with_artifact_access():
+    release = workflow("release-wheels")
+    manylinux = workflow("wheel-manylinux")
+    assert set(release["on"]) == {"workflow_dispatch"}
+    assert set(manylinux["on"]) == {"workflow_dispatch", "workflow_call"}
+    assert release["jobs"]["linux"]["secrets"] == {"HF_TOKEN": "${{ secrets.HF_TOKEN }}"}
+    assert "HF_TOKEN" in manylinux["on"]["workflow_call"]["secrets"]

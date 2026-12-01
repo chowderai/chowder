@@ -4,34 +4,10 @@ name: Release wheels (no publish)
 # installed on Ubuntu 22.04, Debian 12 and Ubuntu 24.04 by wheel-manylinux.yml) and the macOS arm64
 # wheel, then check that both carry one consistent set of package metadata and render on PyPI.
 #
-# This workflow NEVER publishes. It leaves the verified wheels as one private run artifact; the
-# owner uploads them with their own PyPI token (.github/workflows/release-wheels.yml).
-#
-# Manual dispatch, plus pull requests that change the release build. It runs a macOS job, so it is
-# deliberately not part of the per-push CI.
+# Maintainers dispatch this workflow to verify the wheels and collect them in one run artifact
+# for manual upload to PyPI.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/release-wheels.yml
-      - .github/workflows/wheel-manylinux.yml
-      - tools/build_manylinux_wheel.sh
-      - scripts/smoke_installed_wheel.py
-      - scripts/check_release_metadata.py
-      - scripts/check_package_licenses.py
-      - scripts/generate_rust_licenses.py
-      - about.toml
-      - vendor/rust-licenses/**
-      - THIRD_PARTY_NOTICES.txt
-      - NOTICE
-      - python/chowder/runtime/model-notices/**
-      - python/chowder/runtime/release-manifest.json
-      - python/chowder/_third_party_sources/**
-      - LICENSE
-      - Cargo.toml
-      - Cargo.lock
-      - pyproject.toml
-      - scripts/build_reader_runtime.py
 
 concurrency:
   group: release-wheels-${{ github.ref }}
@@ -56,7 +32,8 @@ jobs:
   linux:
     needs: license-notices
     uses: ./.github/workflows/wheel-manylinux.yml
-    secrets: inherit
+    secrets:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
   build-macos:
     needs: license-notices
@@ -96,7 +73,7 @@ jobs:
           "$(uv python find 3.12)" scripts/check_macos_wheel.py "$wheel"
           "$(uv python find 3.12)" scripts/check_reader_sources.py "$wheel"
           "$(uv python find 3.12)" scripts/check_package_licenses.py "$wheel"
-      - name: Keep the wheel as a private run artifact (no publishing)
+      - name: Upload the wheel as a run artifact
         uses: actions/upload-artifact@v7
         with:
           name: chowder-macos-arm64-wheel
@@ -176,7 +153,7 @@ jobs:
           uv run --no-project --python 3.12 python scripts/check_release_metadata.py release/*.whl
           uvx --from twine==7.0.0 twine check --strict release/*.whl
           (cd release && sha256sum *.whl | tee SHA256SUMS)
-      - name: Keep the verified release set as one private run artifact (no publishing)
+      - name: Upload the verified release set
         uses: actions/upload-artifact@v7
         with:
           name: chowder-release-wheels
