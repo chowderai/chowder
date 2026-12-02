@@ -63,7 +63,7 @@ def _spawn_echo_exceptions(queue: Any, errors: list[BaseException]) -> None:
 def test_chowder_imports() -> None:
     import chowder
 
-    assert chowder.__version__ == "0.1.0"
+    assert chowder.__version__ == "0.1.0.post1"
 
 
 def test_chowder_import_leaves_logging_to_the_host() -> None:

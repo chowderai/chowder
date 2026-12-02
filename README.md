@@ -228,14 +228,14 @@ See the [Chowder Cloud documentation](https://docs.chowder.ai/cloud/quickstart) 
 
 ## Contributing
 
-See the [contribution guidelines](CONTRIBUTING.md) for source development instructions and the contributor license agreement requirement.
+See the [contribution guidelines](https://github.com/chowderai/chowder/blob/main/CONTRIBUTING.md) for source development instructions and the contributor license agreement requirement.
 
 ## License and attribution
 
 Chowder is licensed under the
-[Apache License 2.0](LICENSE). Redistributed copies must preserve the applicable
-license and attribution notices. See [NOTICE](NOTICE) and
-[third-party notices](THIRD_PARTY_NOTICES.txt).
+[Apache License 2.0](https://github.com/chowderai/chowder/blob/main/LICENSE). Redistributed copies must preserve the applicable
+license and attribution notices. See [NOTICE](https://github.com/chowderai/chowder/blob/main/NOTICE) and
+[third-party notices](https://github.com/chowderai/chowder/blob/main/THIRD_PARTY_NOTICES.txt).
 Third-party components retain their own copyrights and license terms.
 
 Copyright 2026 Queryboost Inc. DBA Chowder AI
