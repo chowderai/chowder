@@ -5,5 +5,7 @@ THIRD_PARTY_NOTICES.txt -text -whitespace linguist-generated=true
 vendor/rust-licenses/source-notices.txt -text
 vendor/rust-licenses/manifest.json linguist-generated=true
 
-# Exclude Python tests and test helpers from GitHub language statistics.
+# Exclude Python tests and development tooling from GitHub language statistics.
 tests/**/*.py -linguist-detectable
+scripts/** -linguist-detectable
+tools/** -linguist-detectable
