@@ -5,7 +5,7 @@
     <img src="https://chowder.ai/assets/chowder-readme-banner.png" alt="Chowder cat mascot and wordmark" width="100%">
   </picture>
   <br>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache 2.0" height="20"></a>
+    <a href="https://github.com/chowderai/chowder/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache 2.0" height="20"></a>
     <!-- After publishing 0.1.0, use https://img.shields.io/pypi/v/chowder.svg and link to https://pypi.org/project/chowder/. -->
     <a href="https://docs.chowder.ai/installation"><img src="https://img.shields.io/badge/pypi-v0.1.0-3776ab.svg" alt="PyPI: v0.1.0" height="20"></a>
   <br>
@@ -180,7 +180,7 @@ Introducing AI-native OLAP for multimodal data. [Explore the architecture](https
 
 Chowder’s core engine is written in Rust and built on [Apache Arrow](https://arrow.apache.org/) and [Apache DataFusion](https://datafusion.apache.org/).
 
-![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](assets/chowder-architecture.png)
+![Chowder architecture: multimodal data flows through a columnar SQL engine into typed Arrow results, with local or remote AI compute](https://raw.githubusercontent.com/chowderai/chowder/fb03dadab2c4d9fca41f8d868b00ccd2815e9497/assets/chowder-architecture.png)
 
 ## Chowder SQL functions
 
