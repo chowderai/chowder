@@ -119,7 +119,7 @@ import atexit as _atexit  # noqa: E402
 _atexit.register(_shutdown_native_runtime)
 
 
-__version__ = "0.1.0"
+__version__ = "0.1.0.post1"
 
 __all__ = [
     "EmbedConfig",
