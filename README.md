@@ -7,7 +7,7 @@
   <br>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache 2.0" height="20"></a>
     <!-- After publishing 0.1.0, use https://img.shields.io/pypi/v/chowder.svg and link to https://pypi.org/project/chowder/. -->
-    <a href="https://docs.chowder.ai/installation"><img src="https://img.shields.io/badge/pypi-v0.1.0%20soon-3776ab.svg" alt="PyPI: v0.1.0 coming soon" height="20"></a>
+    <a href="https://docs.chowder.ai/installation"><img src="https://img.shields.io/badge/pypi-v0.1.0-3776ab.svg" alt="PyPI: v0.1.0" height="20"></a>
   <br>
     <a href="https://chowder.ai">Website</a> ·
     <a href="https://docs.chowder.ai">Docs</a> ·
