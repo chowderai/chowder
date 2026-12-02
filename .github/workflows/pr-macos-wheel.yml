@@ -1,0 +1,68 @@
+name: macOS PR wheel smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pr-macos-wheel.yml
+      - .github/workflows/ci.yml
+      - .github/workflows/release-wheels.yml
+      - .github/actions/setup-reader-runtime/**
+      - .cargo/**
+      - Cargo.lock
+      - Cargo.toml
+      - build.rs
+      - rust-toolchain.toml
+      - src/**
+      - vendor/**
+      - pyproject.toml
+      - uv.lock
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_NOTICES.txt
+      - python/chowder/**
+      - scripts/build_reader_runtime.py
+      - scripts/check_macos_wheel.py
+      - scripts/smoke_installed_wheel.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-macos-wheel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Build and smoke-test the macOS arm64 wheel
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Build, check, and install the wheel
+        env:
+          MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair"
+        run: |
+          uv build --wheel --out-dir dist --clear
+          wheels=(dist/*-cp312-abi3-macosx_*_arm64.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          "$(uv python find 3.12)" scripts/check_macos_wheel.py "${wheels[0]}"
+          uv sync --locked --no-install-project
+          uv pip install --python .venv/bin/python --no-deps "${wheels[0]}"
+      - name: Smoke-test the installed wheel
+        env:
+          HF_HUB_OFFLINE: "1"
+          PYTHON_DOTENV_DISABLED: "1"
+        run: |
+          # The wheel must load its own libraries, with no build-time search paths.
+          env -u FFMPEG_DIR -u DYLD_LIBRARY_PATH -u LD_LIBRARY_PATH -u LD_PRELOAD \
+            .venv/bin/python scripts/smoke_installed_wheel.py --skip-pdf
