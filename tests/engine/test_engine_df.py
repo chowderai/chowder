@@ -1703,6 +1703,25 @@ def test_filtered_parquet_dataset_preserves_pyarrow_filter(tmp_path) -> None:
         ]
 
 
+@pytest.mark.parametrize("union", [False, True], ids=["file-dataset", "union-dataset"])
+def test_filtered_parquet_dataset_applies_sql_filter_after_schema_cast(tmp_path, union) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"id": [1, 2, 3], "x": ["1", "2", "3"]}), path)
+    schema = pa.schema([("id", pa.int64()), ("x", pa.int64())])
+    dataset = ds.dataset(path, schema=schema)
+    if union:
+        dataset = ds.dataset([dataset], schema=schema)
+    filtered = dataset.filter(ds.field("id") > 1)  # noqa: F841 - captured by SQL
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT id FROM filtered WHERE x = 2")
+        assert result.to_arrow_table().to_pylist() == [{"id": 2}]
+        assert engine.sql("SELECT id FROM filtered WHERE x = 1").to_arrow_table().num_rows == 0
+
+
 def test_filtered_hive_parquet_dataset_streams_with_sql_pushdown(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq

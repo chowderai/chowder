@@ -77,6 +77,35 @@ _ARROW_COMPARISONS = {
 }
 
 
+def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
+    """Find typed partition constants that can be compared without reading file schemas."""
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    if not isinstance(dataset, ds.FileSystemDataset) or dataset.partitioning is None:
+        return set()
+    schema = dataset.schema
+    columns = {
+        field.name
+        for field in dataset.partitioning.schema
+        if (index := schema.get_field_index(field.name)) >= 0
+        and schema.field(index).type == field.type
+    }
+    if not columns:
+        return columns
+
+    # The public get_fragments() rejects filtered datasets. Inspect only their
+    # stored partition expressions, which do not open files or read footers.
+    try:
+        for fragment in dataset._get_fragments(None):
+            columns.intersection_update(ds.get_partition_keys(fragment.partition_expression))
+            if not columns:
+                break
+    except (AttributeError, NotImplementedError, TypeError, ValueError, pa.ArrowException):
+        return set()
+    return columns
+
+
 def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     """Stream the original Dataset and pass compatible Chowder scan hints to PyArrow."""
     import pyarrow as pa
@@ -84,8 +113,13 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
 
     from chowder._native import PyGenProvider
 
+    # A declared data field can have a different physical type in a file.
+    # Leave those comparisons to DataFusion after PyArrow applies schema casts.
+    partition_columns = _dataset_partition_filter_columns(dataset)
     columns: dict[str, tuple[Any, type]] = {}
     for field in dataset.schema:
+        if field.name not in partition_columns:
+            continue
         dtype = field.type
         if pa.types.is_integer(dtype):
             columns[field.name] = (dtype, int)
