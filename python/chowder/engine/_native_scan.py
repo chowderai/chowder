@@ -219,32 +219,6 @@ def _fs_isfile(filesystem: Any, path: str) -> bool:
     return bool(filesystem.get_file_info(path).type == pafs.FileType.File)
 
 
-def _fs_isdir(filesystem: Any, path: str) -> bool:
-    """Is ``path`` a directory? (local FS or pyarrow remote ``filesystem``)."""
-    if filesystem is None:
-        import os.path
-
-        return os.path.isdir(path)
-    import pyarrow.fs as pafs
-
-    return bool(filesystem.get_file_info(path).type == pafs.FileType.Directory)
-
-
-def _partition_base(files: list[str], n_levels: int, filesystem: Any, pathmod: Any) -> str | None:
-    """The hive-partitioned root: strip ``n_levels`` partition dirs + the filename off each
-    file path; ``None`` if the files don't share one consistent root directory."""
-    bases = set()
-    for f in files:
-        b = f
-        for _ in range(n_levels + 1):
-            b = pathmod.dirname(b)
-        bases.add(b)
-    if len(bases) == 1:
-        base = bases.pop()
-        return base if _fs_isdir(filesystem, base) else None
-    return None
-
-
 def _csv_is_native_safe(fmt: Any) -> bool:
     """True only if a pyarrow ``CsvFileFormat`` parses IDENTICALLY to DataFusion's
     ``CsvReadOptions::default()`` — comma delimiter, ``"`` quote, no escape, and the
@@ -296,21 +270,12 @@ def _dataset_format(dataset: Any) -> str | None:
 
 def _native_file_spec(
     dataset: Any,
-) -> tuple[list[str], str | None, str, str, Any, Any] | None:
-    """``(paths, scheme, format, file_extension, file_schema, partition_schema)`` for
-    DataFusion's NATIVE ``ListingTable`` reader (projection + predicate pushdown, partition
-    pruning, streaming), or ``None`` if the dataset should be materialized instead (no native
-    reader / in-memory / a pre-built Scanner). ``paths`` is always a LIST: the explicit files
-    for a non-partitioned set (one file, a whole directory, or a curated subset), or a single
-    ``[directory]`` for a hive-partitioned root. ``scheme`` is ``None`` for local, or the
-    object-store scheme (``s3``/``gs``/``az``) for a remote one — in which case ``paths`` are
-    bare (scheme-less) object keys the caller turns into URLs after registering the store.
-    ``file_extension`` is ``""`` for an explicit file list (the URLs are files, nothing to
-    filter) and the files' extension for a partitioned directory scan. Local and remote share
-    one code path; only the filesystem-touching ops (exists / list) differ, abstracted over
-    ``filesystem`` + ``pathmod``."""
-    import os.path
-    import posixpath
+) -> tuple[list[str], str | None, str, Any, Any] | None:
+    """Return paths, scheme, format, file schema, and optional partition values.
+
+    Native scans use the dataset's explicit files. Remote paths are bare object keys
+    until the caller adds the scheme and registers the object store.
+    """
 
     import pyarrow as pa
 
@@ -321,31 +286,47 @@ def _native_file_spec(
     if not files:
         return None
     scheme = _remote_scheme(dataset)
-    # local → use os.path against the real FS; remote → posix path ops + the pyarrow
-    # filesystem (object keys are always '/'-separated). An unroutable backend (remote
-    # but absent from _REMOTE_SCHEMES) falls through as local and fails the isfile check.
-    filesystem = dataset.filesystem if scheme is not None else None
-    pathmod = posixpath if scheme is not None else os.path
-    if not _fs_isfile(filesystem, files[0]):
+    if scheme is None and dataset.filesystem.type_name != "local":
         return None
-    ext = pathmod.splitext(files[0])[1] or f".{fmt}"
 
-    full = dataset.schema
-    # Partition columns are path-derived (from ``dataset.partitioning``), not in the files;
-    # the rest are the physical file schema. Format-agnostic — no per-format file read.
-    part = getattr(dataset, "partitioning", None)
-    part_names = list(part.schema.names) if part is not None and part.schema is not None else []
-    file_schema = pa.schema([full.field(n) for n in full.names if n not in part_names])
-    partition_schema = pa.schema([full.field(n) for n in part_names])
+    partitioning = dataset.partitioning
+    if partitioning is None or not len(partitioning.schema):
+        filesystem = dataset.filesystem if scheme is not None else None
+        if not _fs_isfile(filesystem, files[0]):
+            return None
+        return files, scheme, fmt, dataset.schema, None
 
-    # Register explicit non-partitioned file lists for pushdown and LIMIT short-circuit.
-    # Disable extension filtering so curated sets and Feather names remain readable.
-    # The caller adds schemes and registers remote stores.
-    if not part_names:
-        return list(files), scheme, fmt, "", file_schema, partition_schema
+    import pyarrow.dataset as ds
 
-    # Hive-partitioned → register the directory root so DataFusion discovers the partition
-    # values + prunes; ``ext`` filters the directory scan. ListingTable honors ``ext`` for
-    # every format (incl. Arrow/Feather), so no extension special-casing is needed.
-    base = _partition_base(files, len(part_names), filesystem, pathmod)
-    return ([base], scheme, fmt, ext, file_schema, partition_schema) if base is not None else None
+    if not isinstance(partitioning, ds.HivePartitioning):
+        return None
+    if scheme is not None and len({path.split("/", 1)[0] for path in files}) != 1:
+        return None
+    # Use Arrow's interpretation of Hive values (including escaping and nulls) and
+    # keep each value attached to its exact fragment. No directory is reopened.
+    partition_names = partitioning.schema.names
+    file_field_count = len(dataset.schema) - len(partition_names)
+    if dataset.schema.names[file_field_count:] != partition_names:
+        return None
+    fragments = list(dataset.get_fragments())
+    if [fragment.path for fragment in fragments] != files:
+        return None
+    keys = [ds.get_partition_keys(fragment.partition_expression) for fragment in fragments]
+    expected_keys = set(partition_names)
+    if any(key.keys() != expected_keys for key in keys):
+        return None
+    partition_fields = list(dataset.schema)[file_field_count:]
+    try:
+        values = pa.RecordBatch.from_arrays(
+            [
+                pa.array([key[field.name] for key in keys], type=field.type)
+                for field in partition_fields
+            ],
+            schema=pa.schema(partition_fields),
+        )
+    except (pa.ArrowException, TypeError, ValueError):
+        return None
+    file_schema = pa.schema(
+        list(dataset.schema)[:file_field_count], metadata=dataset.schema.metadata
+    )
+    return files, scheme, fmt, file_schema, values

@@ -648,7 +648,8 @@
           "selectors": {},
           "metadata": {
             "format": "gguf",
-            "role": "runtime_main"
+            "role": "runtime_main",
+            "embedding_length": 2048
           },
           "files": [
             {

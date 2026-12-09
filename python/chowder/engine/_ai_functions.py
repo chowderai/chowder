@@ -78,14 +78,11 @@ def embed_function() -> AiFunction:
     /
     vector indexes / SIMD ops want.
 
-    ``N`` (the model's embedding width) is **config-driven, never hardcoded**: it is resolved at
-    PLAN time from the GGUF the chosen model loads (its ``embedding_length``), so the declared width
-    always equals the runtime vector width. The ``"envelope:list"`` token here is only the
-    registration placeholder — the real ``fixed_size_list<float32, N>`` type is produced by the Rust
-    UDF's ``return_field_from_args`` (``session/ai_udf.rs``), which calls the engine's dimension
-    resolver. If the width can't be resolved (no GGUF metadata, a remote server that advertised no
-    dimension), planning ``embed`` errors clearly — it never falls back to a variable-width
-    ``List``.
+    The planner reads the embedding width from the local model's release manifest or the remote
+    server's advertised capability. Managed local weights are checked against that width when
+    acquired during execution. The ``"envelope:list"`` token is the registration placeholder.
+    The Rust UDF's ``return_field_from_args`` uses the resolver to declare the actual fixed-size
+    output. An unavailable width is a planning error.
 
     Text and image values share the managed Qwen3-VL embedding space.
 

@@ -570,7 +570,7 @@ class Engine:
         pin_infer_boolean: Any = None
         pin_embed: Any = None
         pin_infer: Any = None
-        # Resolve embedding width at plan time: local GGUF embedding_length or the remote
+        # Resolve embedding width at plan time: local release metadata or the remote
         # server’s advertised dimension. Missing remote dimensions fail planning. Capture no self.
         embed_dim: Any = None
         workload_concurrency: dict[WorkloadId, int | None] = {
@@ -656,19 +656,15 @@ class Engine:
                 host_progress,
             )
 
-            # Read embedding width from the same pinned GGUF used at runtime so the Arrow
-            # fixed-size-list width agrees. Warm residents retain the width captured at load.
+            # Planning uses the release manifest. Warm residents retain the verified width
+            # captured at load (also preserving the snapshot for local test models).
             def _local_embed_dim() -> int:
                 from chowder.llm.models.embed import resolve_embed_dim
-                from chowder.runtime.artifact_progress import (
-                    announcing_planning_artifact_downloads,
-                )
 
                 resident = pin_embed.resident_companion()
                 if isinstance(resident, int):
                     return resident
-                with announcing_planning_artifact_downloads(host_progress, route="embed"):
-                    return resolve_embed_dim()
+                return resolve_embed_dim()
 
             embed_dim = _local_embed_dim
 
@@ -1371,13 +1367,16 @@ class Engine:
     def _register_dataset(
         self, name: str, dataset: Any, *, execution: _QueryExecution | None = None
     ) -> None:
-        """Register a pyarrow ``Dataset``/``Scanner`` under ``name``. A file-backed dataset
-        of a format DataFusion reads natively (Parquet / CSV / JSON / Arrow, incl.
-        hive-partitioned AND a curated subset of files) routes to that reader — projection +
-        predicate pushdown, streaming, ``LIMIT`` short-circuit, row-group + partition pruning.
+        """Register a PyArrow ``Dataset`` or ``Scanner`` under ``name``. Eligible file-backed
+        datasets use their explicit file list with the native reader, including Hive-partitioned
+        datasets and curated subsets. The native reader supports projection, predicate pushdown,
+        streaming, and partition pruning.
         Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
-        table. A pre-built Scanner may already contain projection/filter pushdown;
-        Chowder does not reconstruct a native file scan for this fallback."""
+        table, except partitioned file datasets that PyArrow can stream directly.
+        A pre-built Scanner may already contain projection/filter pushdown;
+        Chowder does not reconstruct a native file scan for this fallback.
+
+        Filtered datasets stream through their original PyArrow dataset to preserve the filter."""
         # A Dataset's own filter is part of the input. Scan the original object
         # before considering file-only registration.
         if _dataset_has_scan_options(dataset):
@@ -1385,9 +1384,23 @@ class Engine:
             return
         spec = _native_file_spec(dataset)
         if spec is None:
-            self._register_named(name, dataset.to_table())
+            import pyarrow.dataset as ds
+
+            partitioning = (
+                dataset.partitioning if isinstance(dataset, ds.FileSystemDataset) else None
+            )
+            if partitioning is None or not len(partitioning.schema):
+                self._register_named(name, dataset.to_table())
+                return
+
+            from chowder._native import PyGenProvider
+
+            def scan(hints: Any) -> Any:
+                yield from dataset.scanner(columns=hints.columns).to_batches()
+
+            self._session.register_table(name, PyGenProvider(dataset.schema, scan))
             return
-        paths, scheme, fmt, ext, file_schema, partition_schema = spec
+        paths, scheme, fmt, file_schema, partition_values = spec
         if scheme is not None:
             # Remote: prefix the scheme onto each bare key, and register the object store once
             # per distinct bucket authority (the Rust side keys the store by `scheme://bucket`).
@@ -1396,7 +1409,15 @@ class Engine:
             # tabular reader too, not just env creds.
             from chowder.engine._backends import _resolve_remote_config
 
-            urls = [f"{scheme}://{key}" for key in paths]
+            if partition_values is not None:
+                from urllib.parse import quote
+
+                urls = [
+                    f"{scheme}://{authority}/{quote(key)}"
+                    for authority, key in (path.split("/", 1) for path in paths)
+                ]
+            else:
+                urls = [f"{scheme}://{key}" for key in paths]
             seen: set[str] = set()
             for url, key in zip(urls, paths, strict=True):
                 authority = key.split("/", 1)[0]
@@ -1417,14 +1438,22 @@ class Engine:
                     else:
                         self._session.register_object_store(url, config)
             paths = urls
+        elif partition_values is not None:
+            from pathlib import Path
+
+            paths = [Path(path).absolute().as_uri() for path in paths]
+
+        import pyarrow as pa
+
         self._session.register_listing(
             name,
             paths,
             fmt,
-            ext,
+            "",
             file_schema,
-            partition_schema,
+            pa.schema([]),
             execution=execution,
+            partition_values=partition_values,
         )
 
     def _read_result(self, query: str) -> Relation:
