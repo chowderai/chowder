@@ -31,9 +31,11 @@ from chowder._embed_config import EmbedConfig
 from chowder._progress import ProgressMode
 from chowder._sql import quote_sql_string
 from chowder.engine._native_scan import (
+    _dataset_has_scan_options,
     _exports_zero_copy,
     _is_pyarrow_dataset,
     _native_file_spec,
+    _pyarrow_dataset_provider,
     _to_arrow_table,
 )
 from chowder.engine._relation import Relation, SqlResult, StatementResult, _ResultBase
@@ -1372,7 +1374,14 @@ class Engine:
         Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
         table, except partitioned file datasets that PyArrow can stream directly.
         A pre-built Scanner may already contain projection/filter pushdown;
-        Chowder does not reconstruct a native file scan for this fallback."""
+        Chowder does not reconstruct a native file scan for this fallback.
+
+        Filtered datasets stream through their original PyArrow dataset to preserve the filter."""
+        # A Dataset's own filter is part of the input. Scan the original object
+        # before considering file-only registration.
+        if _dataset_has_scan_options(dataset):
+            self._session.register_table(name, _pyarrow_dataset_provider(dataset))
+            return
         spec = _native_file_spec(dataset)
         if spec is None:
             import pyarrow.dataset as ds

@@ -1686,6 +1686,93 @@ def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
     assert "projection=[x, z]" in plan
 
 
+def test_dataset_with_unknown_scan_options_uses_pyarrow_and_logs_once(monkeypatch, caplog) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    from chowder.engine._native_scan import (
+        _dataset_has_scan_options,
+        _warn_unknown_arrow_scan_options,
+    )
+
+    class Dataset:
+        pass
+
+    class DatasetWithUnexpectedOptions(Dataset):
+        _scan_options = object()
+
+    monkeypatch.setattr(ds, "Dataset", Dataset)
+    _warn_unknown_arrow_scan_options.cache_clear()
+    try:
+        assert _dataset_has_scan_options(Dataset())
+        assert _dataset_has_scan_options(DatasetWithUnexpectedOptions())
+        assert caplog.text.count("Streaming these datasets through PyArrow") == 1
+    finally:
+        _warn_unknown_arrow_scan_options.cache_clear()
+
+
+def test_filtered_parquet_dataset_preserves_pyarrow_filter(tmp_path) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3]}), path)
+    filtered = ds.dataset(path).filter(ds.field("x") > 1)
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT * FROM filtered ORDER BY x")
+        expected = filtered.to_table()
+        assert result.to_arrow_table().equals(expected)
+        assert result.to_arrow_table().equals(expected)
+        assert engine.sql("SELECT count(*) AS n FROM filtered").to_arrow_table().to_pylist() == [
+            {"n": 2}
+        ]
+
+
+@pytest.mark.parametrize("union", [False, True], ids=["file-dataset", "union-dataset"])
+def test_filtered_parquet_dataset_applies_sql_filter_after_schema_cast(tmp_path, union) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"id": [1, 2, 3], "x": ["1", "2", "3"]}), path)
+    schema = pa.schema([("id", pa.int64()), ("x", pa.int64())])
+    dataset = ds.dataset(path, schema=schema)
+    if union:
+        dataset = ds.dataset([dataset], schema=schema)
+    filtered = dataset.filter(ds.field("id") > 1)  # noqa: F841 - captured by SQL
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT id FROM filtered WHERE x = 2")
+        assert result.to_arrow_table().to_pylist() == [{"id": 2}]
+        assert engine.sql("SELECT id FROM filtered WHERE x = 1").to_arrow_table().num_rows == 0
+
+
+def test_filtered_hive_parquet_dataset_streams_with_sql_pushdown(tmp_path) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    for year in (2023, 2024):
+        path = tmp_path / f"year={year}" / "data.parquet"
+        path.parent.mkdir()
+        pq.write_table(
+            pa.table({"x": [1, 2, 3, 4], "label": ["a", "b", "c", "d"], "unused": ["bad"] * 4}),
+            path,
+        )
+    # Reading the unused column would fail. A projected scan does not have to cast it.
+    schema = pa.schema(
+        [("x", pa.int64()), ("label", pa.string()), ("unused", pa.int64()), ("year", pa.int32())]
+    )
+    filtered = ds.dataset(tmp_path, schema=schema, partitioning="hive").filter(ds.field("x") > 1)  # noqa: F841 - captured by SQL
+    (tmp_path / "year=2023" / "data.parquet").unlink()
+    selected = tmp_path / "year=2024" / "data.parquet"
+    parked = selected.with_suffix(".parked")
+    selected.rename(parked)
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT label FROM filtered WHERE year = 2024 AND x < 4 ORDER BY label")
+        # Binding the result succeeds with no files available. SQL's partition filter
+        # must then reach the scanner to avoid opening the still-missing 2023 file.
+        parked.rename(selected)
+        assert result.to_arrow_table().column("label").to_pylist() == ["b", "c"]
+
+
 def test_non_file_dataset_materializes(tmp_path) -> None:
     """An in-memory (non-file) dataset can't push down — it's materialized and queried
     correctly via the Arrow in-memory path."""
@@ -2417,6 +2504,28 @@ def test_native_s3_read_through_moto_with_pushdown(moto_s3) -> None:
         plan = engine._session.physical_plan_string("SELECT y FROM p2 WHERE x > 6")
         assert "file_type=parquet" in plan
         assert "predicate=x@0 > 6" in plan
+
+
+def test_filtered_s3_dataset_uses_its_pyarrow_filesystem(moto_s3, monkeypatch) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+    from chowder.engine import _backends
+
+    s3, filesystem = moto_s3
+    with pa.BufferOutputStream() as buffer:
+        pq.write_table(pa.table({"x": [1, 2, 3]}), buffer)
+        s3.put_object(Bucket="docs", Key="filtered.parquet", Body=buffer.getvalue().to_pybytes())
+
+    def resolve_native_config(url: str) -> dict[str, str]:
+        pytest.fail(f"Unexpected native credential lookup for {url}")
+
+    monkeypatch.setattr(_backends, "_resolve_remote_config", resolve_native_config)
+    dataset = ds.dataset(["docs/filtered.parquet"], filesystem=filesystem).filter(ds.field("x") > 1)
+
+    with chowder.Engine() as engine:
+        engine._register_dataset("filtered", dataset)
+        result = engine.sql("SELECT x FROM filtered WHERE x < 3").to_arrow_table()
+        assert result.to_pylist() == [{"x": 2}]
 
 
 def test_read_json_native_s3_streams_with_pushdown(moto_s3) -> None:

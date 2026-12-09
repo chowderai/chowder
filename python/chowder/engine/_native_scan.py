@@ -11,8 +11,18 @@ function); see ``python/chowder/engine/_engine.py``.
 
 from __future__ import annotations
 
+import logging
+import operator
 import sys
-from typing import Any
+from collections.abc import Iterator
+from functools import cache
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from chowder._native import PyGenProvider, ScanHints
+
+
+_log = logging.getLogger(__name__)
 
 
 def _to_arrow_table(obj: Any) -> Any:
@@ -50,6 +60,108 @@ def _is_pyarrow_dataset(obj: Any) -> bool:
     """True if ``obj`` is a pyarrow ``Dataset`` / ``Scanner``."""
     ds = sys.modules.get("pyarrow.dataset")
     return ds is not None and isinstance(obj, (ds.Dataset, ds.Scanner))
+
+
+@cache
+def _warn_unknown_arrow_scan_options() -> None:
+    _log.warning(
+        "PyArrow Dataset._scan_options is missing or has an unexpected type. "
+        "Streaming these datasets through PyArrow to preserve any dataset filters."
+    )
+
+
+def _dataset_has_scan_options(dataset: Any) -> bool:
+    ds = sys.modules.get("pyarrow.dataset")
+    if ds is None or not isinstance(dataset, ds.Dataset):
+        return False
+    # PyArrow stores Dataset.filter() here. Only a known empty value is safe
+    # to replace with a native scan over the files.
+    options = getattr(dataset, "_scan_options", None)
+    if isinstance(options, dict):
+        return bool(options)
+    _warn_unknown_arrow_scan_options()
+    return True
+
+
+_ARROW_COMPARISONS = {
+    "=": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+
+
+def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
+    """Find typed partition constants that can be compared without reading file schemas."""
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    if not isinstance(dataset, ds.FileSystemDataset) or dataset.partitioning is None:
+        return set()
+    schema = dataset.schema
+    columns = {
+        field.name
+        for field in dataset.partitioning.schema
+        if (index := schema.get_field_index(field.name)) >= 0
+        and schema.field(index).type == field.type
+    }
+    if not columns:
+        return columns
+
+    # The public get_fragments() rejects filtered datasets. Inspect only their
+    # stored partition expressions, which do not open files or read footers.
+    try:
+        for fragment in dataset._get_fragments(None):
+            columns.intersection_update(ds.get_partition_keys(fragment.partition_expression))
+            if not columns:
+                break
+    except (AttributeError, NotImplementedError, TypeError, ValueError, pa.ArrowException):
+        return set()
+    return columns
+
+
+def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
+    """Stream the original Dataset to preserve its filters and, for remote inputs, its filesystem
+    and credentials. Pass projections and verified partition predicates to PyArrow."""
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    from chowder._native import PyGenProvider
+
+    # A declared data field can have a different physical type in a file.
+    # Leave those comparisons to DataFusion after PyArrow applies schema casts.
+    partition_columns = _dataset_partition_filter_columns(dataset)
+    columns: dict[str, tuple[Any, type]] = {}
+    for field in dataset.schema:
+        if field.name not in partition_columns:
+            continue
+        dtype = field.type
+        if pa.types.is_integer(dtype):
+            columns[field.name] = (dtype, int)
+        elif pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
+            columns[field.name] = (dtype, str)
+        elif pa.types.is_boolean(dtype):
+            columns[field.name] = (dtype, bool)
+
+    def scan(hints: ScanHints) -> Iterator[Any]:
+        predicate = None
+        for name, op, value in hints.filters or ():
+            dtype, expected = columns[name]
+            if type(value) is not expected:
+                continue
+            try:
+                literal = pa.scalar(value, type=dtype)
+            except (pa.ArrowException, OverflowError):
+                continue
+            condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
+            predicate = condition if predicate is None else predicate & condition
+        # Dataset.scanner combines this predicate with any existing Dataset.filter().
+        # A fresh scanner for each scan keeps the input reusable, including in self-joins.
+        yield from dataset.scanner(columns=hints.columns, filter=predicate).to_batches()
+
+    return PyGenProvider(dataset.schema, scan, pushdown_cols=list(columns))
 
 
 def _exports_zero_copy(obj: Any) -> bool:
