@@ -15,6 +15,8 @@ from chowder.runtime import release_catalog
 from chowder.runtime.artifact_reference import ResolvedArtifact
 from chowder.runtime.model_artifact import ArtifactResolutionError
 
+from tests._gguf import write_minimal_gguf
+
 _SEAMS = (
     "CHOWDER_TEST_INFER_MAIN_FILE",
     "CHOWDER_TEST_INFER_MMPROJ_FILE",
@@ -33,8 +35,7 @@ def _no_seams(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def catalog_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Install every requested target as placeholder files named like the real install, so the
-    catalog path runs end to end without a download; returns the requested target ids."""
+    """Install fixture artifacts under their catalog names and record the requested targets."""
     requested: list[str] = []
 
     def install(target_id: str, *, variant_id: str = "default", **_kwargs: object):
@@ -46,7 +47,10 @@ def catalog_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[st
         files = {}
         for item in variant.files:
             path = root / item.install_name
-            path.write_bytes(f"{target_id}:{item.install_name}".encode())
+            if target_id == artifacts.EMBED_MAIN and item.role == "model":
+                write_minimal_gguf(path, embedding_length=variant.metadata["embedding_length"])
+            else:
+                path.write_bytes(f"{target_id}:{item.install_name}".encode())
             files[item.install_name] = path
         return release_catalog.ResolvedReleaseTarget(
             target, variant, root, files, catalog.chowder_version
