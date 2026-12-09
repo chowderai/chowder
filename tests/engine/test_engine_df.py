@@ -1826,6 +1826,36 @@ def test_hive_partitioned_dataset_preserves_file_selection(tmp_path, curated_sub
     assert out.equals(dataset.to_table())
 
 
+def test_directory_partitioned_dataset_falls_back_to_lazy_projected_scan(tmp_path) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    partition = tmp_path / "2024"
+    partition.mkdir()
+    selected = partition / "selected.parquet"
+    pq.write_table(pa.table({"x": [1], "unused": ["invalid integer"]}), selected)
+    schema = pa.schema([("x", pa.int64()), ("unused", pa.int64()), ("year", pa.int32())])
+    parts = ds.dataset(  # noqa: F841 - captured by SQL
+        [str(selected)],
+        schema=schema,
+        partitioning=ds.partitioning(pa.schema([("year", pa.int32())])),
+        partition_base_dir=str(tmp_path),
+    )
+    pq.write_table(
+        pa.table({"x": [2], "unused": ["invalid integer"]}), partition / "sibling.parquet"
+    )
+    parked = selected.with_suffix(".parked")
+    selected.rename(parked)
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT x, year FROM parts WHERE year = 2024")
+        # Planning cannot read the parked file. Execution must skip the sibling and
+        # avoid decoding the unused column, whose on-disk type disagrees with the schema.
+        parked.rename(selected)
+        assert result.to_arrow_table().to_pylist() == [{"x": 1, "year": 2024}]
+        assert result.to_arrow_table().to_pylist() == [{"x": 1, "year": 2024}]
+
+
 def test_hive_partitioned_s3_dataset_preserves_selected_keys(moto_s3) -> None:
     import pyarrow.dataset as ds
     import pyarrow.parquet as pq

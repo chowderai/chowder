@@ -1374,11 +1374,26 @@ class Engine:
         datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
         Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
-        table. A pre-built Scanner may already contain projection/filter pushdown;
+        table, except partitioned file datasets that PyArrow can stream directly.
+        A pre-built Scanner may already contain projection/filter pushdown;
         Chowder does not reconstruct a native file scan for this fallback."""
         spec = _native_file_spec(dataset)
         if spec is None:
-            self._register_named(name, dataset.to_table())
+            import pyarrow.dataset as ds
+
+            partitioning = (
+                dataset.partitioning if isinstance(dataset, ds.FileSystemDataset) else None
+            )
+            if partitioning is None or not len(partitioning.schema):
+                self._register_named(name, dataset.to_table())
+                return
+
+            from chowder._native import PyGenProvider
+
+            def scan(hints: Any) -> Any:
+                yield from dataset.scanner(columns=hints.columns).to_batches()
+
+            self._session.register_table(name, PyGenProvider(dataset.schema, scan))
             return
         paths, scheme, fmt, file_schema, partition_values = spec
         if scheme is not None:
