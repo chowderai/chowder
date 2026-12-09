@@ -13,7 +13,7 @@ use datafusion::prelude::SessionConfig;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
-use pyo3_arrow::{PyRecordBatchReader, PySchema};
+use pyo3_arrow::{PyRecordBatch, PyRecordBatchReader, PySchema};
 use url::Url;
 
 use crate::udf_progress::UdfProgress;
@@ -647,6 +647,29 @@ impl ChowderSession {
         });
         res.map_err(|e| {
             pyo3::exceptions::PyRuntimeError::new_err(format!("register_memtable: {e}"))
+        })
+    }
+
+    /// Register an Arrow dataset's exact Parquet fragments and typed partition values.
+    fn register_partitioned_parquet(
+        &self,
+        name: String,
+        paths: Vec<String>,
+        file_schema: PySchema,
+        partition_values: PyRecordBatch,
+    ) -> PyResult<()> {
+        let result = (|| -> DFResult<()> {
+            let table = crate::tabular_source::PartitionedParquetTable::try_new(
+                file_schema.into_inner(),
+                paths,
+                partition_values.into_inner(),
+                native_file_format("parquet")?,
+            )?;
+            self.ctx.register_table(&name, Arc::new(table))?;
+            Ok(())
+        })();
+        result.map_err(|error| {
+            PyRuntimeError::new_err(format!("register partitioned Parquet: {error}"))
         })
     }
 

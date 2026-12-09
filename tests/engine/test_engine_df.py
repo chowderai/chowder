@@ -1775,9 +1775,7 @@ def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
         assert "predicate=x@0 >= 20" in plan
 
 
-def test_hive_partitioned_dataset_native_with_partition_pruning(tmp_path) -> None:
-    """A hive-partitioned Parquet dataset routes to the native reader: partition columns
-    are exposed, and a filter on one prunes whole partition directories."""
+def test_hive_partitioned_dataset_prunes_before_file_access(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
 
@@ -1789,7 +1787,9 @@ def test_hive_partitioned_dataset_native_with_partition_pruning(tmp_path) -> Non
         }
     )
     pq.write_to_dataset(t, str(tmp_path), partition_cols=["region", "yr"])
-    parts = ds.dataset(str(tmp_path), partitioning="hive")  # noqa: F841
+    parts = ds.dataset(str(tmp_path), partitioning="hive")
+    for path in tmp_path.glob("region=CA/**/*.parquet"):
+        path.unlink()
     with chowder.Engine() as engine:
         out = engine.sql(
             "SELECT region, yr, amt FROM parts WHERE region = 'US' ORDER BY yr"
@@ -1797,11 +1797,55 @@ def test_hive_partitioned_dataset_native_with_partition_pruning(tmp_path) -> Non
         assert out.column("region").to_pylist() == ["US", "US"]
         assert out.column("yr").to_pylist() == [2023, 2024]
         assert out.column("amt").to_pylist() == [10, 20]
-        # partition pruning: only the US partition dirs are scanned; CA is skipped entirely
-        engine._register_dataset("parts2", ds.dataset(str(tmp_path), partitioning="hive"))
+        engine._register_dataset("parts2", parts)
         plan = engine._session.physical_plan_string("SELECT amt FROM parts2 WHERE region = 'US'")
+        assert "file_type=parquet" in plan
         assert "region=US" in plan
         assert "region=CA" not in plan
+
+
+@pytest.mark.parametrize("curated_subset", [True, False], ids=["subset", "new-sibling"])
+def test_hive_partitioned_dataset_preserves_file_selection(tmp_path, curated_subset) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    partition = tmp_path / "year=2024"
+    partition.mkdir()
+    selected = partition / "selected[0].parquet"
+    sibling = partition / "sibling.parquet"
+    pq.write_table(pa.table({"x": [1]}), selected)
+    if curated_subset:
+        pq.write_table(pa.table({"x": [2]}), sibling)
+        dataset = ds.dataset([str(selected)], partitioning="hive", partition_base_dir=str(tmp_path))
+    else:
+        dataset = ds.dataset(str(tmp_path), partitioning="hive")
+        pq.write_table(pa.table({"x": [2]}), sibling)
+
+    with chowder.Engine() as engine:
+        out = engine.sql("SELECT x, year FROM dataset WHERE year = 2024").to_arrow_table()
+    assert out.equals(dataset.to_table())
+
+
+def test_hive_partitioned_s3_dataset_preserves_selected_keys(moto_s3) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    s3, filesystem = moto_s3
+    root = "data/region=US%2FCA"
+    for name, value in (("selected#0.parquet", 1), ("sibling.parquet", 2)):
+        buffer = pa.BufferOutputStream()
+        pq.write_table(pa.table({"x": [value]}), buffer)
+        s3.put_object(Bucket="docs", Key=f"{root}/{name}", Body=buffer.getvalue().to_pybytes())
+    parts = ds.dataset(
+        [f"docs/{root}/selected#0.parquet"],
+        filesystem=filesystem,
+        partitioning="hive",
+        partition_base_dir="docs/data",
+    )
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT * FROM parts WHERE region = 'US/CA'")
+        assert "file_type=parquet" in result.explain()
+        assert result.to_arrow_table().equals(parts.to_table())
 
 
 def test_pyarrow_dataset_join_in_memory_table(tmp_path) -> None:
