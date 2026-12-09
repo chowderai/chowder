@@ -11,8 +11,13 @@ function); see ``python/chowder/engine/_engine.py``.
 
 from __future__ import annotations
 
+import operator
 import sys
-from typing import Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from chowder._native import PyGenProvider, ScanHints
 
 
 def _to_arrow_table(obj: Any) -> Any:
@@ -50,6 +55,62 @@ def _is_pyarrow_dataset(obj: Any) -> bool:
     """True if ``obj`` is a pyarrow ``Dataset`` / ``Scanner``."""
     ds = sys.modules.get("pyarrow.dataset")
     return ds is not None and isinstance(obj, (ds.Dataset, ds.Scanner))
+
+
+def _dataset_has_scan_options(dataset: Any) -> bool:
+    ds = sys.modules.get("pyarrow.dataset")
+    if ds is None or not isinstance(dataset, ds.Dataset):
+        return False
+    # PyArrow stores Dataset.filter() here. An unfamiliar representation also
+    # needs the original Dataset to perform the scan.
+    options = getattr(dataset, "_scan_options", None)
+    return not isinstance(options, dict) or bool(options)
+
+
+_ARROW_COMPARISONS = {
+    "=": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+
+
+def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
+    """Stream the original Dataset and pass compatible Chowder scan hints to PyArrow."""
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+
+    from chowder._native import PyGenProvider
+
+    columns: dict[str, tuple[Any, type]] = {}
+    for field in dataset.schema:
+        dtype = field.type
+        if pa.types.is_integer(dtype):
+            columns[field.name] = (dtype, int)
+        elif pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
+            columns[field.name] = (dtype, str)
+        elif pa.types.is_boolean(dtype):
+            columns[field.name] = (dtype, bool)
+
+    def scan(hints: ScanHints) -> Iterator[Any]:
+        predicate = None
+        for name, op, value in hints.filters or ():
+            dtype, expected = columns[name]
+            if type(value) is not expected:
+                continue
+            try:
+                literal = pa.scalar(value, type=dtype)
+            except (pa.ArrowException, OverflowError):
+                continue
+            condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
+            predicate = condition if predicate is None else predicate & condition
+        # Dataset.scanner combines this predicate with any existing Dataset.filter().
+        # A fresh scanner for each scan keeps the input reusable, including in self-joins.
+        yield from dataset.scanner(columns=hints.columns, filter=predicate).to_batches()
+
+    return PyGenProvider(dataset.schema, scan, pushdown_cols=list(columns))
 
 
 def _exports_zero_copy(obj: Any) -> bool:

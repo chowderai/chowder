@@ -1686,6 +1686,51 @@ def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
     assert "projection=[x, z]" in plan
 
 
+def test_filtered_parquet_dataset_preserves_pyarrow_filter(tmp_path) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3]}), path)
+    filtered = ds.dataset(path).filter(ds.field("x") > 1)
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT * FROM filtered ORDER BY x")
+        expected = filtered.to_table()
+        assert result.to_arrow_table().equals(expected)
+        assert result.to_arrow_table().equals(expected)
+        assert engine.sql("SELECT count(*) AS n FROM filtered").to_arrow_table().to_pylist() == [
+            {"n": 2}
+        ]
+
+
+def test_filtered_hive_parquet_dataset_streams_with_sql_pushdown(tmp_path) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    import pyarrow.parquet as pq
+
+    for year in (2023, 2024):
+        path = tmp_path / f"year={year}" / "data.parquet"
+        path.parent.mkdir()
+        pq.write_table(
+            pa.table({"x": [1, 2, 3, 4], "label": ["a", "b", "c", "d"], "unused": ["bad"] * 4}),
+            path,
+        )
+    # Reading the unused column would fail. A projected scan does not have to cast it.
+    schema = pa.schema(
+        [("x", pa.int64()), ("label", pa.string()), ("unused", pa.int64()), ("year", pa.int32())]
+    )
+    filtered = ds.dataset(tmp_path, schema=schema, partitioning="hive").filter(ds.field("x") > 1)  # noqa: F841 - captured by SQL
+    (tmp_path / "year=2023" / "data.parquet").unlink()
+    selected = tmp_path / "year=2024" / "data.parquet"
+    parked = selected.with_suffix(".parked")
+    selected.rename(parked)
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT label FROM filtered WHERE year = 2024 AND x < 4 ORDER BY label")
+        # Binding the result succeeds with no files available. SQL's partition filter
+        # must then reach the scanner to avoid opening the still-missing 2023 file.
+        parked.rename(selected)
+        assert result.to_arrow_table().column("label").to_pylist() == ["b", "c"]
+
+
 def test_non_file_dataset_materializes(tmp_path) -> None:
     """An in-memory (non-file) dataset can't push down — it's materialized and queried
     correctly via the Arrow in-memory path."""
