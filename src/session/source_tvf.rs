@@ -198,14 +198,20 @@ fn build_native_listing_table(
     glob: &str,
 ) -> DFResult<Arc<dyn TableProvider>> {
     use datafusion::arrow::datatypes::Schema;
+    use datafusion::datasource::file_format::json::JsonFormat;
     use datafusion::datasource::listing::ListingOptions;
     use datafusion::datasource::MemTable;
+    use datafusion_datasource::file_compression_type::FileCompressionType;
 
     if kind == "text" {
         return build_native_text_table(registry, glob);
     }
 
-    let file_format = native_file_format(kind)?;
+    let file_format = if kind == "json" && glob.ends_with(".jsonl.gz") {
+        Arc::new(JsonFormat::default().with_file_compression_type(FileCompressionType::GZIP))
+    } else {
+        native_file_format(kind)?
+    };
     let fn_name = format!("read_{kind}");
 
     let empty_table = || -> DFResult<Arc<dyn TableProvider>> {

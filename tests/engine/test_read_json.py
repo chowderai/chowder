@@ -10,6 +10,7 @@ routing, an empty result on no match, and a clear error on malformed JSON."""
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -286,3 +287,86 @@ def test_read_json_orders_multi_file_struct_projection_by_an_unselected_column(
         {"r": first.get("route"), "s": first.get("start")},
     ]
     assert descending == [{"s": first.get("start"), "r": first.get("route")}]
+
+
+def test_read_json_gzip_single_file(tmp_path: Path) -> None:
+    """SQL read_json infers types and returns rows from one gzip file."""
+    path = tmp_path / "events.jsonl.gz"
+    rows = [
+        {"id": 1, "event": "click"},
+        {"id": 2, "event": "view"},
+    ]
+
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row) + "\n")
+
+    with chowder.Engine() as engine:
+        tbl = engine.sql(
+            f"SELECT * FROM read_json('{tmp_path}/events.jsonl.gz') ORDER BY id"
+        ).to_arrow_table()
+    assert tbl.to_pylist() == rows
+    assert _types(tbl) == {"id": "int64", "event": "string"}
+
+
+def test_read_json_invalid_gzip_raises(tmp_path: Path) -> None:
+    """SQL read_json raises an error for an invalid gzip header."""
+    path = tmp_path / "bad.jsonl.gz"
+    path.write_bytes(b"not gzip data")
+    with (
+        chowder.Engine() as engine,
+        pytest.raises(chowder.SQLPlanningError, match="invalid gzip header"),
+    ):
+        engine.sql(f"SELECT * FROM read_json('{tmp_path}/bad.jsonl.gz')").to_arrow_table()
+
+
+def test_engine_read_json_gzip_single_file(tmp_path: Path) -> None:
+    """Engine.read_json infers types and returns rows from one gzip file."""
+    path = tmp_path / "events.jsonl.gz"
+    rows = [
+        {"id": 1, "event": "click"},
+        {"id": 2, "event": "view"},
+    ]
+
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row) + "\n")
+
+    with chowder.Engine() as engine:
+        tbl = engine.read_json(f"{tmp_path}/events.jsonl.gz").to_arrow_table()
+
+    assert sorted(tbl.to_pylist(), key=lambda row: row["id"]) == rows
+    assert _types(tbl) == {"id": "int64", "event": "string"}
+
+
+def test_engine_read_json_invalid_gzip_raises(tmp_path: Path) -> None:
+    """Engine.read_json raises an error for an invalid gzip header."""
+    path = tmp_path / "bad.jsonl.gz"
+    path.write_bytes(b"not gzip data")
+    with (
+        chowder.Engine() as engine,
+        pytest.raises(chowder.SQLPlanningError, match="invalid gzip header"),
+    ):
+        engine.read_json(f"{tmp_path}/bad.jsonl.gz").to_arrow_table()
+
+
+@pytest.mark.parametrize("entry_point", ["sql", "python"])
+def test_read_json_gzip_glob(tmp_path: Path, entry_point: str) -> None:
+    """A gzip glob returns typed rows from every matching file."""
+    rows = [
+        {"id": 1, "event": "click"},
+        {"id": 2, "event": "view"},
+    ]
+    for row in rows:
+        path = tmp_path / f"events-{row['id']}.jsonl.gz"
+        record = json.dumps(row) + "\n"
+        path.write_bytes(gzip.compress(record.encode("utf-8")))
+
+    with chowder.Engine() as engine:
+        if entry_point == "sql":
+            tbl = engine.sql(f"SELECT * FROM read_json('{tmp_path}/*.jsonl.gz')").to_arrow_table()
+        else:
+            tbl = engine.read_json(f"{tmp_path}/*.jsonl.gz").to_arrow_table()
+
+    assert sorted(tbl.to_pylist(), key=lambda row: row["id"]) == rows
+    assert _types(tbl) == {"id": "int64", "event": "string"}
