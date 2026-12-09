@@ -1371,7 +1371,7 @@ class Engine:
     ) -> None:
         """Register a PyArrow ``Dataset`` or ``Scanner`` under ``name``. Eligible file-backed
         datasets use their explicit file list with the native reader, including Hive-partitioned
-        Parquet and curated subsets. The native reader supports projection, predicate pushdown,
+        datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
         Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
         table. A pre-built Scanner may already contain projection/filter pushdown;
@@ -1389,7 +1389,6 @@ class Engine:
             # tabular reader too, not just env creds.
             from chowder.engine._backends import _resolve_remote_config
 
-            urls = [f"{scheme}://{key}" for key in paths]
             if partition_values is not None:
                 from urllib.parse import quote
 
@@ -1397,6 +1396,8 @@ class Engine:
                     f"{scheme}://{authority}/{quote(key)}"
                     for authority, key in (path.split("/", 1) for path in paths)
                 ]
+            else:
+                urls = [f"{scheme}://{key}" for key in paths]
             seen: set[str] = set()
             for url, key in zip(urls, paths, strict=True):
                 authority = key.split("/", 1)[0]
@@ -1417,13 +1418,10 @@ class Engine:
                     else:
                         self._session.register_object_store(url, config)
             paths = urls
-        if partition_values is not None:
-            if scheme is None:
-                from pathlib import Path
+        elif partition_values is not None:
+            from pathlib import Path
 
-                paths = [Path(path).absolute().as_uri() for path in paths]
-            self._session.register_partitioned_parquet(name, paths, file_schema, partition_values)
-            return
+            paths = [Path(path).absolute().as_uri() for path in paths]
 
         import pyarrow as pa
 
@@ -1435,6 +1433,7 @@ class Engine:
             file_schema,
             pa.schema([]),
             execution=execution,
+            partition_values=partition_values,
         )
 
     def _read_result(self, query: str) -> Relation:

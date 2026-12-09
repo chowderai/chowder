@@ -1905,6 +1905,40 @@ def test_non_parquet_file_datasets_route_native(tmp_path, fmt, ext, writer, plan
         assert plan_tag in plan
 
 
+@pytest.mark.parametrize(
+    ("fmt", "writer", "native_fmt"),
+    [("csv", _write_csv, "csv"), ("json", _write_json, "json"), ("feather", _write_arrow, "arrow")],
+)
+def test_hive_non_parquet_dataset_streams_exact_files_with_pruning(
+    tmp_path, fmt, writer, native_fmt
+) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    selected = tmp_path / "year=2024" / f"selected.{fmt}"
+    excluded = tmp_path / "year=2023" / f"excluded.{fmt}"
+    for path in (selected, excluded):
+        path.parent.mkdir()
+        writer(str(path))
+
+    parts = ds.dataset(  # noqa: F841 - captured by SQL
+        [str(selected), str(excluded)],
+        format=fmt,
+        partitioning="hive",
+        partition_base_dir=str(tmp_path),
+    )
+    excluded.unlink()
+    writer(str(selected.with_stem("unselected")))
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT z, year FROM parts WHERE year = 2024 AND x > 1 ORDER BY z")
+        plan = result.explain()
+        assert f"file_type={native_fmt}" in plan
+        assert "year=2023" not in plan
+        assert result.to_arrow_table().to_pylist() == [
+            {"z": 20, "year": 2024},
+            {"z": 30, "year": 2024},
+        ]
+
+
 from chowder.engine._native_scan import _remote_scheme  # noqa: E402
 
 

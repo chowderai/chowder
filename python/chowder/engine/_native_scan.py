@@ -186,7 +186,7 @@ def _native_file_spec(
 
     import pyarrow.dataset as ds
 
-    if fmt != "parquet" or not isinstance(partitioning, ds.HivePartitioning):
+    if not isinstance(partitioning, ds.HivePartitioning):
         return None
     if scheme is not None and len({path.split("/", 1)[0] for path in files}) != 1:
         return None

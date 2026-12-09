@@ -102,7 +102,7 @@ impl TableProvider for TabularTable {
 
 /// An Arrow dataset's fixed file list and the Hive values Arrow assigned to each file.
 #[derive(Debug)]
-pub(crate) struct PartitionedParquetTable {
+pub(crate) struct PartitionedFileTable {
     schema: TableSchema,
     store_url: ObjectStoreUrl,
     files: Vec<Path>,
@@ -110,19 +110,15 @@ pub(crate) struct PartitionedParquetTable {
     format: Arc<dyn FileFormat>,
 }
 
-impl PartitionedParquetTable {
+impl PartitionedFileTable {
     pub(crate) fn try_new(
         file_schema: SchemaRef,
-        paths: Vec<String>,
+        files: Vec<ListingTableUrl>,
         partitions: RecordBatch,
         format: Arc<dyn FileFormat>,
     ) -> Result<Self> {
-        let files = paths
-            .iter()
-            .map(ListingTableUrl::parse)
-            .collect::<Result<Vec<_>>>()?;
         let Some(first) = files.first() else {
-            return plan_err!("partitioned Parquet needs at least one file");
+            return plan_err!("partitioned listing needs at least one file");
         };
         let store_url = first.object_store();
         if partitions.num_rows() != files.len()
@@ -132,7 +128,7 @@ impl PartitionedParquetTable {
                     || file.object_store() != store_url
             })
         {
-            return plan_err!("expected explicit partitioned Parquet files from one object store");
+            return plan_err!("expected explicit partitioned files from one object store");
         }
         Ok(Self {
             schema: TableSchema::new(file_schema, partitions.schema().fields().to_vec()),
@@ -179,7 +175,7 @@ impl PartitionedParquetTable {
 }
 
 #[async_trait]
-impl TableProvider for PartitionedParquetTable {
+impl TableProvider for PartitionedFileTable {
     fn schema(&self) -> SchemaRef {
         Arc::clone(self.schema.table_schema())
     }
