@@ -1426,7 +1426,7 @@ class Engine:
                     else:
                         self._session.register_object_store(url, config)
             paths = urls
-        elif partition_values is not None:
+        else:
             from pathlib import Path
 
             paths = [Path(path).absolute().as_uri() for path in paths]

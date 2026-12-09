@@ -1775,6 +1775,21 @@ def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
         assert "predicate=x@0 >= 20" in plan
 
 
+def test_unpartitioned_local_dataset_preserves_selected_filename(tmp_path) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    selected = tmp_path / "file[1].parquet"
+    pq.write_table(pa.table({"x": [1]}), selected)
+    pq.write_table(pa.table({"x": [2]}), tmp_path / "file1.parquet")
+    dataset = ds.dataset([str(selected)])  # noqa: F841 - captured by SQL
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT x FROM dataset")
+        assert "file_type=parquet" in result.explain()
+        assert result.to_arrow_table().column("x").to_pylist() == [1]
+
+
 def test_hive_partitioned_dataset_prunes_before_file_access(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
