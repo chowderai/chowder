@@ -1686,6 +1686,29 @@ def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
     assert "projection=[x, z]" in plan
 
 
+def test_dataset_with_unknown_scan_options_uses_pyarrow_and_logs_once(monkeypatch, caplog) -> None:
+    ds = pytest.importorskip("pyarrow.dataset")
+    from chowder.engine._native_scan import (
+        _dataset_has_scan_options,
+        _warn_unknown_arrow_scan_options,
+    )
+
+    class Dataset:
+        pass
+
+    class DatasetWithUnexpectedOptions(Dataset):
+        _scan_options = object()
+
+    monkeypatch.setattr(ds, "Dataset", Dataset)
+    _warn_unknown_arrow_scan_options.cache_clear()
+    try:
+        assert _dataset_has_scan_options(Dataset())
+        assert _dataset_has_scan_options(DatasetWithUnexpectedOptions())
+        assert caplog.text.count("Streaming these datasets through PyArrow") == 1
+    finally:
+        _warn_unknown_arrow_scan_options.cache_clear()
+
+
 def test_filtered_parquet_dataset_preserves_pyarrow_filter(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
@@ -2309,6 +2332,28 @@ def test_native_s3_read_through_moto_with_pushdown(moto_s3) -> None:
         plan = engine._session.physical_plan_string("SELECT y FROM p2 WHERE x > 6")
         assert "file_type=parquet" in plan
         assert "predicate=x@0 > 6" in plan
+
+
+def test_filtered_s3_dataset_uses_its_pyarrow_filesystem(moto_s3, monkeypatch) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+    from chowder.engine import _backends
+
+    s3, filesystem = moto_s3
+    with pa.BufferOutputStream() as buffer:
+        pq.write_table(pa.table({"x": [1, 2, 3]}), buffer)
+        s3.put_object(Bucket="docs", Key="filtered.parquet", Body=buffer.getvalue().to_pybytes())
+
+    def resolve_native_config(url: str) -> dict[str, str]:
+        pytest.fail(f"Unexpected native credential lookup for {url}")
+
+    monkeypatch.setattr(_backends, "_resolve_remote_config", resolve_native_config)
+    dataset = ds.dataset(["docs/filtered.parquet"], filesystem=filesystem).filter(ds.field("x") > 1)
+
+    with chowder.Engine() as engine:
+        engine._register_dataset("filtered", dataset)
+        result = engine.sql("SELECT x FROM filtered WHERE x < 3").to_arrow_table()
+        assert result.to_pylist() == [{"x": 2}]
 
 
 def test_read_json_native_s3_streams_with_pushdown(moto_s3) -> None:

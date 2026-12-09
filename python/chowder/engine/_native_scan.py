@@ -11,13 +11,18 @@ function); see ``python/chowder/engine/_engine.py``.
 
 from __future__ import annotations
 
+import logging
 import operator
 import sys
 from collections.abc import Iterator
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from chowder._native import PyGenProvider, ScanHints
+
+
+_log = logging.getLogger(__name__)
 
 
 def _to_arrow_table(obj: Any) -> Any:
@@ -57,14 +62,25 @@ def _is_pyarrow_dataset(obj: Any) -> bool:
     return ds is not None and isinstance(obj, (ds.Dataset, ds.Scanner))
 
 
+@cache
+def _warn_unknown_arrow_scan_options() -> None:
+    _log.warning(
+        "PyArrow Dataset._scan_options is missing or has an unexpected type. "
+        "Streaming these datasets through PyArrow to preserve any dataset filters."
+    )
+
+
 def _dataset_has_scan_options(dataset: Any) -> bool:
     ds = sys.modules.get("pyarrow.dataset")
     if ds is None or not isinstance(dataset, ds.Dataset):
         return False
-    # PyArrow stores Dataset.filter() here. An unfamiliar representation also
-    # needs the original Dataset to perform the scan.
+    # PyArrow stores Dataset.filter() here. Only a known empty value is safe
+    # to replace with a native scan over the files.
     options = getattr(dataset, "_scan_options", None)
-    return not isinstance(options, dict) or bool(options)
+    if isinstance(options, dict):
+        return bool(options)
+    _warn_unknown_arrow_scan_options()
+    return True
 
 
 _ARROW_COMPARISONS = {
@@ -107,7 +123,8 @@ def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
 
 
 def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
-    """Stream the original Dataset and pass compatible Chowder scan hints to PyArrow."""
+    """Stream the original Dataset to preserve its filters and, for remote inputs, its filesystem
+    and credentials. Pass projections and verified partition predicates to PyArrow."""
     import pyarrow as pa
     import pyarrow.dataset as ds
 
