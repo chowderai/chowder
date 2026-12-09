@@ -178,10 +178,9 @@ def test_replacing_a_gguf_at_the_same_path_invalidates_metadata(
     reason="set CHOWDER_TEST_QWEN3_VL_EMBED=1 to read the managed Qwen3-VL GGUF header",
 )
 def test_real_default_model_dim() -> None:
-    """The default embedding model's GGUF reports its native width. Exercises the resolver end to
-    end against the real cached weights."""
-    from chowder.llm.models.embed import embed_model, resolve_embed_dim
+    """Compare the planner's declared width with the hash-verified release model's header."""
+    from chowder.llm.models.artifacts import EMBED_MAIN, managed_resource
+    from chowder.llm.models.embed import resolve_embed_dim
 
-    dim = embedding_length_of(str(embed_model().gguf_path))
-    assert dim == 2048
-    assert resolve_embed_dim() == dim
+    weights = managed_resource(EMBED_MAIN)
+    assert resolve_embed_dim() == embedding_length_of(str(weights.path))

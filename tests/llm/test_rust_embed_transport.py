@@ -31,7 +31,7 @@ def test_rust_embed_transport_produces_well_formed_vectors() -> None:
     from chowder.llm.runtime_config import LocalRuntimeState
     from chowder.llm.workloads import WorkloadId
 
-    dim = resolve_embed_dim()  # the model's native width, read from the GGUF metadata
+    dim = resolve_embed_dim()  # the output width declared in the release manifest
     # The direct native-manager seam skips Engine setup, so reproduce production's runtime-plan
     # handoff explicitly. The plan resolves the managed llama-server and freezes its verified path
     # on the model spec that Rust consumes instead of relying on PATH or a process-wide override.

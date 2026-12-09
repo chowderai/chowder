@@ -169,8 +169,11 @@ def resolve_embed_dim() -> int:
 
 
 def embed_model(*, vision: bool = False) -> LlmModel:
-    """The managed Qwen3-VL ``embed`` :class:`LlmModel`, gguf resolved (downloaded if needed) at
-    call time; ``vision=True`` adds its projector."""
+    """Resolve the Qwen3-VL embedding weights, downloading them on a cache miss.
+
+    With ``vision=True``, also resolve the projector. Raise :exc:`ValueError` if the managed
+    GGUF's embedding width differs from the release manifest.
+    """
     main = _resolve_qwen3_vl_resource(projector=False)
     managed = _uses_managed_qwen3_vl_pair()
     if managed:
