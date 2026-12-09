@@ -108,7 +108,6 @@ def test_cold_embed_defers_model_acquisition_until_execution(
     source = _MemorySource(payload)
     monkeypatch.setenv("CHOWDER_MODEL_CACHE_DIR", str(tmp_path / "models"))
     monkeypatch.setattr(catalog_module, "release_catalog", lambda: catalog)
-    monkeypatch.setattr(artifacts, "release_catalog", lambda: catalog)
     monkeypatch.setattr(catalog_module, "configured_artifact_source", lambda **_: source)
 
     sql = "SELECT embed('hello').output AS embedding"

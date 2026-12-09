@@ -34,6 +34,7 @@ from chowder.llm.model_spec import (
     LlmModel,
 )
 from chowder.llm.models import artifacts as model_artifacts
+from chowder.runtime import release_catalog
 from chowder.runtime.artifact_reference import ResolvedArtifact
 
 # Chowder-owned artifact pair. Qwen has not published an official GGUF, so Chowder reproducibly
@@ -150,7 +151,7 @@ def embedding_dimension(gguf_path: Path | str, model_hash: str | None = None) ->
 
 
 def _managed_embedding_dimension() -> int:
-    variant = model_artifacts.release_catalog().variant(model_artifacts.EMBED_MAIN)
+    variant = release_catalog.release_catalog().variant(model_artifacts.EMBED_MAIN)
     dimension = variant.metadata.get("embedding_length")
     if type(dimension) is not int or not 0 < dimension < 2**31:
         raise ValueError(
