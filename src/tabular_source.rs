@@ -1,7 +1,11 @@
 //! Native tabular scans that discover files for each execution.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::object_version::{
+    current_object_store, strong_object_identity, version_pinned_store, StrongObjectIdentity,
+};
 use crate::session::TabularSource;
 
 use async_trait::async_trait;
@@ -12,16 +16,27 @@ use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{plan_err, project_schema, DFSchema, Result, ScalarValue};
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::{helpers::expr_applicable_for_cols, ListingTableUrl};
+use datafusion::datasource::physical_plan::parquet::{
+    CachedParquetFileReaderFactory, ParquetFileReaderFactory,
+};
+use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::datasource::TableType;
+use datafusion::execution::cache::cache_manager::{
+    CachedFileMetadataEntry, FileMetadataCache, FileMetadataCacheEntry,
+};
+use datafusion::execution::cache::CacheAccessor;
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown};
+use datafusion::parquet::arrow::async_reader::AsyncFileReader;
+use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
 use datafusion_datasource::file_groups::FileGroup;
 use datafusion_datasource::file_scan_config::FileScanConfigBuilder;
+use datafusion_datasource::source::DataSourceExec;
 use datafusion_datasource::{PartitionedFile, TableSchema};
 use futures::{stream, StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::ObjectStoreExt;
+use object_store::{Error as StoreError, ObjectMeta, ObjectStore, ObjectStoreExt};
 
 #[derive(Debug)]
 pub(crate) struct TabularTable {
@@ -139,6 +154,59 @@ impl PartitionedFileTable {
         })
     }
 
+    async fn list_matching_metadata<'a>(
+        &'a self,
+        store: &dyn ObjectStore,
+        matching: &[usize],
+    ) -> Result<HashMap<&'a Path, ObjectMeta>> {
+        // Local stats and a single remote HEAD avoid walking a directory.
+        if self.store_url.as_str().starts_with("file:") || matching.len() < 2 {
+            return Ok(HashMap::new());
+        }
+        let mut prefix = self.files[matching[0]].parent().unwrap_or_default();
+        for &index in &matching[1..] {
+            let path = &self.files[index];
+            while !prefix.is_root() && (path == &prefix || !path.prefix_matches(&prefix)) {
+                prefix = prefix.parent().unwrap_or_default();
+            }
+        }
+        // Scattered keys can be queried without permission to list the whole bucket.
+        if prefix.is_root() {
+            return Ok(HashMap::new());
+        }
+
+        let mut pending: HashSet<_> = matching.iter().map(|&index| &self.files[index]).collect();
+        let mut metadata = HashMap::with_capacity(pending.len());
+        // Bypass the listing cache and use this execution's size, time and ETag.
+        // The listing supplies metadata only; it cannot add paths to the scan.
+        let mut listing = store.list(Some(&prefix));
+        // For a sparse selection, use exact reads instead of paging through an
+        // arbitrarily large directory. Allow up to one S3 page of unrelated keys.
+        let mut unrelated = 0;
+        while !pending.is_empty() && unrelated < 1_000 {
+            match listing.next().await {
+                Some(Ok(meta)) => {
+                    if let Some(path) = pending.take(&meta.location) {
+                        if strong_object_identity(&meta).is_some() {
+                            metadata.insert(path, meta);
+                        }
+                    } else {
+                        unrelated += 1;
+                    }
+                }
+                // Exact-path reads can work even when the caller cannot list the prefix.
+                Some(Err(
+                    StoreError::PermissionDenied { .. }
+                    | StoreError::NotSupported { .. }
+                    | StoreError::NotImplemented { .. },
+                ))
+                | None => break,
+                Some(Err(error)) => return Err(error.into()),
+            }
+        }
+        Ok(metadata)
+    }
+
     fn matching_files(&self, state: &dyn Session, filters: &[Expr]) -> Result<Vec<usize>> {
         let schema = DFSchema::try_from(self.partitions.schema())?;
         let names = schema
@@ -199,8 +267,18 @@ impl TableProvider for PartitionedFileTable {
             )?)));
         }
         let store = state.runtime_env().object_store(&self.store_url)?;
+        let local = self.store_url.as_str().starts_with("file:");
+        let store = if local {
+            store
+        } else {
+            current_object_store(store)
+        };
         let execution = &state.config_options().execution;
-        let store = &store;
+        let listed = self
+            .list_matching_metadata(store.as_ref(), &matching)
+            .await?;
+        let store_ref = &store;
+        let listed = &listed;
         let files = stream::iter(matching)
             .map(|index| async move {
                 let values = self
@@ -209,7 +287,12 @@ impl TableProvider for PartitionedFileTable {
                     .iter()
                     .map(|column| ScalarValue::try_from_array(column, index))
                     .collect::<Result<Vec<_>>>()?;
-                let meta = store.head(&self.files[index]).await?;
+                let path = &self.files[index];
+                let meta = match listed.get(path) {
+                    Some(meta) => meta.clone(),
+                    // Confirm missing files and obtain identity omitted by some listings.
+                    None => store_ref.head(path).await?,
+                };
                 Ok::<_, datafusion::error::DataFusionError>(
                     PartitionedFile::from(meta).with_partition_values(values),
                 )
@@ -223,7 +306,27 @@ impl TableProvider for PartitionedFileTable {
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();
-        self.format.create_physical_plan(state, config).await
+        let plan = self.format.create_physical_plan(state, config).await?;
+        if local {
+            return Ok(plan);
+        }
+        let Some((scan, parquet)) = plan
+            .downcast_ref::<DataSourceExec>()
+            .and_then(|exec| exec.downcast_to_file_source::<ParquetSource>())
+        else {
+            return Ok(plan);
+        };
+        let reader = VersionCheckedParquetReader {
+            store,
+            cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
+        };
+        let source = parquet
+            .clone()
+            .with_parquet_file_reader_factory(Arc::new(reader));
+        let config = FileScanConfigBuilder::from(scan.clone())
+            .with_source(Arc::new(source))
+            .build();
+        Ok(DataSourceExec::from_data_source(config))
     }
 
     fn supports_filters_pushdown(
@@ -231,5 +334,87 @@ impl TableProvider for PartitionedFileTable {
         filters: &[&Expr],
     ) -> Result<Vec<TableProviderFilterPushDown>> {
         Ok(vec![TableProviderFilterPushDown::Inexact; filters.len()])
+    }
+}
+
+#[derive(Debug)]
+struct VersionCheckedParquetReader {
+    store: Arc<dyn ObjectStore>,
+    cache: Arc<dyn FileMetadataCache>,
+}
+
+impl ParquetFileReaderFactory for VersionCheckedParquetReader {
+    fn create_reader(
+        &self,
+        partition_index: usize,
+        file: PartitionedFile,
+        metadata_size_hint: Option<usize>,
+        metrics: &ExecutionPlanMetricsSet,
+    ) -> Result<Box<dyn AsyncFileReader + Send>> {
+        let cache = Arc::new(VersionCheckedMetadata {
+            inner: Arc::clone(&self.cache),
+            identity: strong_object_identity(&file.object_meta),
+        });
+        let store = version_pinned_store(Arc::clone(&self.store), file.object_meta.clone());
+        CachedParquetFileReaderFactory::new(store, cache).create_reader(
+            partition_index,
+            file,
+            metadata_size_hint,
+            metrics,
+        )
+    }
+}
+
+/// DataFusion's footer cache validates size and modification time. Verify the
+/// object identity at lookup as well, including when another scan warms the cache.
+struct VersionCheckedMetadata {
+    inner: Arc<dyn FileMetadataCache>,
+    identity: Option<StrongObjectIdentity>,
+}
+
+impl CacheAccessor<Path, CachedFileMetadataEntry> for VersionCheckedMetadata {
+    fn get(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
+        let identity = self.identity.as_ref()?;
+        self.inner
+            .get(key)
+            .filter(|cached| strong_object_identity(&cached.meta).as_ref() == Some(identity))
+    }
+
+    fn put(&self, key: &Path, value: CachedFileMetadataEntry) -> Option<CachedFileMetadataEntry> {
+        self.inner.put(key, value)
+    }
+
+    fn remove(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
+        self.inner.remove(key)
+    }
+
+    fn contains_key(&self, key: &Path) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn clear(&self) {
+        self.inner.clear();
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
+impl FileMetadataCache for VersionCheckedMetadata {
+    fn cache_limit(&self) -> usize {
+        self.inner.cache_limit()
+    }
+
+    fn update_cache_limit(&self, limit: usize) {
+        self.inner.update_cache_limit(limit);
+    }
+
+    fn list_entries(&self) -> HashMap<Path, FileMetadataCacheEntry> {
+        self.inner.list_entries()
     }
 }

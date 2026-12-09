@@ -1848,6 +1848,70 @@ def test_hive_partitioned_s3_dataset_preserves_selected_keys(moto_s3) -> None:
         assert result.to_arrow_table().equals(parts.to_table())
 
 
+def test_hive_s3_dataset_refreshes_exact_keys_without_per_file_heads(
+    moto_s3, s3_responses, monkeypatch
+) -> None:
+    from urllib.parse import parse_qs
+
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+    from moto.s3 import models
+
+    # A same-second replacement may change the ETag while keeping size and timestamp.
+    modified = models.utcnow().replace(microsecond=0)
+    monkeypatch.setattr(models, "utcnow", lambda: modified)
+    s3, filesystem = moto_s3
+    first = "data/year=2024/selected-a.parquet"
+    second = "data/year=2024/selected-b.parquet"
+    excluded = "data/year=2023/selected-c.parquet"
+
+    def put(key, value):
+        buffer = pa.BufferOutputStream()
+        pq.write_table(pa.table({"x": [value]}), buffer)
+        body = buffer.getvalue().to_pybytes()
+        s3.put_object(Bucket="docs", Key=key, Body=body)
+        return len(body)
+
+    size = put(first, 1)
+    put(second, 2)
+    put(excluded, 5)
+    parts = ds.dataset(  # noqa: F841 - captured by SQL
+        [f"docs/{key}" for key in (first, second, excluded)],
+        filesystem=filesystem,
+        partitioning="hive",
+        partition_base_dir="docs/data",
+    )
+
+    with chowder.Engine() as engine:
+        initial = len(s3_responses)
+        relation = engine.sql("SELECT x FROM parts WHERE year = 2024 AND x >= 2 ORDER BY x")
+
+        def check_read(expected, start=None):
+            if start is None:
+                start = len(s3_responses)
+            assert relation.to_arrow_table().column("x").to_pylist() == expected
+            requests = s3_responses[start:]
+            assert not [request for request in requests if request.method == "HEAD"]
+            listings = [request for request in requests if request.method == "LIST"]
+            assert len(listings) == 1
+            prefix = parse_qs(listings[0].query)["prefix"][0]
+            assert prefix.rstrip("/") == "data/year=2024"
+            assert all(
+                request.path in {f"/docs/{first}", f"/docs/{second}"}
+                for request in requests
+                if request.method == "GET"
+            )
+
+        check_read([2], start=initial)
+        check_read([2])
+        assert put(first, 3) == size
+        put("data/year=2024/unselected.parquet", 4)
+        check_read([2, 3])
+        s3.delete_object(Bucket="docs", Key=first)
+        with pytest.raises((chowder.SQLPlanningError, chowder.SQLExecutionError), match=first):
+            relation.to_arrow_table()
+
+
 def test_pyarrow_dataset_join_in_memory_table(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
