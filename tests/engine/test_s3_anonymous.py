@@ -603,9 +603,8 @@ def test_dataset_registration_preserves_scheme_credential_refresh(
             ["bucket/a.parquet", "bucket/b.parquet"],
             scheme,
             "parquet",
-            "",
             pa.schema([("v", pa.int64())]),
-            pa.schema([]),
+            None,
         ),
     )
     execution = [1]
