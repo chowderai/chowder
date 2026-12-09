@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import logging
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -14,14 +13,11 @@ from chowder._progress import (
     NullReporter,
     ProgressRouter,
     ProgressSink,
-    _exception_outcome,
     announce_download,
     announce_verification,
     resolve_reporter,
 )
 from chowder.runtime.artifact_reference import ArtifactReference
-
-_log = logging.getLogger(__name__)
 
 type ProgressTarget = ProgressRouter | ProgressSink | None
 _ANNOUNCEMENT: ContextVar[tuple[ProgressTarget, str] | None] = ContextVar(
@@ -113,62 +109,6 @@ def announcing_artifact_downloads(progress: ProgressTarget, *, route: str) -> It
         yield
     finally:
         _ANNOUNCEMENT.reset(token)
-
-
-@contextlib.contextmanager
-def _planning_reporter(progress: ProgressTarget) -> Iterator[ProgressSink]:
-    """Own a phase-only reporter for the exceptional plan-time embed artifact lookup."""
-
-    if not isinstance(progress, ProgressRouter):
-        yield resolve_reporter(progress)
-        return
-    active = progress.reporter_for()
-    if active is not None:
-        yield active
-        return
-    if progress.config.mode == "off":
-        yield NullReporter()
-        return
-    try:
-        reporter = progress.config.reporter(scope="maintenance")
-    except Exception as error:
-        _log.warning(
-            "planning artifact reporter failed to construct (%r); continuing without telemetry",
-            error,
-        )
-        yield NullReporter()
-        return
-    try:
-        yield reporter
-    except BaseException as error:
-        status, reason = _exception_outcome(type(error))
-        try:
-            reporter.close(
-                status=status,
-                termination_reason=reason,
-                error=type(error).__name__,
-            )
-        except Exception as close_error:
-            _log.warning("planning artifact reporter failed to close (%r)", close_error)
-        raise
-    else:
-        try:
-            reporter.close()
-        except Exception as close_error:
-            _log.warning("planning artifact reporter failed to close (%r)", close_error)
-
-
-@contextlib.contextmanager
-def announcing_planning_artifact_downloads(
-    progress: ProgressTarget, *, route: str
-) -> Iterator[None]:
-    """Narrate the model lookup required to establish a fixed output type during planning."""
-
-    with (
-        _planning_reporter(progress) as reporter,
-        announcing_artifact_downloads(reporter, route=route),
-    ):
-        yield
 
 
 def current_artifact_progress(

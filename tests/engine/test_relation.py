@@ -16,7 +16,6 @@ from collections.abc import Iterator
 import chowder
 import pyarrow as pa
 import pytest
-from chowder.runtime.artifact_reference import ResolvedArtifact
 
 from tests.engine._mock_inference import mock_backed_by
 from tests.engine.test_engine_df import _PDF_67P, KeywordAsk, _mini_parse_pipeline
@@ -781,15 +780,12 @@ def test_inference_relation_display_uses_the_real_envelope_without_model_work(ca
 def test_embedding_relation_display_preserves_the_plan_time_fixed_width(
     tmp_path, monkeypatch
 ) -> None:
-    import chowder.llm.models.embed as embed_mod
-
     from tests.engine._mock_inference import write_minimal_gguf
 
     model = tmp_path / "embed.gguf"
     write_minimal_gguf(model, embedding_length=384)
-    monkeypatch.setattr(
-        embed_mod, "_resolve_qwen3_vl_resource", lambda *, projector: ResolvedArtifact.local(model)
-    )
+    monkeypatch.setenv("CHOWDER_TEST_EMBED_MAIN_FILE", str(model))
+    monkeypatch.setenv("CHOWDER_TEST_EMBED_MMPROJ_FILE", str(model))
     with chowder.Engine(progress=False) as engine:
         result = engine.sql("SELECT embed('passage') AS embedding")
         assert "output FLOAT[384]" in repr(result)

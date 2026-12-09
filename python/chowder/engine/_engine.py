@@ -568,7 +568,7 @@ class Engine:
         pin_infer_boolean: Any = None
         pin_embed: Any = None
         pin_infer: Any = None
-        # Resolve embedding width at plan time: local GGUF embedding_length or the remote
+        # Resolve embedding width at plan time: local release metadata or the remote
         # server’s advertised dimension. Missing remote dimensions fail planning. Capture no self.
         embed_dim: Any = None
         workload_concurrency: dict[WorkloadId, int | None] = {
@@ -654,19 +654,15 @@ class Engine:
                 host_progress,
             )
 
-            # Read embedding width from the same pinned GGUF used at runtime so the Arrow
-            # fixed-size-list width agrees. Warm residents retain the width captured at load.
+            # Planning uses the release manifest. Warm residents retain the verified width
+            # captured at load (also preserving the snapshot for local test models).
             def _local_embed_dim() -> int:
                 from chowder.llm.models.embed import resolve_embed_dim
-                from chowder.runtime.artifact_progress import (
-                    announcing_planning_artifact_downloads,
-                )
 
                 resident = pin_embed.resident_companion()
                 if isinstance(resident, int):
                     return resident
-                with announcing_planning_artifact_downloads(host_progress, route="embed"):
-                    return resolve_embed_dim()
+                return resolve_embed_dim()
 
             embed_dim = _local_embed_dim
 

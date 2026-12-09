@@ -188,7 +188,7 @@ pub(crate) struct PyScalarUdf {
     /// from its normalized inputs, so optimizer shape cannot change model choice.
     routes: HashMap<String, BareRoute>,
     /// `embed` ONLY: a Python `() -> int` that resolves the model's
-    /// embedding width from local GGUF metadata. Remote planning uses negotiated capability
+    /// embedding width from local model metadata. Remote planning uses negotiated capability
     /// directly and does not require this Python resolver. Called at PLAN time in
     /// [`PyScalarUdf::return_field_from_args`] to declare `embed`'s `FixedSizeList<f32, N>` output —
     /// the dimension is config-driven, never hardcoded. `None` for `infer` (no vector output) and
