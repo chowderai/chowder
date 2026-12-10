@@ -1862,6 +1862,21 @@ def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
         assert "predicate=x@0 >= 20" in plan
 
 
+def test_unpartitioned_local_dataset_preserves_selected_filename(tmp_path) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    selected = tmp_path / "file[1].parquet"
+    pq.write_table(pa.table({"x": [1]}), selected)
+    pq.write_table(pa.table({"x": [2]}), tmp_path / "file1.parquet")
+    dataset = ds.dataset([str(selected)])  # noqa: F841 - captured by SQL
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT x FROM dataset")
+        assert "file_type=parquet" in result.explain()
+        assert result.to_arrow_table().column("x").to_pylist() == [1]
+
+
 def test_hive_partitioned_dataset_prunes_before_file_access(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
@@ -1941,6 +1956,32 @@ def test_directory_partitioned_dataset_falls_back_to_lazy_projected_scan(tmp_pat
         parked.rename(selected)
         assert result.to_arrow_table().to_pylist() == [{"x": 1, "year": 2024}]
         assert result.to_arrow_table().to_pylist() == [{"x": 1, "year": 2024}]
+
+
+def test_unpartitioned_s3_dataset_preserves_selected_keys(moto_s3, s3_responses) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    s3, filesystem = moto_s3
+    selected = ["data/hash#1.parquet", "data/query?2.parquet", "data/literal%2F3.parquet"]
+    decoys = ["data/hash", "data/query", "data/literal/3.parquet"]
+    for value, key in enumerate(selected + decoys, start=1):
+        buffer = pa.BufferOutputStream()
+        pq.write_table(pa.table({"x": [value]}), buffer)
+        s3.put_object(Bucket="docs", Key=key, Body=buffer.getvalue().to_pybytes())
+    dataset = ds.dataset(  # noqa: F841 - captured by SQL
+        [f"docs/{key}" for key in selected], filesystem=filesystem
+    )
+    s3_responses.clear()
+
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT x FROM dataset ORDER BY x")
+        assert "file_type=parquet" in result.explain()
+        assert result.to_arrow_table().column("x").to_pylist() == [1, 2, 3]
+
+    assert {request.path for request in s3_responses if request.method == "GET"} == {
+        f"/docs/{key}" for key in selected
+    }
 
 
 def test_hive_partitioned_s3_dataset_preserves_selected_keys(moto_s3) -> None:

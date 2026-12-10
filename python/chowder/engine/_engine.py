@@ -1402,22 +1402,19 @@ class Engine:
             return
         paths, scheme, fmt, file_schema, partition_values = spec
         if scheme is not None:
-            # Remote: prefix the scheme onto each bare key, and register the object store once
+            # Encode the raw object keys as URLs and register the object store once
             # per distinct bucket authority (the Rust side keys the store by `scheme://bucket`).
             # Credentials are resolved the same way as the document path (botocore's chain for s3,
             # see _resolve_remote_config) and passed EXPLICITLY — so a ~/.aws profile reaches the
             # tabular reader too, not just env creds.
+            from urllib.parse import quote
+
             from chowder.engine._backends import _resolve_remote_config
 
-            if partition_values is not None:
-                from urllib.parse import quote
-
-                urls = [
-                    f"{scheme}://{authority}/{quote(key)}"
-                    for authority, key in (path.split("/", 1) for path in paths)
-                ]
-            else:
-                urls = [f"{scheme}://{key}" for key in paths]
+            urls = [
+                f"{scheme}://{authority}/{quote(key, safe='/')}"
+                for authority, key in (path.split("/", 1) for path in paths)
+            ]
             seen: set[str] = set()
             for url, key in zip(urls, paths, strict=True):
                 authority = key.split("/", 1)[0]
@@ -1438,7 +1435,7 @@ class Engine:
                     else:
                         self._session.register_object_store(url, config)
             paths = urls
-        elif partition_values is not None:
+        else:
             from pathlib import Path
 
             paths = [Path(path).absolute().as_uri() for path in paths]
