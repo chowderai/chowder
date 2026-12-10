@@ -20,32 +20,33 @@ use futures::{Future, Stream, TryStreamExt};
 mod plan;
 pub(crate) use plan::{nonblocking_expr, NonblockingExecutionRule};
 
-/// The panic's own message, when its payload is a string.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
-    payload
+/// An execution error carrying the panic's message, when its payload is a string.
+pub(crate) fn panic_error(
+    payload: &(dyn std::any::Any + Send),
+) -> datafusion::error::DataFusionError {
+    let message = payload
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("non-string panic payload")
+        .unwrap_or("non-string panic payload");
+    exec_datafusion_err!("query execution panicked with message \"{message}\"")
 }
 
-/// A panic while polling a query's root stream becomes that stream's final error. Operators that
-/// run inline (DataFusion built-ins outside any blocking boundary) and panics DataFusion re-raises
-/// from its own tasks reach the caller as an ordinary execution error, never as an unwind through
-/// the Python boundary.
-pub(crate) fn catch_panics(input: SendableRecordBatchStream) -> SendableRecordBatchStream {
+/// Runs a query's root stream behind one boundary, off the thread that waits for it, and turns a
+/// panic while polling into the stream's final error. Inline operators then never delay
+/// cancellation of that wait, and a panic, including one DataFusion re-raises from its tasks,
+/// does not unwind into Python.
+pub(crate) fn drive_root(
+    input: SendableRecordBatchStream,
+    cancellation: Arc<crate::query_cancel::QueryCancellation>,
+) -> SendableRecordBatchStream {
     use futures::StreamExt;
 
     let schema = input.schema();
-    let caught = std::panic::AssertUnwindSafe(input)
+    let isolated = isolate(Arc::clone(&schema), move || Ok(input), Some(cancellation));
+    let caught = std::panic::AssertUnwindSafe(isolated)
         .catch_unwind()
-        .map(|item| match item {
-            Ok(item) => item,
-            Err(payload) => Err(exec_datafusion_err!(
-                "query execution panicked with message \"{}\"",
-                panic_message(payload.as_ref())
-            )),
-        });
+        .map(|item| item.unwrap_or_else(|payload| Err(panic_error(payload.as_ref()))));
     Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, caught))
 }
 
@@ -343,11 +344,12 @@ mod tests {
                 }
             }),
         ));
-        let mut stream = catch_panics(input);
+        let cancellation = Arc::new(crate::query_cancel::QueryCancellation::new(false));
+        let mut stream = drive_root(input, cancellation);
         assert_eq!(stream.next().await.unwrap().unwrap().num_rows(), 1);
         let error = stream.next().await.unwrap().unwrap_err().to_string();
         assert!(
-            error.contains(r#"panicked with message "list array""#),
+            error.contains("panicked") && error.contains("list array"),
             "{error}"
         );
         assert!(stream.next().await.is_none());

@@ -102,7 +102,12 @@ impl BlockingStreamReader {
                 // used for planning and batch polls.
                 let started =
                     match block_on_interruptible(py, &self.rt, &self.cancellation, async move {
-                        datafusion::physical_plan::execute_stream(plan, task_ctx)
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            datafusion::physical_plan::execute_stream(plan, task_ctx)
+                        }))
+                        .unwrap_or_else(|payload| {
+                            Err(crate::execution_boundary::panic_error(payload.as_ref()))
+                        })
                     }) {
                         Ok(started) => started,
                         Err(error) => {
@@ -118,9 +123,11 @@ impl BlockingStreamReader {
                 };
                 match started {
                     Ok(stream) => {
-                        self.state = PhysicalStreamState::Running(
-                            crate::execution_boundary::catch_panics(stream),
-                        );
+                        self.state =
+                            PhysicalStreamState::Running(crate::execution_boundary::drive_root(
+                                stream,
+                                Arc::clone(&self.cancellation),
+                            ));
                         Ok(true)
                     }
                     Err(error) => {

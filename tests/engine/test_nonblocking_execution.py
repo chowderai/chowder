@@ -2,6 +2,7 @@
 
 import itertools
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import chowder
@@ -325,7 +326,7 @@ def _scan_isolated(plan: str) -> bool:
 
 
 def _parquet(tmp_path):
-    """One partition, so DataFusion pushes projections into the scan with no repartition."""
+    """One small Parquet file; callers set target_partitions=1 so pushdown reaches the scan."""
     import pyarrow.parquet as pq
 
     pq.write_table(pa.table({"k": [0, 1], "s": ["a b", "c"]}), tmp_path / "data.parquet")
@@ -347,12 +348,14 @@ def test_parquet_scan_evaluating_a_udf_keeps_its_boundary(tmp_path, pushed):
         assert "tokens(" in next(line for line in plan.splitlines() if "DataSourceExec" in line)
         assert _scan_isolated(plan), plan
         # Built-in expressions and TopK/join dynamic filters in the same scans stay inline.
-        for native in (
-            f"SELECT upper(s) FROM {source} WHERE length(s) > 0",
-            f"SELECT k FROM {source} ORDER BY k LIMIT 1",
-            f"SELECT a.k FROM {source} a JOIN {source} b ON a.k = b.k",
+        for native, dynamic in (
+            (f"SELECT upper(s) FROM {source} WHERE length(s) > 0", False),
+            (f"SELECT k FROM {source} ORDER BY k LIMIT 1", True),
+            (f"SELECT a.k FROM {source} a JOIN {source} b ON a.k = b.k", True),
         ):
-            assert "BlockingExec" not in _physical_plan(engine, native), native
+            plan = _physical_plan(engine, native)
+            assert "BlockingExec" not in plan, plan
+            assert not dynamic or "DynamicFilter" in plan, plan
 
 
 @pytest.mark.parametrize("kind", ["csv", "json"])
@@ -407,3 +410,25 @@ def test_interrupt_reaches_a_udf_blocked_inside_a_parquet_scan(
             finally:
                 release.set()
         assert engine.sql("SELECT 9").to_arrow_table().num_rows == 1
+
+
+def test_interrupt_does_not_wait_for_a_long_inline_poll(tmp_path):
+    """With one partition a nested-loop join computes inside a single poll of the root stream.
+    The root runs off the waiting thread, so interrupt returns without waiting for that poll."""
+    import pyarrow.parquet as pq
+
+    for name in ("a", "b"):
+        pq.write_table(pa.table({name: pa.array(range(100_000), pa.int64())}), tmp_path / name)
+    sql = (
+        f"SELECT count(*) FROM read_parquet('{tmp_path}/a') a "
+        f"JOIN read_parquet('{tmp_path}/b') b ON a.a + b.b < -1"
+    )
+    with chowder.Engine(progress=False) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 1").to_arrow_table()
+        assert "NestedLoopJoinExec" in _physical_plan(engine, sql)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
+            time.sleep(0.5)
+            engine.interrupt()
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=2)

@@ -2,10 +2,10 @@
 //! and expressions are conservative; names and incremental emission are not
 //! evidence of nonblocking execution.
 //!
-//! DataFusion's own operators and functions are known to finish each poll with
-//! in-memory Arrow work or async object-store I/O, so a subtree built only from
-//! them runs exactly as stock DataFusion plans it. Boundaries go around Python
-//! sources, Chowder UDFs and operators, and anything not recognized by type.
+//! DataFusion operators recognized by `native_operator`, whose expressions are
+//! all DataFusion built-ins, run without a boundary, as stock DataFusion plans
+//! them. Python sources, Chowder UDFs and operators, synchronous file scans and
+//! anything unrecognized get one.
 
 use std::any::{Any, TypeId};
 use std::collections::HashSet;
@@ -90,9 +90,8 @@ fn builtin_function_types() -> &'static HashSet<TypeId> {
 /// node or a built-in function, with every child the same. Chowder UDFs (AI, tokenizer,
 /// similarity), Python callbacks and unrecognized expression types are not native.
 ///
-/// A dynamic filter (from a TopK, join or aggregate) is native when its children are: DataFusion
-/// builds every update from those children, which projections remap in place, with comparisons,
-/// literals and hash-table lookups.
+/// A dynamic filter is judged by its children: its producers (TopK, join, aggregate) build every
+/// update from them with comparisons, literals and hash lookups.
 fn native_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     let known = match expr.downcast_ref::<ScalarFunctionExpr>() {
         Some(call) => {
@@ -123,8 +122,8 @@ fn native_join_filter(filter: Option<&JoinFilter>) -> bool {
     filter.is_none_or(|filter| native_expr(filter.expression()))
 }
 
-/// A DataFusion built-in operator whose every expression is native. Its own polls do no blocking
-/// work; a child that may block gets its own boundary. Operators not listed here (window
+/// A DataFusion built-in operator whose every expression is native. Its polls make no Python
+/// calls or synchronous file reads; a child that may block gets its own boundary. Operators not listed here (window
 /// functions, unnest, Chowder's sources and operators) keep the conservative boundary.
 ///
 /// Of the file scans, only Parquet qualifies: it reads through async object-store I/O. DataFusion's
@@ -172,7 +171,7 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
     if let Some(repartition) = plan.downcast_ref::<RepartitionExec>() {
         return match repartition.partitioning() {
             Partitioning::Hash(exprs, _) => exprs.iter().all(native_expr),
-            _ => true,
+            Partitioning::RoundRobinBatch(_) | Partitioning::UnknownPartitioning(_) => true,
         };
     }
     if let Some(join) = plan.downcast_ref::<HashJoinExec>() {
@@ -198,18 +197,6 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
 fn nonblocking_node(plan: &Arc<dyn ExecutionPlan>) -> bool {
     if native_operator(plan) {
         return true;
-    }
-    if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
-        return scan.data_source().is::<MemorySourceConfig>();
-    }
-    if let Some(project) = plan.downcast_ref::<ProjectionExec>() {
-        return project
-            .expr()
-            .iter()
-            .all(|expr| nonblocking_expr(&expr.expr));
-    }
-    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
-        return nonblocking_expr(filter.predicate());
     }
     if let Some(project) = plan.downcast_ref::<crate::operators::ai_project::AiProjectExec>() {
         return project.nonblocking_poll();
@@ -441,10 +428,6 @@ mod tests {
                 Arc::new(ConfigOptions::default()),
             )
             .unwrap(),
-        );
-        assert_eq!(
-            abs.data_type(input.schema().as_ref()).unwrap(),
-            DataType::Int32
         );
         assert!(native_expr(&abs));
         let project: Arc<dyn ExecutionPlan> =
