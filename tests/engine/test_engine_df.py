@@ -1657,7 +1657,6 @@ def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format
     import pyarrow.csv as csv
     import pyarrow.dataset as ds
     import pyarrow.fs as fs
-    import pyarrow.orc as orc
 
     path = tmp_path / "data"
     schema = pa.schema({"id": pa.int64(), "label": pa.string()})
@@ -1665,6 +1664,7 @@ def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format
         path.write_text("id|label\n" + "".join(f"{i}|label-{i}\n" for i in range(100)))
         file_format = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="|"))
     else:
+        orc = pytest.importorskip("pyarrow.orc")
         orc.write_table(
             pa.table({"id": list(range(100)), "label": [f"label-{i}" for i in range(100)]}),
             path,

@@ -1371,7 +1371,7 @@ class Engine:
         datasets use their explicit file list with the native reader, including Hive-partitioned
         datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
-        File-backed datasets that the native reader cannot represent stream through PyArrow.
+        A ``FileSystemDataset`` streams through PyArrow when ineligible for the native reader.
         Filtered datasets also use PyArrow to preserve their original filters. Other inputs,
         including caller-built scanners, are materialized as Arrow tables."""
         # A Dataset's own filter is part of the input. Scan the original object
