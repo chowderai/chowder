@@ -1652,6 +1652,34 @@ def test_sql_autocaptured_reader_is_one_shot_not_silently_empty() -> None:
             engine.sql("SELECT count(*) AS n FROM r a JOIN r b ON a.id = b.id").to_arrow_table()
 
 
+@pytest.mark.parametrize("reader_child", [False, True], ids=["table", "reader"])
+def test_sql_streams_unfiltered_union_dataset_with_exact_files(tmp_path, reader_child) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    selected = tmp_path / "selected.parquet"
+    pq.write_table(pa.table({"id": [1, 2]}), selected)
+    pq.write_table(pa.table({"id": [99]}), tmp_path / "unselected.parquet")
+    table = pa.table({"id": [3]})
+    if reader_child:
+        try:
+            memory_child = ds.dataset(table.to_reader())
+        except TypeError:
+            pytest.skip("This PyArrow version does not accept a RecordBatchReader in dataset()")
+    else:
+        memory_child = ds.dataset(table)
+    union_data = ds.dataset([ds.dataset([selected]), memory_child])  # noqa: F841 - captured by SQL
+
+    with chowder.Engine() as engine:
+        hidden = selected.rename(tmp_path / "hidden.parquet")
+        try:
+            result = engine.sql("SELECT id FROM union_data ORDER BY id")
+        finally:
+            hidden.rename(selected)
+        for _ in range(2):
+            assert result.to_arrow_table().to_pylist() == [{"id": 1}, {"id": 2}, {"id": 3}]
+
+
 @pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
 def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
     import pyarrow.csv as csv
