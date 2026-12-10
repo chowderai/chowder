@@ -1671,67 +1671,6 @@ def test_sql_streams_unfiltered_union_dataset_with_exact_files(tmp_path) -> None
             assert result.to_arrow_table().to_pylist() == [{"id": 1}, {"id": 2}, {"id": 3}]
 
 
-def test_sql_streams_scanner_with_caller_projection_and_filter(tmp_path) -> None:
-    import pyarrow.dataset as ds
-    import pyarrow.parquet as pq
-
-    path = tmp_path / "data.parquet"
-    pq.write_table(pa.table({"id": [1, 2, 3], "label": ["a", "b", "c"]}), path)
-    scanner = ds.dataset(path).scanner(  # noqa: F841 - captured by SQL
-        columns={"label": ds.field("label"), "key": ds.field("id") + 10},
-        filter=ds.field("id") > 1,
-    )
-    hidden = path.rename(tmp_path / "hidden.parquet")
-    with chowder.Engine() as engine:
-        result = engine.sql("SELECT key FROM scanner WHERE label != 'c'")
-        hidden.rename(path)
-        for _ in range(2):
-            assert result.to_arrow_table().to_pylist() == [{"key": 12}]
-        count = engine.sql("SELECT count(*) AS n FROM scanner")
-        assert count.to_arrow_table().to_pylist() == [{"n": 2}]
-
-
-@pytest.mark.parametrize(
-    "use_threads",
-    [
-        pytest.param(True, id="threaded"),
-        pytest.param(
-            False,
-            id="single-threaded",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="PyArrow drains the single-threaded scanner during early scan cleanup (#83)",
-            ),
-        ),
-    ],
-)
-def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> None:
-    import pyarrow.dataset as ds
-
-    schema = pa.schema({"id": pa.int64()})
-    pulled = []
-
-    batch_count = 10_000
-
-    def batches():
-        for i in range(batch_count):
-            pulled.append(i)
-            yield pa.record_batch({"id": [i]}, schema=schema)
-
-    scanner = ds.Scanner.from_batches(  # noqa: F841 - captured by SQL
-        batches(), schema=schema, use_threads=use_threads, batch_readahead=0
-    )
-    with chowder.Engine() as engine:
-        result = engine.sql("SELECT id FROM scanner LIMIT 1")
-        assert pulled == []
-        assert result.to_arrow_table().to_pylist() == [{"id": 0}]
-        assert 0 < len(pulled) < batch_count
-
-        with pytest.raises(chowder.SQLExecutionError, match=r"one-shot PyArrow Scanner.*already"):
-            result.to_arrow_table()
-
-
 @pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
 def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
     import pyarrow.csv as csv

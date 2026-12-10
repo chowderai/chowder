@@ -36,7 +36,6 @@ from chowder.engine._native_scan import (
     _is_pyarrow_dataset,
     _native_file_spec,
     _pyarrow_dataset_provider,
-    _pyarrow_scanner_provider,
     _to_arrow_table,
 )
 from chowder.engine._relation import Relation, SqlResult, StatementResult, _ResultBase
@@ -1373,14 +1372,8 @@ class Engine:
         datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
         A ``FileSystemDataset`` streams through PyArrow when ineligible for the native reader.
-        Unions, filtered datasets, and caller-built scanners stream through PyArrow with their
-        original scan options.
-        Other inputs are materialized as Arrow tables."""
-        import pyarrow.dataset as ds
-
-        if isinstance(dataset, ds.Scanner):
-            self._session.register_table(name, _pyarrow_scanner_provider(name, dataset))
-            return
+        Unions and filtered datasets stream through PyArrow with their original scan options.
+        Other inputs, including caller-built scanners, are materialized as Arrow tables."""
         # A Dataset's own filter is part of the input. Scan the original object
         # before considering file-only registration.
         if _dataset_has_scan_options(dataset):
@@ -1388,6 +1381,8 @@ class Engine:
             return
         spec = _native_file_spec(dataset)
         if spec is None:
+            import pyarrow.dataset as ds
+
             if isinstance(dataset, (ds.FileSystemDataset, ds.UnionDataset)):
                 self._session.register_table(name, _pyarrow_dataset_provider(dataset))
             else:
