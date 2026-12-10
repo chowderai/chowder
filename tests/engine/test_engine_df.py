@@ -1652,6 +1652,50 @@ def test_sql_autocaptured_reader_is_one_shot_not_silently_empty() -> None:
             engine.sql("SELECT count(*) AS n FROM r a JOIN r b ON a.id = b.id").to_arrow_table()
 
 
+def test_sql_streams_scanner_with_caller_projection_and_filter(tmp_path) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"id": [1, 2, 3], "label": ["a", "b", "c"]}), path)
+    scanner = ds.dataset(path).scanner(  # noqa: F841 - captured by SQL
+        columns={"label": ds.field("label"), "key": ds.field("id") + 10},
+        filter=ds.field("id") > 1,
+    )
+    hidden = path.rename(tmp_path / "hidden.parquet")
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT key FROM scanner WHERE label != 'c'")
+        hidden.rename(path)
+        for _ in range(2):
+            assert result.to_arrow_table().to_pylist() == [{"key": 12}]
+        count = engine.sql("SELECT count(*) AS n FROM scanner")
+        assert count.to_arrow_table().to_pylist() == [{"n": 2}]
+
+
+def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse() -> None:
+    import pyarrow.dataset as ds
+
+    schema = pa.schema({"id": pa.int64()})
+    pulled = []
+
+    def batches():
+        for i in range(2000):
+            pulled.append(i)
+            yield pa.record_batch({"id": [i]}, schema=schema)
+
+    scanner = ds.Scanner.from_batches(  # noqa: F841 - captured by SQL
+        batches(), schema=schema, batch_readahead=0
+    )
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT id FROM scanner LIMIT 1")
+        assert pulled == []
+        assert result.to_arrow_table().to_pylist() == [{"id": 0}]
+        assert 0 < len(pulled) < 2000
+
+        with pytest.raises(chowder.SQLExecutionError, match=r"one-shot PyArrow Scanner.*already"):
+            result.to_arrow_table()
+
+
 @pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
 def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
     import pyarrow.csv as csv
