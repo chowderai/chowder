@@ -1371,12 +1371,9 @@ class Engine:
         datasets use their explicit file list with the native reader, including Hive-partitioned
         datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
-        Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
-        table, except partitioned file datasets that PyArrow can stream directly.
-        A pre-built Scanner may already contain projection/filter pushdown;
-        Chowder does not reconstruct a native file scan for this fallback.
-
-        Filtered datasets stream through their original PyArrow dataset to preserve the filter."""
+        File-backed datasets that the native reader cannot represent stream through PyArrow.
+        Filtered datasets also use PyArrow to preserve their original filters. Other inputs,
+        including caller-built scanners, are materialized as Arrow tables."""
         # A Dataset's own filter is part of the input. Scan the original object
         # before considering file-only registration.
         if _dataset_has_scan_options(dataset):
@@ -1386,19 +1383,10 @@ class Engine:
         if spec is None:
             import pyarrow.dataset as ds
 
-            partitioning = (
-                dataset.partitioning if isinstance(dataset, ds.FileSystemDataset) else None
-            )
-            if partitioning is None or not len(partitioning.schema):
+            if isinstance(dataset, ds.FileSystemDataset):
+                self._session.register_table(name, _pyarrow_dataset_provider(dataset))
+            else:
                 self._register_named(name, dataset.to_table())
-                return
-
-            from chowder._native import PyGenProvider
-
-            def scan(hints: Any) -> Any:
-                yield from dataset.scanner(columns=hints.columns).to_batches()
-
-            self._session.register_table(name, PyGenProvider(dataset.schema, scan))
             return
         paths, scheme, fmt, file_schema, partition_values = spec
         if scheme is not None:
