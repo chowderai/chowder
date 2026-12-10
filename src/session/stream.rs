@@ -118,7 +118,9 @@ impl BlockingStreamReader {
                 };
                 match started {
                     Ok(stream) => {
-                        self.state = PhysicalStreamState::Running(stream);
+                        self.state = PhysicalStreamState::Running(
+                            crate::execution_boundary::catch_panics(stream),
+                        );
                         Ok(true)
                     }
                     Err(error) => {

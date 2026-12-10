@@ -33,13 +33,16 @@ _FIELD_NOT_FOUND = re.compile(
 )
 
 
-_TASK_PANIC = re.compile(r"\btask \d+ panicked\b|\bpanicked at\b")
+_TASK_PANIC = re.compile(
+    r"\btask \d+ panicked\b|\bpanicked at\b|\bexecution panicked with message\b"
+)
 
 
 def is_panic(error: BaseException) -> bool:
     """A native panic: a ``PanicException`` (a ``BaseException``, not an ``Exception``) on the
-    calling thread, or one inside an execution task that comes back as an ordinary error
-    ("task 12 panicked with message ...")."""
+    calling thread, or one that comes back as an ordinary error: inside an execution task
+    ("task 12 panicked with message ...") or caught at the query's root stream ("query execution
+    panicked with message ...")."""
     return type(error).__name__ == "PanicException" or bool(_TASK_PANIC.search(str(error)))
 
 

@@ -1,31 +1,49 @@
 //! Late physical placement of blocking boundaries. Unknown extension operators
 //! and expressions are conservative; names and incremental emission are not
 //! evidence of nonblocking execution.
+//!
+//! DataFusion's own operators and functions are known to finish each poll with
+//! in-memory Arrow work or async object-store I/O, so a subtree built only from
+//! them runs exactly as stock DataFusion plans it. Boundaries go around Python
+//! sources, Chowder UDFs and operators, and anything not recognized by type.
 
+use std::any::{Any, TypeId};
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use datafusion::common::{Result, Statistics};
 use datafusion::config::ConfigOptions;
 use datafusion::datasource::memory::{DataSourceExec, MemorySourceConfig};
+use datafusion::datasource::physical_plan::{
+    ArrowSource, CsvSource, FileScanConfig, JsonSource, ParquetSource,
+};
 use datafusion::execution::TaskContext;
 use datafusion::physical_expr::expressions::{
-    BinaryExpr, CaseExpr, CastExpr, Column, InListExpr, IsNotNullExpr, IsNullExpr, Literal,
-    NegativeExpr, NotExpr, TryCastExpr,
+    BinaryExpr, CaseExpr, CastExpr, Column, InListExpr, IsNotNullExpr, IsNullExpr, LikeExpr,
+    Literal, NegativeExpr, NoOp, NotExpr, TryCastExpr, UnKnownColumn,
 };
 use datafusion::physical_expr::{PhysicalExpr, ScalarFunctionExpr};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::aggregates::AggregateExec;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::coop::CooperativeExec;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::execution_plan::CardinalityEffect;
 use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::joins::{
+    utils::JoinFilter, CrossJoinExec, HashJoinExec, NestedLoopJoinExec, SortMergeJoinExec,
+};
 use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
 use datafusion::physical_plan::placeholder_row::PlaceholderRowExec;
 use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::repartition::RepartitionExec;
+use datafusion::physical_plan::sorts::sort::SortExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+    SendableRecordBatchStream,
 };
 
 /// Native structural expressions perform finite in-memory Arrow work. All
@@ -54,7 +72,125 @@ pub(crate) fn nonblocking_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     native && expr.children().iter().all(|child| nonblocking_expr(child))
 }
 
+/// DataFusion's default scalar, nested and aggregate functions, by implementation type. A UDF
+/// registered under a built-in's name has a different type, so it is never mistaken for one.
+fn builtin_function_types() -> &'static HashSet<TypeId> {
+    static TYPES: OnceLock<HashSet<TypeId>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        let scalar = datafusion::functions::all_default_functions()
+            .into_iter()
+            .chain(datafusion::functions_nested::all_default_nested_functions())
+            .map(|f| (f.inner().as_ref() as &dyn Any).type_id());
+        let aggregate = datafusion::functions_aggregate::all_default_aggregate_functions()
+            .into_iter()
+            .map(|f| (f.inner().as_ref() as &dyn Any).type_id());
+        scalar.chain(aggregate).collect()
+    })
+}
+
+/// A DataFusion expression whose evaluation is finite in-memory Arrow work: a native expression
+/// node or a built-in function, with every child the same. Chowder UDFs (AI, tokenizer,
+/// similarity), Python callbacks and unrecognized expression types are not native.
+fn native_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    let known = match expr.downcast_ref::<ScalarFunctionExpr>() {
+        Some(call) => {
+            builtin_function_types().contains(&(call.fun().inner().as_ref() as &dyn Any).type_id())
+        }
+        None => {
+            expr.is::<Column>()
+                || expr.is::<Literal>()
+                || expr.is::<BinaryExpr>()
+                || expr.is::<CastExpr>()
+                || expr.is::<TryCastExpr>()
+                || expr.is::<CaseExpr>()
+                || expr.is::<IsNullExpr>()
+                || expr.is::<IsNotNullExpr>()
+                || expr.is::<NotExpr>()
+                || expr.is::<NegativeExpr>()
+                || expr.is::<InListExpr>()
+                || expr.is::<LikeExpr>()
+                || expr.is::<NoOp>()
+                || expr.is::<UnKnownColumn>()
+        }
+    };
+    known && expr.children().iter().all(|child| native_expr(child))
+}
+
+fn native_join_filter(filter: Option<&JoinFilter>) -> bool {
+    filter.is_none_or(|filter| native_expr(filter.expression()))
+}
+
+/// A DataFusion built-in operator whose every expression is native. Its own polls do no blocking
+/// work; a child that may block gets its own boundary. Operators not listed here (window
+/// functions, unnest, Chowder's sources and operators) keep the conservative boundary.
+fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
+        let source = scan.data_source();
+        return source.is::<MemorySourceConfig>()
+            || source
+                .downcast_ref::<FileScanConfig>()
+                .is_some_and(|config| {
+                    let file = config.file_source();
+                    file.is::<ParquetSource>()
+                        || file.is::<CsvSource>()
+                        || file.is::<JsonSource>()
+                        || file.is::<ArrowSource>()
+                });
+    }
+    if let Some(project) = plan.downcast_ref::<ProjectionExec>() {
+        return project.expr().iter().all(|expr| native_expr(&expr.expr));
+    }
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        return native_expr(filter.predicate());
+    }
+    if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        let group = aggregate.group_expr();
+        return group.expr().iter().all(|(expr, _)| native_expr(expr))
+            && group.null_expr().iter().all(|(expr, _)| native_expr(expr))
+            && aggregate.aggr_expr().iter().all(|call| {
+                builtin_function_types()
+                    .contains(&(call.fun().inner().as_ref() as &dyn Any).type_id())
+                    && call.expressions().iter().all(native_expr)
+                    && call.order_bys().iter().all(|sort| native_expr(&sort.expr))
+            })
+            && aggregate.filter_expr().iter().flatten().all(native_expr);
+    }
+    if let Some(sort) = plan.downcast_ref::<SortExec>() {
+        return sort.expr().iter().all(|sort| native_expr(&sort.expr));
+    }
+    if let Some(merge) = plan.downcast_ref::<SortPreservingMergeExec>() {
+        return merge.expr().iter().all(|sort| native_expr(&sort.expr));
+    }
+    if let Some(repartition) = plan.downcast_ref::<RepartitionExec>() {
+        return match repartition.partitioning() {
+            Partitioning::Hash(exprs, _) => exprs.iter().all(native_expr),
+            _ => true,
+        };
+    }
+    if let Some(join) = plan.downcast_ref::<HashJoinExec>() {
+        return join
+            .on()
+            .iter()
+            .all(|(left, right)| native_expr(left) && native_expr(right))
+            && native_join_filter(join.filter());
+    }
+    if let Some(join) = plan.downcast_ref::<SortMergeJoinExec>() {
+        return join
+            .on()
+            .iter()
+            .all(|(left, right)| native_expr(left) && native_expr(right))
+            && native_join_filter(join.filter().as_ref());
+    }
+    if let Some(join) = plan.downcast_ref::<NestedLoopJoinExec>() {
+        return native_join_filter(join.filter());
+    }
+    plan.is::<CrossJoinExec>()
+}
+
 fn nonblocking_node(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if native_operator(plan) {
+        return true;
+    }
     if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
         return scan.data_source().is::<MemorySourceConfig>();
     }
@@ -249,6 +385,107 @@ mod tests {
         let boundary = rewritten.downcast_ref::<BlockingExec>().unwrap();
         assert!(boundary.input.is::<ProjectionExec>());
         assert!(boundary.input.children()[0].is::<Unknown>());
+    }
+
+    fn optimize(plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+        NonblockingExecutionRule
+            .optimize(plan, &ConfigOptions::default())
+            .unwrap()
+    }
+
+    fn aggregate_count(input: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+        use datafusion::physical_expr::aggregate::AggregateExprBuilder;
+        use datafusion::physical_plan::aggregates::{AggregateMode, PhysicalGroupBy};
+        let schema = input.schema();
+        let count = AggregateExprBuilder::new(
+            datafusion::functions_aggregate::count::count_udaf(),
+            vec![Arc::new(Column::new("n", 0)) as Arc<dyn PhysicalExpr>],
+        )
+        .schema(schema.clone())
+        .alias("c")
+        .build()
+        .unwrap();
+        Arc::new(
+            AggregateExec::try_new(
+                AggregateMode::Single,
+                PhysicalGroupBy::new_single(vec![(
+                    Arc::new(Column::new("n", 0)) as Arc<dyn PhysicalExpr>,
+                    "n".to_owned(),
+                )]),
+                vec![Arc::new(count)],
+                vec![None],
+                input,
+                schema,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn builtin_functions_and_operators_stay_inline() {
+        use datafusion::arrow::datatypes::DataType;
+        let input = memory();
+        let abs: Arc<dyn PhysicalExpr> = Arc::new(
+            ScalarFunctionExpr::try_new(
+                datafusion::functions::math::abs(),
+                vec![Arc::new(Column::new("n", 0))],
+                input.schema().as_ref(),
+                Arc::new(ConfigOptions::default()),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            abs.data_type(input.schema().as_ref()).unwrap(),
+            DataType::Int32
+        );
+        assert!(native_expr(&abs));
+        let project: Arc<dyn ExecutionPlan> =
+            Arc::new(ProjectionExec::try_new(vec![(abs, "n".to_owned())], input).unwrap());
+        let rewritten = optimize(aggregate_count(project));
+        assert!(rewritten.is::<AggregateExec>());
+        assert!(rewritten.children()[0].is::<ProjectionExec>());
+        assert!(rewritten.children()[0].children()[0].is::<DataSourceExec>());
+    }
+
+    #[test]
+    fn udf_with_a_builtin_name_is_not_native() {
+        use datafusion::arrow::datatypes::DataType;
+        use datafusion::logical_expr::{create_udf, Volatility};
+        let input = memory();
+        let udf = create_udf(
+            "abs",
+            vec![DataType::Int32],
+            DataType::Int32,
+            Volatility::Immutable,
+            Arc::new(|args| Ok(args[0].clone())),
+        );
+        let expr: Arc<dyn PhysicalExpr> = Arc::new(
+            ScalarFunctionExpr::try_new(
+                Arc::new(udf),
+                vec![Arc::new(Column::new("n", 0))],
+                input.schema().as_ref(),
+                Arc::new(ConfigOptions::default()),
+            )
+            .unwrap(),
+        );
+        assert!(!native_expr(&expr));
+        let project: Arc<dyn ExecutionPlan> =
+            Arc::new(ProjectionExec::try_new(vec![(expr, "n".to_owned())], input).unwrap());
+        assert!(optimize(project).is::<BlockingExec>());
+    }
+
+    #[test]
+    fn native_operator_over_unknown_source_isolates_only_the_source() {
+        let input: Arc<dyn ExecutionPlan> = Arc::new(Unknown {
+            input: memory(),
+            calls: Arc::new(AtomicUsize::new(0)),
+        });
+        let rewritten = optimize(aggregate_count(input));
+        assert!(rewritten.is::<AggregateExec>());
+        let boundary = rewritten.children()[0]
+            .downcast_ref::<BlockingExec>()
+            .unwrap();
+        assert!(boundary.input.is::<Unknown>());
     }
 
     #[tokio::test]

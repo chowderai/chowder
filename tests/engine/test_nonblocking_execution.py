@@ -280,3 +280,36 @@ def test_reclaiming_scalar_query_unblocks_queued_query(tmp_path, monkeypatch):
                     event.set()
                 for reader in readers.values():
                     reader.close()
+
+
+def _physical_plan(engine, sql: str) -> str:
+    return engine.sql(f"EXPLAIN {sql}").to_arrow_table().column("plan")[-1].as_py()
+
+
+def test_plain_sql_runs_without_blocking_boundaries(tmp_path):
+    """DataFusion's own operators and functions keep stock execution: no per-poll worker hop."""
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"k": [1, 2, 1], "s": ["a", "b", "c"]}), tmp_path / "t.parquet")
+    with chowder.Engine(progress=False) as engine:
+        plan = _physical_plan(
+            engine,
+            f"SELECT lower(s) AS s, count(*) FROM read_parquet('{tmp_path}/*.parquet') "
+            "WHERE s LIKE '%a%' GROUP BY lower(s) ORDER BY 2 DESC",
+        )
+    assert "AggregateExec" in plan and "DataSourceExec" in plan
+    assert "BlockingExec" not in plan, plan
+
+
+def test_python_source_keeps_its_boundary_under_native_operators():
+    """A Python factory may block in a poll; only it is isolated, not the aggregate above it."""
+    batch = pa.record_batch({"k": [1, 2, 1]})
+    with chowder.Engine(progress=False) as engine:
+        engine._session.register_table(
+            "src", PyGenProvider(batch.schema, lambda hints: iter([batch]))
+        )
+        plan = _physical_plan(engine, "SELECT k, count(*) FROM src GROUP BY k")
+    lines = [line.strip() for line in plan.splitlines()]
+    boundary = next(i for i, line in enumerate(lines) if line.startswith("BlockingExec"))
+    assert lines[boundary + 1].startswith("PyGenExec"), plan
+    assert not any(line.startswith("BlockingExec") for line in lines[:boundary]), plan

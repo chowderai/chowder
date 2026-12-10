@@ -20,6 +20,35 @@ use futures::{Future, Stream, TryStreamExt};
 mod plan;
 pub(crate) use plan::{nonblocking_expr, NonblockingExecutionRule};
 
+/// The panic's own message, when its payload is a string.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload")
+}
+
+/// A panic while polling a query's root stream becomes that stream's final error. Operators that
+/// run inline (DataFusion built-ins outside any blocking boundary) and panics DataFusion re-raises
+/// from its own tasks reach the caller as an ordinary execution error, never as an unwind through
+/// the Python boundary.
+pub(crate) fn catch_panics(input: SendableRecordBatchStream) -> SendableRecordBatchStream {
+    use futures::StreamExt;
+
+    let schema = input.schema();
+    let caught = std::panic::AssertUnwindSafe(input)
+        .catch_unwind()
+        .map(|item| match item {
+            Ok(item) => item,
+            Err(payload) => Err(exec_datafusion_err!(
+                "query execution panicked with message \"{}\"",
+                panic_message(payload.as_ref())
+            )),
+        });
+    Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, caught))
+}
+
 /// Async plan tasks may run on a different thread from the Python query bridge.
 /// Recover their authority from TaskContext and install it only while polling.
 pub(crate) fn scope_stream(
@@ -298,6 +327,31 @@ mod tests {
 
     fn batch() -> RecordBatch {
         RecordBatch::try_from_iter(vec![("n", Arc::new(Int32Array::from(vec![1])) as _)]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn root_stream_panic_becomes_a_final_execution_error() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let input: SendableRecordBatchStream = Box::pin(RecordBatchStreamAdapter::new(
+            batch().schema(),
+            futures::stream::poll_fn(move |_| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    std::task::Poll::Ready(Some(Ok(batch())))
+                } else {
+                    panic!("list array")
+                }
+            }),
+        ));
+        let mut stream = catch_panics(input);
+        assert_eq!(stream.next().await.unwrap().unwrap().num_rows(), 1);
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains(r#"panicked with message "list array""#),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
