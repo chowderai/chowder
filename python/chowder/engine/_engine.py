@@ -1372,7 +1372,8 @@ class Engine:
         datasets and curated subsets. The native reader supports projection, predicate pushdown,
         streaming, and partition pruning.
         A ``FileSystemDataset`` streams through PyArrow when ineligible for the native reader.
-        Unions and filtered datasets stream through PyArrow with their original scan options.
+        Unions and filtered datasets stream through PyArrow, preserving filters on the registered
+        dataset.
         Other inputs, including caller-built scanners, are materialized as Arrow tables."""
         # A Dataset's own filter is part of the input. Scan the original object
         # before considering file-only registration.
