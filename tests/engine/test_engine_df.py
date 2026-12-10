@@ -1778,12 +1778,15 @@ def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
 
+    # A folder of its own: tmp_path also holds the test's result cache.
+    folder = tmp_path / "data"
+    folder.mkdir()
     pq.write_table(
         pa.table({"x": list(range(6)), "y": ["a"] * 6, "z": [i * 10 for i in range(6)]}),
-        str(tmp_path / "a.parquet"),
+        str(folder / "a.parquet"),
     )
     with chowder.Engine() as engine:
-        engine._register_dataset("parts", ds.dataset(str(tmp_path)))
+        engine._register_dataset("parts", ds.dataset(str(folder)))
         plan = engine._session.physical_plan_string("SELECT z FROM parts WHERE x > 4")
     assert "file_type=parquet" in plan
     assert "predicate=x@0 > 4" in plan

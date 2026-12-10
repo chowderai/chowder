@@ -13,9 +13,13 @@ use datafusion::arrow::array::BooleanArray;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::stats::Precision;
+use datafusion::common::Statistics;
 use datafusion::common::{plan_err, project_schema, DFSchema, Result, ScalarValue};
+use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::{helpers::expr_applicable_for_cols, ListingTableUrl};
+use datafusion::datasource::physical_plan::parquet::metadata::DFParquetMetadata;
 use datafusion::datasource::physical_plan::parquet::{
     CachedParquetFileReaderFactory, ParquetFileReaderFactory,
 };
@@ -30,6 +34,7 @@ use datafusion::logical_expr::{Expr, TableProviderFilterPushDown};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
+use datafusion_datasource::compute_all_files_statistics;
 use datafusion_datasource::file_groups::FileGroup;
 use datafusion_datasource::file_scan_config::FileScanConfigBuilder;
 use datafusion_datasource::source::DataSourceExec;
@@ -65,6 +70,90 @@ impl TabularTable {
     }
 }
 
+impl TabularTable {
+    /// Attach each Parquet file's footer statistics, as DataFusion's `ListingTable` does, so the
+    /// optimizer can answer `count(*)`, `min` and `max` from metadata and prune files. Other
+    /// formats report no statistics.
+    ///
+    /// Footers come from the session's footer cache, which DataFusion validates by size and
+    /// modification time. When the store reports a version or strong ETag, the cache entry
+    /// must match it too and the footer is read from that version, so a rewritten object never
+    /// answers from its predecessor's footer. Statistics are computed per scan against this
+    /// table's schema. A footer that cannot be read leaves that file's statistics unknown.
+    ///
+    /// Like `ListingTable`, an unfiltered scan with a `limit` stops reading footers once the
+    /// files read so far hold more rows than the limit, and scans only those files. The
+    /// returned flag is set when files were left out, so the totals are no longer exact.
+    async fn with_file_statistics(
+        &self,
+        state: &dyn Session,
+        files: Vec<ObjectMeta>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<PartitionedFile>, bool)> {
+        let Some(parquet) = self.format.downcast_ref::<ParquetFormat>() else {
+            return Ok((
+                files.into_iter().map(PartitionedFile::from).collect(),
+                false,
+            ));
+        };
+        let store = state
+            .runtime_env()
+            .object_store(self.source.url.object_store())?;
+        let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
+        let (store, footers) = (&store, &footers);
+        let total = files.len();
+        let mut files = stream::iter(files)
+            .map(|meta| async move {
+                let identity = strong_object_identity(&meta);
+                let (store, footers): (Arc<dyn ObjectStore>, Arc<dyn FileMetadataCache>) =
+                    match identity {
+                        Some(identity) => (
+                            version_pinned_store(Arc::clone(store), meta.clone()),
+                            Arc::new(VersionCheckedMetadata {
+                                inner: Arc::clone(footers),
+                                identity: Some(identity),
+                            }),
+                        ),
+                        None => (Arc::clone(store), Arc::clone(footers)),
+                    };
+                let statistics = DFParquetMetadata::new(store.as_ref(), &meta)
+                    .with_metadata_size_hint(parquet.metadata_size_hint())
+                    .with_file_metadata_cache(Some(footers))
+                    .fetch_metadata()
+                    .await
+                    .and_then(|footer| {
+                        DFParquetMetadata::statistics_from_parquet_metadata(&footer, &self.schema)
+                    })
+                    .unwrap_or_else(|_| Statistics::new_unknown(&self.schema));
+                PartitionedFile::from(meta).with_statistics(Arc::new(statistics))
+            })
+            .buffered(
+                state
+                    .config_options()
+                    .execution
+                    .meta_fetch_concurrency
+                    .max(1),
+            );
+        let mut selected = Vec::with_capacity(total);
+        let mut rows = Precision::Absent;
+        while let Some(file) = files.next().await {
+            if let Some(statistics) = &file.statistics {
+                rows = if selected.is_empty() {
+                    statistics.num_rows
+                } else {
+                    rows.add(&statistics.num_rows)
+                };
+            }
+            selected.push(file);
+            if matches!((limit, rows), (Some(limit), Precision::Exact(rows)) if rows > limit) {
+                break;
+            }
+        }
+        let truncated = selected.len() < total;
+        Ok((selected, truncated))
+    }
+}
+
 #[async_trait]
 impl TableProvider for TabularTable {
     fn schema(&self) -> SchemaRef {
@@ -79,7 +168,7 @@ impl TableProvider for TabularTable {
         &self,
         state: &dyn Session,
         projection: Option<&Vec<usize>>,
-        _filters: &[Expr],
+        filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let files = self
@@ -93,13 +182,30 @@ impl TableProvider for TabularTable {
                 projection,
             )?)));
         }
-        let groups = FileGroup::new(files.into_iter().map(PartitionedFile::from).collect())
-            .split_files(self.target_partitions);
+        let collect_stats = state.config_options().execution.collect_statistics;
+        // A limit bounds the files to read only when no filter can discard their rows.
+        let statistics_limit = limit.filter(|_| filters.is_empty());
+        let (files, inexact) = if collect_stats {
+            self.with_file_statistics(state, files, statistics_limit)
+                .await?
+        } else {
+            (
+                files.into_iter().map(PartitionedFile::from).collect(),
+                false,
+            )
+        };
+        let (groups, statistics) = compute_all_files_statistics(
+            FileGroup::new(files).split_files(self.target_partitions),
+            Arc::clone(&self.schema),
+            collect_stats,
+            inexact,
+        )?;
         let source = self
             .format
             .file_source(TableSchema::new(Arc::clone(&self.schema), vec![]));
         let config = FileScanConfigBuilder::new(self.source.url.object_store(), source)
             .with_file_groups(groups)
+            .with_statistics(statistics)
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();

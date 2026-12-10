@@ -321,3 +321,67 @@ def test_large_csv_directory_executes(tmp_path: Path) -> None:
         check=True,
         timeout=90,
     )
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_statistics_answers_follow_file_rewrites(
+    tmp_path: Path, request: pytest.FixtureRequest, remote: bool
+) -> None:
+    """``count``/``min``/``max`` answered from footer statistics see each rewrite.
+
+    The rewrite keeps the file's size, and in S3 usually its second-granularity modification
+    time, so only the object's ETag tells the two versions apart.
+    """
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    path = tmp_path / "data.parquet"
+    source = "s3://docs/data/data.parquet" if remote else str(path)
+
+    def replace(values: list[int]) -> None:
+        _write(path, "parquet", values)
+        if client is not None:
+            client.put_object(Bucket="docs", Key="data/data.parquet", Body=path.read_bytes())
+
+    sql = f"SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{source}')"
+    replace([1, 2, 3])
+    with chowder.Engine() as engine:
+        plan = engine.sql(f"EXPLAIN {sql}").to_arrow_table().column("plan")[-1].as_py()
+        assert "DataSourceExec" not in plan, plan
+        saved = engine.sql(sql)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        replace([4, 5, 6])
+        expected = [{"n": 3, "lo": 4, "hi": 6}]
+        assert saved.to_arrow_table().to_pylist() == expected
+        assert engine.sql(sql).to_arrow_table().to_pylist() == expected
+        replace([7])
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 1, "lo": 7, "hi": 7}]
+
+
+def test_float_bounds_with_nan_are_not_answered_from_statistics(tmp_path: Path) -> None:
+    """Parquet footers omit NaN, which orders above every number in DataFusion's MAX."""
+    pq.write_table(pa.table({"x": [1.0, float("nan"), -2.0]}), tmp_path / "data.parquet")
+    with chowder.Engine() as engine:
+        row = (
+            engine.sql(f"SELECT max(x) AS hi, min(x) AS lo FROM read_parquet('{tmp_path}/')")
+            .to_arrow_table()
+            .to_pylist()[0]
+        )
+    assert row["lo"] == -2.0
+    assert row["hi"] != row["hi"], row  # NaN
+
+
+def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> None:
+    """As in DataFusion's listing tables, statistics collection stops once the limit is covered."""
+    for index in range(64):
+        _write(tmp_path / f"part-{index:02}.parquet", "parquet", [index] * 10)
+    with chowder.Engine() as engine:
+        plan = (
+            engine.sql(f"EXPLAIN SELECT v FROM read_parquet('{tmp_path}/') LIMIT 5")
+            .to_arrow_table()
+            .column("plan")[-1]
+            .as_py()
+        )
+        assert plan.count(".parquet") == 1, plan
+        rows = engine.sql(f"SELECT v FROM read_parquet('{tmp_path}/') LIMIT 5").to_arrow_table()
+        assert rows.num_rows == 5
+        total = engine.sql(f"SELECT count(*) AS n FROM read_parquet('{tmp_path}/')")
+        assert total.to_arrow_table().to_pylist() == [{"n": 640}]

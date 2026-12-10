@@ -1407,7 +1407,12 @@ mod tabular_directory_metadata_tests {
         }
 
         for kind in ["csv", "json", "parquet"] {
-            let ctx = SessionContext::new();
+            // These objects have no footers. This test counts listings and HEADs; footer
+            // statistics, read with GETs as DataFusion's own listing tables do, are covered
+            // in tests/engine/test_tabular_freshness.py.
+            let ctx = SessionContext::new_with_config(
+                datafusion::prelude::SessionConfig::new().with_collect_statistics(false),
+            );
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
                 .map(|index| ObjectMeta {
