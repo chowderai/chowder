@@ -193,14 +193,14 @@ def _exports_zero_copy(obj: Any) -> bool:
 
 # pyarrow ``FileSystem.type_name`` → object-store URL scheme. pyarrow names the GCS
 # backend ``gcs`` and the Azure backend ``abfs``; object_store registers them under
-# ``gs``/``az``. A backend absent here (or ``local``) isn't routed natively → materialize.
+# ``gs``/``az``. Other remote backends use the original PyArrow filesystem.
 _REMOTE_SCHEMES = {"s3": "s3", "gcs": "gs", "abfs": "az"}
 
 
 def _remote_scheme(dataset: Any) -> str | None:
     """The object-store URL scheme (``s3``/``gs``/``az``) for a remote-backed pyarrow
     dataset, or ``None`` if it's on the local filesystem (routed via local paths) or a
-    remote backend chowder can't push down to (materialized via pyarrow)."""
+    remote backend Chowder scans through PyArrow."""
     type_name = getattr(getattr(dataset, "filesystem", None), "type_name", None)
     if not isinstance(type_name, str) or type_name == "local":
         return None
@@ -225,9 +225,8 @@ def _csv_is_native_safe(fmt: Any) -> bool:
     first row is the header. The native reader has no way to honor anything else, so a
     non-default CSV (a TSV/semicolon/pipe file, a headerless one, custom column names,
     skipped rows) taking the native path would be SILENTLY mis-parsed — wrong values,
-    no error. For those we return False so the dataset materializes via pyarrow, which
-    does honor the options. Conservative: any uncertainty (option-shape drift) → False
-    (materialize), the existing 'when in doubt, materialize' policy."""
+    no error. Return False for custom options or unfamiliar option layouts so the
+    original PyArrow dataset handles parsing."""
     try:
         po = fmt.parse_options
         if po.delimiter != "," or po.quote_char != '"' or po.escape_char not in (False, None):
@@ -244,15 +243,14 @@ def _csv_is_native_safe(fmt: Any) -> bool:
                 return False
         return True
     except AttributeError:
-        return False  # pyarrow option-shape drift → be safe, materialize
+        return False  # PyArrow option layout changed.
 
 
 def _dataset_format(dataset: Any) -> str | None:
     """The native-reader name for a pyarrow FileSystemDataset's format
     (``parquet`` / ``csv`` / ``json`` / ``arrow``), or ``None`` if DataFusion has no native
-    reader for it (e.g. ORC) — those materialize. A CSV whose parse/read options differ
-    from DataFusion's defaults also returns ``None`` (materialize), so it isn't silently
-    mis-parsed by the comma+header native reader."""
+    reader for it (e.g. ORC). A CSV whose parse/read options differ from DataFusion's
+    defaults also returns ``None`` so PyArrow can honor the dataset's options."""
     ds = sys.modules.get("pyarrow.dataset")
     if ds is None or not isinstance(dataset, ds.FileSystemDataset):
         return None

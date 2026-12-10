@@ -1652,6 +1652,83 @@ def test_sql_autocaptured_reader_is_one_shot_not_silently_empty() -> None:
             engine.sql("SELECT count(*) AS n FROM r a JOIN r b ON a.id = b.id").to_arrow_table()
 
 
+@pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
+def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
+    import pyarrow.csv as csv
+    import pyarrow.dataset as ds
+    import pyarrow.fs as fs
+
+    path = tmp_path / "data"
+    schema = pa.schema({"id": pa.int64(), "label": pa.string()})
+    if format_name == "custom-csv":
+        path.write_text("id|label\n" + "".join(f"{i}|label-{i}\n" for i in range(100)))
+        file_format = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="|"))
+    else:
+        orc = pytest.importorskip("pyarrow.orc")
+        orc.write_table(
+            pa.table({"id": list(range(100)), "label": [f"label-{i}" for i in range(100)]}),
+            path,
+        )
+        file_format = ds.OrcFileFormat()
+
+    batches_pulled = []
+
+    class ObservedScanner:
+        def __init__(self, scanner):
+            self.scanner = scanner
+
+        def to_batches(self):
+            for batch in self.scanner.to_batches():
+                batches_pulled.append(batch.num_rows)
+                yield batch
+
+    class ObservedDataset(ds.FileSystemDataset):
+        def to_table(self, **kwargs):
+            pytest.fail("Registration materialized the file-backed dataset")
+
+        def scanner(self, **kwargs):
+            return ObservedScanner(super().scanner(batch_size=1, **kwargs))
+
+    filesystem = fs.LocalFileSystem()
+    fragment = file_format.make_fragment(str(path), filesystem=filesystem)
+    dataset = ObservedDataset([fragment], schema, file_format, filesystem)
+    with chowder.Engine() as engine:
+        engine._register_dataset("fallback", dataset)
+        query = engine.sql("SELECT label FROM fallback LIMIT 1")
+        assert batches_pulled == []
+        for _ in range(2):
+            assert query.to_arrow_table().to_pylist() == [{"label": "label-0"}]
+        assert 0 < sum(batches_pulled) < 100
+
+
+def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path) -> None:
+    import pyarrow.csv as csv
+    import pyarrow.dataset as ds
+
+    paths = []
+    for year in (2023, 2024):
+        folder = tmp_path / f"year={year}"
+        folder.mkdir()
+        path = folder / "data.csv"
+        path.write_text(f"id|label\n{year}|selected\n")
+        paths.append(path)
+    schema = pa.schema({"id": pa.int64(), "label": pa.string(), "year": pa.int32()})
+    dataset = ds.dataset(
+        paths,
+        format=ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="|")),
+        partitioning="hive",
+        schema=schema,
+    )
+    paths[0].unlink()
+
+    with chowder.Engine() as engine:
+        engine._register_dataset("fallback", dataset)
+        result = engine.sql("SELECT id FROM fallback WHERE year = 2024").to_arrow_table()
+        assert result.to_pylist() == [{"id": 2024}]
+        with pytest.raises(chowder.SQLExecutionError, match="year=2023"):
+            engine.sql("SELECT id FROM fallback WHERE year = 2023").to_arrow_table()
+
+
 def test_sql_autocaptures_pyarrow_dataset(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
