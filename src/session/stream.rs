@@ -7,7 +7,7 @@ use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, SchemaRef};
 use datafusion::arrow::error::ArrowError;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use futures::StreamExt;
 use pyo3::exceptions::PyIOError;
 use pyo3::prelude::*;
@@ -100,6 +100,11 @@ impl BlockingStreamReader {
                 // returns its stream (RepartitionExec and Chowder's AI operators do). Enter the
                 // owned runtime for this one-time transition, with the same interruptible bridge
                 // used for planning and batch polls.
+                // A single-partition root may do long work inline in one poll; poll it off this
+                // thread unless it already is a boundary. With more partitions, DataFusion's own
+                // merge polls them on spawned tasks.
+                let isolate_root = plan.output_partitioning().partition_count() == 1
+                    && !crate::execution_boundary::is_boundary(&plan);
                 let started =
                     match block_on_interruptible(py, &self.rt, &self.cancellation, async move {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -127,6 +132,7 @@ impl BlockingStreamReader {
                             PhysicalStreamState::Running(crate::execution_boundary::drive_root(
                                 stream,
                                 Arc::clone(&self.cancellation),
+                                isolate_root,
                             ));
                         Ok(true)
                     }

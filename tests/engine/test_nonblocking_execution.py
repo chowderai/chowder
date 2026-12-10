@@ -289,7 +289,8 @@ def _physical_plan(engine, sql: str) -> str:
 
 
 def test_plain_sql_runs_without_blocking_boundaries(tmp_path):
-    """DataFusion's own operators and functions keep stock execution: no per-poll worker hop."""
+    """Plans of DataFusion's own operators and functions contain no BlockingExec: they are stock
+    DataFusion plans."""
     import pyarrow.parquet as pq
 
     pq.write_table(pa.table({"k": [1, 2, 1], "s": ["a", "b", "c"]}), tmp_path / "t.parquet")
@@ -414,11 +415,12 @@ def test_interrupt_reaches_a_udf_blocked_inside_a_parquet_scan(
 
 def test_interrupt_does_not_wait_for_a_long_inline_poll(tmp_path):
     """With one partition a nested-loop join computes inside a single poll of the root stream.
-    The root runs off the waiting thread, so interrupt returns without waiting for that poll."""
+    The root runs off the waiting thread, so interrupt returns without waiting for that poll,
+    which finishes on its worker."""
     import pyarrow.parquet as pq
 
     for name in ("a", "b"):
-        pq.write_table(pa.table({name: pa.array(range(100_000), pa.int64())}), tmp_path / name)
+        pq.write_table(pa.table({name: pa.array(range(80_000), pa.int64())}), tmp_path / name)
     sql = (
         f"SELECT count(*) FROM read_parquet('{tmp_path}/a') a "
         f"JOIN read_parquet('{tmp_path}/b') b ON a.a + b.b < -1"
@@ -428,7 +430,12 @@ def test_interrupt_does_not_wait_for_a_long_inline_poll(tmp_path):
         assert "NestedLoopJoinExec" in _physical_plan(engine, sql)
         with ThreadPoolExecutor(max_workers=1) as pool:
             task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
-            time.sleep(0.5)
-            engine.interrupt()
+            # Let the join start; interrupt() ignores a query that has not, so repeat it.
+            time.sleep(0.3)
+            interrupted = time.monotonic()
+            while not task.done() and time.monotonic() - interrupted < 10:
+                engine.interrupt()
+                time.sleep(0.05)
             with pytest.raises(chowder.QueryCancelledError):
-                task.result(timeout=2)
+                task.result(timeout=0)
+            assert time.monotonic() - interrupted < 1

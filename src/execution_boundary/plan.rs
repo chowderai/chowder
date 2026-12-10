@@ -123,7 +123,8 @@ fn native_join_filter(filter: Option<&JoinFilter>) -> bool {
 }
 
 /// A DataFusion built-in operator whose every expression is native. Its polls make no Python
-/// calls or synchronous file reads; a child that may block gets its own boundary. Operators not listed here (window
+/// calls or synchronous file reads, though one poll may still be long CPU work, such as a
+/// nested-loop join. A child that may block gets its own boundary. Operators not listed here (window
 /// functions, unnest, Chowder's sources and operators) keep the conservative boundary.
 ///
 /// Of the file scans, only Parquet qualifies: it reads through async object-store I/O. DataFusion's
@@ -192,6 +193,11 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
         return native_join_filter(join.filter());
     }
     plan.is::<CrossJoinExec>()
+}
+
+/// Whether `plan` is already a blocking boundary.
+pub(crate) fn is_boundary(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<BlockingExec>()
 }
 
 fn nonblocking_node(plan: &Arc<dyn ExecutionPlan>) -> bool {

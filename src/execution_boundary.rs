@@ -18,7 +18,7 @@ use futures::task::{waker, ArcWake, AtomicWaker};
 use futures::{Future, Stream, TryStreamExt};
 
 mod plan;
-pub(crate) use plan::{nonblocking_expr, NonblockingExecutionRule};
+pub(crate) use plan::{is_boundary, nonblocking_expr, NonblockingExecutionRule};
 
 /// An execution error carrying the panic's message, when its payload is a string.
 pub(crate) fn panic_error(
@@ -32,19 +32,26 @@ pub(crate) fn panic_error(
     exec_datafusion_err!("query execution panicked with message \"{message}\"")
 }
 
-/// Runs a query's root stream behind one boundary, off the thread that waits for it, and turns a
-/// panic while polling into the stream's final error. Inline operators then never delay
-/// cancellation of that wait, and a panic, including one DataFusion re-raises from its tasks,
-/// does not unwind into Python.
+/// Prepares a query's root stream for the thread that waits on it. With `isolate_root`, the stream
+/// is polled on a blocking worker, one demanded poll at a time, so a long inline poll never holds
+/// that thread. A panic inside such a poll returns from the worker as an execution error ("task N
+/// panicked ..."); one that reaches this thread, such as a DataFusion task panic re-raised by a
+/// partition merge, becomes the stream's final error. Cancelling drops the stream but cannot stop
+/// a poll already running; that poll finishes on its worker.
 pub(crate) fn drive_root(
     input: SendableRecordBatchStream,
     cancellation: Arc<crate::query_cancel::QueryCancellation>,
+    isolate_root: bool,
 ) -> SendableRecordBatchStream {
     use futures::StreamExt;
 
     let schema = input.schema();
-    let isolated = isolate(Arc::clone(&schema), move || Ok(input), Some(cancellation));
-    let caught = std::panic::AssertUnwindSafe(isolated)
+    let input = if isolate_root {
+        isolate(Arc::clone(&schema), move || Ok(input), Some(cancellation))
+    } else {
+        input
+    };
+    let caught = std::panic::AssertUnwindSafe(input)
         .catch_unwind()
         .map(|item| item.unwrap_or_else(|payload| Err(panic_error(payload.as_ref()))));
     Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, caught))
@@ -345,15 +352,33 @@ mod tests {
             }),
         ));
         let cancellation = Arc::new(crate::query_cancel::QueryCancellation::new(false));
-        let mut stream = drive_root(input, cancellation);
+        let mut stream = drive_root(input, cancellation, false);
         assert_eq!(stream.next().await.unwrap().unwrap().num_rows(), 1);
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains(r#"query execution panicked with message "list array""#),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn isolated_root_panic_becomes_a_final_execution_error() {
+        let input: SendableRecordBatchStream = Box::pin(RecordBatchStreamAdapter::new(
+            batch().schema(),
+            futures::stream::poll_fn(|_| -> std::task::Poll<Option<Result<RecordBatch>>> {
+                panic!("list array")
+            }),
+        ));
+        let cancellation = Arc::new(crate::query_cancel::QueryCancellation::new(false));
+        let mut stream = drive_root(input, cancellation, true);
         let error = stream.next().await.unwrap().unwrap_err().to_string();
         assert!(
             error.contains("panicked") && error.contains("list array"),
             "{error}"
         );
         assert!(stream.next().await.is_none());
-        assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

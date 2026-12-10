@@ -41,8 +41,8 @@ _TASK_PANIC = re.compile(
 def is_panic(error: BaseException) -> bool:
     """A native panic: a ``PanicException`` (a ``BaseException``, not an ``Exception``) on the
     calling thread, or one that comes back as an ordinary error: inside an execution task
-    ("task 12 panicked with message ...") or caught at the query's root stream ("query execution
-    panicked with message ...")."""
+    ("task 12 panicked with message ...") or caught on the thread that waits for the query
+    ("query execution panicked with message ...")."""
     return type(error).__name__ == "PanicException" or bool(_TASK_PANIC.search(str(error)))
 
 
