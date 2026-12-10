@@ -1652,6 +1652,25 @@ def test_sql_autocaptured_reader_is_one_shot_not_silently_empty() -> None:
             engine.sql("SELECT count(*) AS n FROM r a JOIN r b ON a.id = b.id").to_arrow_table()
 
 
+def test_sql_streams_unfiltered_union_dataset_with_exact_files(tmp_path) -> None:
+    import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
+
+    selected = tmp_path / "selected.parquet"
+    pq.write_table(pa.table({"id": [1, 2]}), selected)
+    pq.write_table(pa.table({"id": [99]}), tmp_path / "unselected.parquet")
+    union_data = ds.dataset(  # noqa: F841 - captured by SQL
+        [ds.dataset([selected]), ds.dataset(pa.table({"id": [3]}))]
+    )
+
+    hidden = selected.rename(tmp_path / "hidden.parquet")
+    with chowder.Engine() as engine:
+        result = engine.sql("SELECT id FROM union_data ORDER BY id")
+        hidden.rename(selected)
+        for _ in range(2):
+            assert result.to_arrow_table().to_pylist() == [{"id": 1}, {"id": 2}, {"id": 3}]
+
+
 def test_sql_streams_scanner_with_caller_projection_and_filter(tmp_path) -> None:
     import pyarrow.dataset as ds
     import pyarrow.parquet as pq
