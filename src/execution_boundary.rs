@@ -18,7 +18,7 @@ use futures::task::{waker, ArcWake, AtomicWaker};
 use futures::{Future, Stream, TryStreamExt};
 
 mod plan;
-pub(crate) use plan::{is_boundary, nonblocking_expr, NonblockingExecutionRule};
+pub(crate) use plan::{nonblocking_expr, root_needs_worker, NonblockingExecutionRule};
 
 /// An execution error carrying the panic's message, when its payload is a string.
 pub(crate) fn panic_error(
@@ -36,8 +36,8 @@ pub(crate) fn panic_error(
 /// is polled on a blocking worker, one demanded poll at a time, so a long inline poll never holds
 /// that thread. A panic inside such a poll returns from the worker as an execution error ("task N
 /// panicked ..."); one that reaches this thread, such as a DataFusion task panic re-raised by a
-/// partition merge, becomes the stream's final error. Cancelling drops the stream but cannot stop
-/// a poll already running; that poll finishes on its worker.
+/// partition merge, becomes the stream's final error. Cancelling drops the stream; a poll already
+/// running stops at its next cancellation check, below a join.
 pub(crate) fn drive_root(
     input: SendableRecordBatchStream,
     cancellation: Arc<crate::query_cancel::QueryCancellation>,

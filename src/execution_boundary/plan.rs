@@ -40,8 +40,8 @@ use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
-    SendableRecordBatchStream,
+    DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+    PlanProperties, RecordBatchStream, SendableRecordBatchStream,
 };
 
 /// Native structural expressions perform finite in-memory Arrow work. All
@@ -195,9 +195,46 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<CrossJoinExec>()
 }
 
-/// Whether `plan` is already a blocking boundary.
-pub(crate) fn is_boundary(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    plan.is::<BlockingExec>()
+/// Whether polling the single output partition of a query's root may run long work inline, so the
+/// root should be polled off the thread that waits for it. Pass-through operators over a scan or
+/// over work polled elsewhere (a boundary, or a repartition or merge running on its own tasks)
+/// return after each batch and stay on that thread.
+pub(crate) fn root_needs_worker(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    fn inline_work_may_be_long(plan: &Arc<dyn ExecutionPlan>) -> bool {
+        let polled_elsewhere = plan.is::<BlockingExec>()
+            || plan.is::<RepartitionExec>()
+            || plan
+                .downcast_ref::<CoalescePartitionsExec>()
+                .is_some_and(|merge| merge.input().output_partitioning().partition_count() > 1);
+        if polled_elsewhere {
+            return false;
+        }
+        let pass_through = plan.is::<ProjectionExec>()
+            || plan.is::<FilterExec>()
+            || plan.is::<GlobalLimitExec>()
+            || plan.is::<LocalLimitExec>()
+            || plan.is::<CoalescePartitionsExec>()
+            || plan.is::<UnionExec>()
+            || plan.is::<crate::operators::ordered_coalesce::OrderedCoalesceExec>()
+            || plan.is::<CooperativeExec>()
+            || plan.is::<CancelCheckExec>()
+            || plan.is::<DataSourceExec>()
+            || plan.is::<EmptyExec>()
+            || plan.is::<PlaceholderRowExec>();
+        !pass_through || plan.children().into_iter().any(inline_work_may_be_long)
+    }
+    plan.output_partitioning().partition_count() == 1 && inline_work_may_be_long(plan)
+}
+
+/// The inputs of native joins get a cancellation check. A join can read its whole input inside one
+/// poll without returning `Pending` (for example when no rows match), which cancellation cannot
+/// stop. Plan walkers that look for a scan stop at a join, so the check below it hides nothing.
+fn is_native_join(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    native_operator(plan)
+        && (plan.is::<HashJoinExec>()
+            || plan.is::<SortMergeJoinExec>()
+            || plan.is::<NestedLoopJoinExec>()
+            || plan.is::<CrossJoinExec>())
 }
 
 fn nonblocking_node(plan: &Arc<dyn ExecutionPlan>) -> bool {
@@ -231,9 +268,9 @@ impl PhysicalOptimizerRule for NonblockingExecutionRule {
         _: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         fn place(node: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
-            // The boundary certifies its already-rewritten children. Re-running
-            // the rule must not wrap its input a second time.
-            if node.is::<BlockingExec>() {
+            // Both wrappers certify their already-rewritten children. Re-running
+            // the rule must not wrap their input a second time.
+            if node.is::<BlockingExec>() || node.is::<CancelCheckExec>() {
                 return Ok(node);
             }
             let children = node
@@ -245,6 +282,24 @@ impl PhysicalOptimizerRule for NonblockingExecutionRule {
                 node
             } else {
                 node.with_new_children(children)?
+            };
+            let node = if is_native_join(&node) {
+                let children = node
+                    .children()
+                    .into_iter()
+                    .map(|child| -> Arc<dyn ExecutionPlan> {
+                        if child.is::<CancelCheckExec>() {
+                            child.clone()
+                        } else {
+                            Arc::new(CancelCheckExec {
+                                input: child.clone(),
+                            })
+                        }
+                    })
+                    .collect();
+                node.with_new_children(children)?
+            } else {
+                node
             };
             if nonblocking_node(&node) {
                 Ok(node)
@@ -561,5 +616,98 @@ impl ExecutionPlan for BlockingExec {
             move || input.execute(partition, ctx),
             cancellation,
         ))
+    }
+}
+
+/// Identity wrapper that ends its stream with the query's cancellation error once the query is
+/// cancelled, checked before each pull. It adds no thread hop.
+#[derive(Debug)]
+struct CancelCheckExec {
+    input: Arc<dyn ExecutionPlan>,
+}
+
+impl DisplayAs for CancelCheckExec {
+    fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "CancelCheckExec")
+    }
+}
+
+impl ExecutionPlan for CancelCheckExec {
+    fn name(&self) -> &str {
+        "CancelCheckExec"
+    }
+    fn properties(&self) -> &Arc<PlanProperties> {
+        self.input.properties()
+    }
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.input]
+    }
+    fn with_new_children(
+        self: Arc<Self>,
+        mut children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(Arc::new(Self {
+            input: children.remove(0),
+        }))
+    }
+    fn maintains_input_order(&self) -> Vec<bool> {
+        vec![true]
+    }
+    fn cardinality_effect(&self) -> CardinalityEffect {
+        CardinalityEffect::Equal
+    }
+    fn partition_statistics(&self, partition: Option<usize>) -> Result<Arc<Statistics>> {
+        self.input.partition_statistics(partition)
+    }
+    fn execute(
+        &self,
+        partition: usize,
+        ctx: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let token = ctx
+            .session_config()
+            .get_extension::<crate::query_cancel::QueryCancellation>();
+        let input = self.input.execute(partition, ctx)?;
+        Ok(match token {
+            Some(token) => Box::pin(CancelCheck {
+                input,
+                token,
+                done: false,
+            }),
+            None => input,
+        })
+    }
+}
+
+struct CancelCheck {
+    input: SendableRecordBatchStream,
+    token: Arc<crate::query_cancel::QueryCancellation>,
+    done: bool,
+}
+
+impl futures::Stream for CancelCheck {
+    type Item = Result<datafusion::arrow::record_batch::RecordBatch>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        if self.done {
+            return std::task::Poll::Ready(None);
+        }
+        if self.token.is_cancelled() {
+            self.done = true;
+            let marker = crate::query_cancel::marker_for_cancelled(Some(&self.token));
+            return std::task::Poll::Ready(Some(Err(datafusion::common::exec_datafusion_err!(
+                "{marker}"
+            ))));
+        }
+        self.input.as_mut().poll_next(cx)
+    }
+}
+
+impl RecordBatchStream for CancelCheck {
+    fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
+        self.input.schema()
     }
 }

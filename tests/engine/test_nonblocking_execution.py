@@ -439,3 +439,38 @@ def test_interrupt_does_not_wait_for_a_long_inline_poll(tmp_path):
             with pytest.raises(chowder.QueryCancelledError):
                 task.result(timeout=0)
             assert time.monotonic() - interrupted < 1
+
+
+def test_cancelled_native_work_stops_promptly(tmp_path):
+    """After interrupt, a multi-partition nested-loop join running inside DataFusion's own tasks
+    stops within about one batch instead of computing to completion in the background."""
+    import resource
+
+    import pyarrow.parquet as pq
+
+    for name in ("a", "b"):
+        pq.write_table(pa.table({name: pa.array(range(120_000), pa.int64())}), tmp_path / name)
+    sql = (
+        f"SELECT count(*) FROM read_parquet('{tmp_path}/a') a "
+        f"JOIN read_parquet('{tmp_path}/b') b ON a.a + b.b < -1"
+    )
+
+    def cpu_seconds():
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        return usage.ru_utime + usage.ru_stime
+
+    with chowder.Engine(progress=False) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 4").to_arrow_table()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
+            time.sleep(0.5)
+            interrupted = time.monotonic()
+            while not task.done() and time.monotonic() - interrupted < 10:
+                engine.interrupt()
+                time.sleep(0.05)
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=0)
+        time.sleep(0.5)
+        before = cpu_seconds()
+        time.sleep(1.5)
+        assert cpu_seconds() - before < 0.5, "cancelled work kept running"
