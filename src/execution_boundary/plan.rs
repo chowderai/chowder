@@ -15,13 +15,11 @@ use std::sync::{Arc, OnceLock};
 use datafusion::common::{Result, Statistics};
 use datafusion::config::ConfigOptions;
 use datafusion::datasource::memory::{DataSourceExec, MemorySourceConfig};
-use datafusion::datasource::physical_plan::{
-    ArrowSource, CsvSource, FileScanConfig, JsonSource, ParquetSource,
-};
+use datafusion::datasource::physical_plan::{FileScanConfig, ParquetSource};
 use datafusion::execution::TaskContext;
 use datafusion::physical_expr::expressions::{
-    BinaryExpr, CaseExpr, CastExpr, Column, InListExpr, IsNotNullExpr, IsNullExpr, LikeExpr,
-    Literal, NegativeExpr, NoOp, NotExpr, TryCastExpr, UnKnownColumn,
+    BinaryExpr, CaseExpr, CastExpr, Column, DynamicFilterPhysicalExpr, InListExpr, IsNotNullExpr,
+    IsNullExpr, LikeExpr, Literal, NegativeExpr, NoOp, NotExpr, TryCastExpr, UnKnownColumn,
 };
 use datafusion::physical_expr::{PhysicalExpr, ScalarFunctionExpr};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
@@ -91,6 +89,10 @@ fn builtin_function_types() -> &'static HashSet<TypeId> {
 /// A DataFusion expression whose evaluation is finite in-memory Arrow work: a native expression
 /// node or a built-in function, with every child the same. Chowder UDFs (AI, tokenizer,
 /// similarity), Python callbacks and unrecognized expression types are not native.
+///
+/// A dynamic filter (from a TopK, join or aggregate) is native when its children are: DataFusion
+/// builds every update from those children, which projections remap in place, with comparisons,
+/// literals and hash-table lookups.
 fn native_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     let known = match expr.downcast_ref::<ScalarFunctionExpr>() {
         Some(call) => {
@@ -111,6 +113,7 @@ fn native_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
                 || expr.is::<LikeExpr>()
                 || expr.is::<NoOp>()
                 || expr.is::<UnKnownColumn>()
+                || expr.is::<DynamicFilterPhysicalExpr>()
         }
     };
     known && expr.children().iter().all(|child| native_expr(child))
@@ -123,6 +126,10 @@ fn native_join_filter(filter: Option<&JoinFilter>) -> bool {
 /// A DataFusion built-in operator whose every expression is native. Its own polls do no blocking
 /// work; a child that may block gets its own boundary. Operators not listed here (window
 /// functions, unnest, Chowder's sources and operators) keep the conservative boundary.
+///
+/// Of the file scans, only Parquet qualifies: it reads through async object-store I/O. DataFusion's
+/// CSV, JSON and Arrow scans poll a synchronous reader over local files. A Parquet scan also
+/// evaluates the projection and predicate pushed into it, so those must be native too.
 fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
     if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
         let source = scan.data_source();
@@ -132,9 +139,10 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
                 .is_some_and(|config| {
                     let file = config.file_source();
                     file.is::<ParquetSource>()
-                        || file.is::<CsvSource>()
-                        || file.is::<JsonSource>()
-                        || file.is::<ArrowSource>()
+                        && file.filter().is_none_or(|filter| native_expr(&filter))
+                        && file.projection().is_none_or(|projection| {
+                            projection.iter().all(|column| native_expr(&column.expr))
+                        })
                 });
     }
     if let Some(project) = plan.downcast_ref::<ProjectionExec>() {

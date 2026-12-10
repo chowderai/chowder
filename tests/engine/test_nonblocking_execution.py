@@ -1,5 +1,6 @@
 """Execution boundaries are source/callback contracts, not a remote-AI switch."""
 
+import itertools
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -313,3 +314,96 @@ def test_python_source_keeps_its_boundary_under_native_operators():
     boundary = next(i for i, line in enumerate(lines) if line.startswith("BlockingExec"))
     assert lines[boundary + 1].startswith("PyGenExec"), plan
     assert not any(line.startswith("BlockingExec") for line in lines[:boundary]), plan
+
+
+def _scan_isolated(plan: str) -> bool:
+    lines = [line.strip() for line in plan.splitlines()]
+    return any(
+        line.startswith("BlockingExec") and below.startswith("DataSourceExec")
+        for line, below in itertools.pairwise(lines)
+    )
+
+
+def _parquet(tmp_path):
+    """One partition, so DataFusion pushes projections into the scan with no repartition."""
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"k": [0, 1], "s": ["a b", "c"]}), tmp_path / "data.parquet")
+    return f"read_parquet('{tmp_path}/')"
+
+
+@pytest.mark.parametrize("pushed", ["projection", "filter"])
+def test_parquet_scan_evaluating_a_udf_keeps_its_boundary(tmp_path, pushed):
+    """A UDF pushed into a Parquet scan runs in the scan's poll, so the scan stays isolated."""
+    source = _parquet(tmp_path)
+    with chowder.Engine(progress=False) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 1").to_arrow_table()
+        engine.sql("SET datafusion.execution.parquet.pushdown_filters = true").to_arrow_table()
+        sql = {
+            "projection": f"SELECT tokens(s) FROM {source}",
+            "filter": f"SELECT k FROM {source} WHERE tokens(s) > 0",
+        }[pushed]
+        plan = _physical_plan(engine, sql)
+        assert "tokens(" in next(line for line in plan.splitlines() if "DataSourceExec" in line)
+        assert _scan_isolated(plan), plan
+        # Built-in expressions and TopK/join dynamic filters in the same scans stay inline.
+        for native in (
+            f"SELECT upper(s) FROM {source} WHERE length(s) > 0",
+            f"SELECT k FROM {source} ORDER BY k LIMIT 1",
+            f"SELECT a.k FROM {source} a JOIN {source} b ON a.k = b.k",
+        ):
+            assert "BlockingExec" not in _physical_plan(engine, native), native
+
+
+@pytest.mark.parametrize("kind", ["csv", "json"])
+def test_synchronous_file_scans_keep_their_boundary(tmp_path, kind):
+    """DataFusion's local CSV and JSON readers poll a synchronous reader."""
+    path = tmp_path / f"data.{kind}"
+    path.write_text("k\n1\n" if kind == "csv" else '{"k": 1}\n')
+    with chowder.Engine(progress=False) as engine:
+        plan = _physical_plan(engine, f"SELECT k FROM read_{kind}('{path}')")
+    assert _scan_isolated(plan), plan
+
+
+@pytest.mark.parametrize("pushed", ["projection", "filter"])
+def test_interrupt_reaches_a_udf_blocked_inside_a_parquet_scan(
+    tmp_path, monkeypatch, request, pushed
+):
+    """The tokenizer loader blocks inside the scan's poll; interrupt must not wait for it."""
+    from chowder.runtime import release_catalog
+
+    from tests.engine.test_blocked_filter_callback import _run_fresh
+    from tests.engine.test_tokenize import _tokenizer_path
+
+    # The default tokenizer cache is process-global: probe the cold load in a fresh process.
+    if _run_fresh(request):
+        return
+    loading, release = threading.Event(), threading.Event()
+    tokenizer = _tokenizer_path(tmp_path)
+
+    def resolve(*_args, **_kwargs):
+        loading.set()
+        assert release.wait(15), "test did not release the tokenizer loader"
+        return tokenizer
+
+    monkeypatch.setattr(release_catalog, "resolve_release_file", resolve)
+    data = tmp_path / "data"
+    data.mkdir()
+    source = _parquet(data)
+    sql = {
+        "projection": f"SELECT tokens(s) FROM {source}",
+        "filter": f"SELECT k FROM {source} WHERE tokens(s) > 0",
+    }[pushed]
+    with chowder.Engine(progress=False, cache_dir=str(tmp_path / "cache")) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 1").to_arrow_table()
+        engine.sql("SET datafusion.execution.parquet.pushdown_filters = true").to_arrow_table()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
+            try:
+                assert loading.wait(5), "tokenizer loader was not reached"
+                engine.interrupt()
+                with pytest.raises(chowder.QueryCancelledError):
+                    task.result(timeout=3)
+            finally:
+                release.set()
+        assert engine.sql("SELECT 9").to_arrow_table().num_rows == 1
