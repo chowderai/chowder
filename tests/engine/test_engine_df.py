@@ -1691,25 +1691,42 @@ def test_sql_streams_scanner_with_caller_projection_and_filter(tmp_path) -> None
         assert count.to_arrow_table().to_pylist() == [{"n": 2}]
 
 
-def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse() -> None:
+@pytest.mark.parametrize(
+    "use_threads",
+    [
+        pytest.param(True, id="threaded"),
+        pytest.param(
+            False,
+            id="single-threaded",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="PyArrow drains the single-threaded scanner during early scan cleanup (#83)",
+            ),
+        ),
+    ],
+)
+def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> None:
     import pyarrow.dataset as ds
 
     schema = pa.schema({"id": pa.int64()})
     pulled = []
 
+    batch_count = 10_000
+
     def batches():
-        for i in range(2000):
+        for i in range(batch_count):
             pulled.append(i)
             yield pa.record_batch({"id": [i]}, schema=schema)
 
     scanner = ds.Scanner.from_batches(  # noqa: F841 - captured by SQL
-        batches(), schema=schema, batch_readahead=0
+        batches(), schema=schema, use_threads=use_threads, batch_readahead=0
     )
     with chowder.Engine() as engine:
         result = engine.sql("SELECT id FROM scanner LIMIT 1")
         assert pulled == []
         assert result.to_arrow_table().to_pylist() == [{"id": 0}]
-        assert 0 < len(pulled) < 2000
+        assert 0 < len(pulled) < batch_count
 
         with pytest.raises(chowder.SQLExecutionError, match=r"one-shot PyArrow Scanner.*already"):
             result.to_arrow_table()
