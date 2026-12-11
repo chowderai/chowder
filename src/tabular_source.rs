@@ -81,18 +81,17 @@ impl TabularTable {
         &self,
         state: &dyn Session,
         parquet: &ParquetFormat,
-        files: Vec<ObjectMeta>,
+        files: &[ObjectMeta],
         limit: Option<usize>,
-    ) -> Result<(Vec<PartitionedFile>, Precision<usize>)> {
+    ) -> Result<(usize, Precision<usize>)> {
         let origin = self.source.url.object_store();
         let store = state.runtime_env().object_store(&origin)?;
         let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
         let (store, footers, origin) = (&store, &footers, origin.as_str());
         let total = files.len();
-        let objects = files.as_slice();
         let mut counts = stream::iter(0..total)
             .map(|index| async move {
-                let meta = &objects[index];
+                let meta = &files[index];
                 let identity = strong_object_identity(meta)?;
                 let store = if origin.starts_with("file:") {
                     Arc::clone(store)
@@ -141,14 +140,7 @@ impl TabularTable {
             Some(n) => Precision::Inexact(n),
             None => Precision::Absent,
         };
-        Ok((
-            files
-                .into_iter()
-                .take(selected)
-                .map(PartitionedFile::from)
-                .collect(),
-            rows,
-        ))
+        Ok((selected, rows))
     }
 }
 
@@ -182,24 +174,22 @@ impl TableProvider for TabularTable {
         }
         let origin = self.source.url.object_store();
         let parquet = self.format.downcast_ref::<ParquetFormat>();
-        let files = Arc::unwrap_or_clone(files);
-        let files = if parquet.is_some() {
-            parquet_objects(&origin, files).await?
-        } else {
-            files
-        };
         // Ordinary projections stream directly from the reader. Only a zero-column
         // scan (e.g. COUNT(*)) or a pushed LIMIT can use footer counts here.
         let need_rows = filters.is_empty()
             && (limit.is_some() || projection.is_some_and(Vec::is_empty))
             && state.config_options().execution.collect_statistics;
-        let (files, rows) = match parquet {
-            Some(format) if need_rows => self.count_rows(state, format, files, limit).await?,
-            _ => (
-                files.into_iter().map(PartitionedFile::from).collect(),
-                Precision::Absent,
-            ),
+        let (selected, rows) = match parquet {
+            Some(format) if need_rows => self.count_rows(state, format, &files, limit).await?,
+            _ => (files.len(), Precision::Absent),
         };
+        // DataFusion owns the selected metadata in the physical plan. Clone only
+        // the selected prefix, never the entire snapshot for a small LIMIT.
+        let files = files[..selected]
+            .iter()
+            .cloned()
+            .map(PartitionedFile::from)
+            .collect();
         let groups = FileGroup::new(files).split_files(self.target_partitions);
         let statistics = Statistics::new_unknown(&self.schema).with_num_rows(rows);
         let source = self
@@ -458,7 +448,7 @@ fn row_count(footer: &ParquetMetaData) -> Option<usize> {
 /// LocalFileSystem's ETag uses only inode, size and microsecond mtime. Replace it
 /// in the Parquet metadata with a local cache token, never sent as an If-Match.
 /// Keep blocking work off the executor and bound outstanding work on cancellation.
-async fn parquet_objects(
+pub(crate) async fn parquet_objects(
     origin: &ObjectStoreUrl,
     mut files: Vec<ObjectMeta>,
 ) -> Result<Vec<ObjectMeta>> {
@@ -603,17 +593,16 @@ pub(crate) async fn infer_parquet_schema(
     state: &SessionState,
     format: &ParquetFormat,
     origin: &ObjectStoreUrl,
-    files: Vec<ObjectMeta>,
+    files: &[ObjectMeta],
     memo: &ParquetSchemaMemo,
 ) -> Result<SchemaRef> {
-    let files = parquet_objects(origin, files).await?;
-    let key = InferredSchemaKey::new(origin, &files);
+    let key = InferredSchemaKey::new(origin, files);
     if let Some((options, schema)) = key.as_ref().and_then(|key| memo.0.get(key)) {
         if options == *format.options() {
             return Ok(schema);
         }
     }
-    let schema = infer_parquet_schema_from_footers(state, format, origin, &files).await?;
+    let schema = infer_parquet_schema_from_footers(state, format, origin, files).await?;
     if let Some(key) = key {
         memo.0
             .insert(key, (format.options().clone(), Arc::clone(&schema)));

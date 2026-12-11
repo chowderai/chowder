@@ -17,8 +17,12 @@ use tokio::sync::OnceCell;
 pub(crate) struct TabularSource {
     pub(crate) url: ListingTableUrl,
     extensions: Option<&'static [&'static str]>,
+    // Explicit paths and globs have no extension filter. Keep Parquet's
+    // prepared identities separate from the native store's CSV/JSON metadata.
+    parquet: bool,
 }
 
+#[derive(Clone)]
 struct Discovery {
     // A zero-byte object or a directory with no matching files still exists.
     exists: bool,
@@ -49,6 +53,7 @@ impl TabularSource {
         let mut source = Self {
             url,
             extensions: None,
+            parquet: kind == "parquet",
         };
         let mut require_prefix = false;
         if source.url.get_glob().is_none() {
@@ -111,26 +116,30 @@ impl TabularSource {
         };
         let cell = query.discovery.cell(self);
         // No map lock across I/O. Dropping a cancelled initializer leaves the cell empty.
-        let result = cell.get_or_try_init(|| self.load(state)).await?;
-        Ok(Discovery {
-            exists: result.exists,
-            files: Arc::clone(&result.files),
-        })
+        cell.get_or_try_init(|| self.load(state)).await.cloned()
     }
 
     async fn load(&self, state: &dyn Session) -> DFResult<Discovery> {
-        if !self.is_literal() {
-            return list_native_tabular_files(state, &self.url, self.extensions).await;
-        }
-        let store = state.runtime_env().object_store(self.url.object_store())?;
-        let file = match store.head(self.url.prefix()).await {
-            Ok(file) => Some(file),
-            Err(StoreError::NotFound { .. }) => None,
-            Err(error) => return Err(error.into()),
+        let (exists, files) = if self.is_literal() {
+            let store = state.runtime_env().object_store(self.url.object_store())?;
+            match store.head(self.url.prefix()).await {
+                Ok(file) if file.size > 0 => (true, vec![file]),
+                Ok(_) => (true, Vec::new()),
+                Err(StoreError::NotFound { .. }) => (false, Vec::new()),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            list_native_tabular_files(state, &self.url, self.extensions).await?
+        };
+        // Compute cache identities once before publishing the immutable snapshot.
+        let files = if self.parquet {
+            crate::tabular_source::parquet_objects(&self.url.object_store(), files).await?
+        } else {
+            files
         };
         Ok(Discovery {
-            exists: file.is_some(),
-            files: Arc::new(file.filter(|file| file.size > 0).into_iter().collect()),
+            exists,
+            files: Arc::new(files),
         })
     }
 }
@@ -153,7 +162,7 @@ async fn list_native_tabular_files(
     state: &dyn Session,
     url: &ListingTableUrl,
     directory_extensions: Option<&[&str]>,
-) -> DFResult<Discovery> {
+) -> DFResult<(bool, Vec<ObjectMeta>)> {
     let store = state.runtime_env().object_store(url.object_store())?;
     // Never consult the session-wide listing cache.
     let glob_options = glob::MatchOptions {
@@ -223,8 +232,5 @@ async fn list_native_tabular_files(
         }
         metadata.push(file);
     }
-    Ok(Discovery {
-        exists: prefix_exists,
-        files: Arc::new(metadata),
-    })
+    Ok((prefix_exists, metadata))
 }

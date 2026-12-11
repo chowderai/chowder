@@ -93,3 +93,22 @@ def test_discover_once_per_execution(moto_s3, s3_responses: list[S3Response], ki
             assert relation.to_arrow_table().column("v").to_pylist() == [value, value]
             discovery = [r.method for r in s3_responses if r.method in {"LIST", "HEAD"}]
             assert discovery == (["LIST"] if directory else ["HEAD"])
+
+
+def test_discovery_keeps_filters_and_globs_distinct(moto_s3, s3_responses: list[S3Response]):
+    """Selectors can have the same store and prefix but different matching sets."""
+    client, _ = moto_s3
+    for name, body in [("a.csv", b"v\n1\n"), ("b.csv", b"v\n2\n"), ("a.json", b'{"v":3}\n')]:
+        client.put_object(Bucket="docs", Key=f"shared/{name}", Body=body)
+
+    with chowder.Engine() as engine:
+        sql = """
+            SELECT v FROM read_csv('s3://docs/shared/')
+            UNION ALL SELECT v FROM read_json('s3://docs/shared/')
+            UNION ALL SELECT v FROM read_csv('s3://docs/shared/a*.csv')
+            UNION ALL SELECT v FROM read_csv('s3://docs/shared/b*.csv')
+            ORDER BY v
+        """
+        s3_responses.clear()
+        assert engine.sql(sql).to_arrow_table().column("v").to_pylist() == [1, 1, 2, 2, 3]
+        assert sum(r.method == "LIST" for r in s3_responses) == 4

@@ -311,7 +311,7 @@ async fn infer_native_tabular_table(
                     state,
                     parquet,
                     &url.object_store(),
-                    files.as_ref().clone(),
+                    &files,
                     parquet_schemas,
                 )
                 .await?
