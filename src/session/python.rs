@@ -787,8 +787,10 @@ impl ChowderSession {
             let authority = &parsed[..Position::BeforePath];
             let store =
                 crate::object_store_env::build_object_store(parsed.scheme(), authority, &config)?;
-            self.ctx
-                .register_object_store(&parsed, crate::source_io::source_store(store));
+            self.ctx.register_object_store(
+                &parsed,
+                crate::source_io::source_store(parsed.scheme(), store),
+            );
             Ok(())
         })
     }

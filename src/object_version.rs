@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{stream::BoxStream, StreamExt};
+use futures::{stream::BoxStream, TryStreamExt};
 use object_store::path::Path;
 use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
@@ -101,6 +101,8 @@ enum SourceReads {
     LocalFile,
     /// Remote format readers supply their own GetOptions; validate each response.
     Requested,
+    /// Azure listings can omit the quotes present on HEAD and range responses.
+    Azure,
     /// Use strong ETags for anonymous current-object discovery.
     CurrentObject,
     /// Upstream helpers without base GetOptions inherit these listed identities. Reads of any
@@ -116,11 +118,13 @@ impl fmt::Display for SourceStore {
 
 /// Session-wide source validation below DataFusion's unchanged format readers.
 /// No metadata cache, client, runtime or additional read is created here.
-pub(crate) fn source_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> {
-    Arc::new(SourceStore {
-        inner,
-        reads: SourceReads::Requested,
-    })
+pub(crate) fn source_store(scheme: &str, inner: Arc<dyn ObjectStore>) -> Arc<dyn ObjectStore> {
+    let reads = if crate::object_store_env::is_azure_scheme(scheme) {
+        SourceReads::Azure
+    } else {
+        SourceReads::Requested
+    };
+    Arc::new(SourceStore { inner, reads })
 }
 
 /// Use strong ETags for anonymous S3 current objects to avoid requiring GetObjectVersion.
@@ -131,6 +135,19 @@ pub(crate) fn current_object_store(inner: Arc<dyn ObjectStore>) -> Arc<dyn Objec
         inner,
         reads: SourceReads::CurrentObject,
     })
+}
+
+/// Use the HTTP representation before deriving cache keys or sending If-Match.
+/// Never promote weak validators or treat a wildcard as a content identity.
+fn azure_meta(mut meta: ObjectMeta) -> ObjectMeta {
+    if let Some(tag) = &meta.e_tag {
+        if tag.is_empty() || tag == "*" {
+            meta.e_tag = None;
+        } else if !tag.starts_with('"') && !tag.trim_start().starts_with("W/") {
+            meta.e_tag = Some(format!(r#""{tag}""#));
+        }
+    }
+    meta
 }
 
 fn current_object_meta(mut meta: ObjectMeta) -> ObjectMeta {
@@ -172,6 +189,14 @@ pub(crate) fn version_pinned_objects(
 }
 
 impl SourceStore {
+    fn metadata_transform(&self, version: Option<&str>) -> Option<fn(ObjectMeta) -> ObjectMeta> {
+        match self.reads {
+            SourceReads::Azure => Some(azure_meta),
+            SourceReads::CurrentObject if version.is_none() => Some(current_object_meta),
+            _ => None,
+        }
+    }
+
     fn pinned_meta(&self, location: &Path) -> object_store::Result<Option<&ObjectMeta>> {
         let SourceReads::Pinned(metas) = &self.reads else {
             return Ok(None);
@@ -229,8 +254,8 @@ impl ObjectStore for SourceStore {
             .map(|meta| crate::source_io::requested_range(&options, meta.size, "version-pinned"))
             .transpose()?;
         let mut result = self.inner.get_opts(location, options.clone()).await?;
-        if matches!(self.reads, SourceReads::CurrentObject) && options.version.is_none() {
-            result.meta = current_object_meta(result.meta);
+        if let Some(transform) = self.metadata_transform(options.version.as_deref()) {
+            result.meta = transform(result.meta);
         }
         if result.meta.location != *location {
             return Err(object_store::Error::Precondition {
@@ -285,8 +310,8 @@ impl ObjectStore for SourceStore {
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
         let stream = self.inner.list(prefix);
-        if matches!(self.reads, SourceReads::CurrentObject) {
-            Box::pin(stream.map(|result| result.map(current_object_meta)))
+        if let Some(transform) = self.metadata_transform(None) {
+            Box::pin(stream.map_ok(transform))
         } else {
             stream
         }
@@ -298,8 +323,8 @@ impl ObjectStore for SourceStore {
         offset: &Path,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
         let stream = self.inner.list_with_offset(prefix, offset);
-        if matches!(self.reads, SourceReads::CurrentObject) {
-            Box::pin(stream.map(|result| result.map(current_object_meta)))
+        if let Some(transform) = self.metadata_transform(None) {
+            Box::pin(stream.map_ok(transform))
         } else {
             stream
         }
@@ -307,12 +332,8 @@ impl ObjectStore for SourceStore {
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
         let mut result = self.inner.list_with_delimiter(prefix).await?;
-        if matches!(self.reads, SourceReads::CurrentObject) {
-            result.objects = result
-                .objects
-                .into_iter()
-                .map(current_object_meta)
-                .collect();
+        if let Some(transform) = self.metadata_transform(None) {
+            result.objects = result.objects.into_iter().map(transform).collect();
         }
         Ok(result)
     }
@@ -349,6 +370,27 @@ mod tests {
             size: 1,
             e_tag: etag.map(str::to_string),
             version: None,
+        }
+    }
+
+    #[test]
+    fn azure_etags_are_quoted_once_without_promoting_weak_validators() {
+        let normalize = |tag| azure_meta(meta(tag, std::time::SystemTime::UNIX_EPOCH));
+        for tag in ["0xABC", r#""0xABC""#] {
+            let blob = normalize(Some(tag));
+            assert_eq!(
+                pinned_get_options(&blob).if_match.as_deref(),
+                Some(r#""0xABC""#)
+            );
+            assert_eq!(
+                strong_object_identity(&blob),
+                strong_object_identity(&normalize(Some(r#""0xABC""#)))
+            );
+        }
+        for tag in [None, Some(""), Some("*"), Some(r#"W/"0xABC""#)] {
+            let blob = normalize(tag);
+            assert_eq!(strong_object_identity(&blob), None);
+            assert_eq!(pinned_get_options(&blob).if_match, None);
         }
     }
 
