@@ -60,3 +60,36 @@ def test_saved_native_discovery_io(
         read("added", [1, 2])
         client.delete_object(Bucket="docs", Key=f"discovery/a.{kind}")
         read("removed", [2])
+
+
+@pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
+@pytest.mark.parametrize("directory", [False, True], ids=["literal", "directory"])
+def test_discover_once_per_execution(moto_s3, s3_responses: list[S3Response], kind, directory):
+    """Two references share discovery, but a later execution must discover again."""
+    client, _ = moto_s3
+    key = f"shared/data.{kind}"
+
+    def write(value: int) -> None:
+        if kind == "parquet":
+            output = pa.BufferOutputStream()
+            pq.write_table(pa.table({"v": [value]}), output)
+            body = output.getvalue().to_pybytes()
+        elif kind == "json":
+            body = f'{{"v":{value}}}\n'.encode()
+        else:
+            body = f"v\n{value}\n".encode()
+        client.put_object(Bucket="docs", Key=key, Body=body)
+
+    write(1)
+    source = "shared/" if directory else key
+    sql = f"SELECT v FROM read_{kind}('s3://docs/{source}')"
+    with chowder.Engine() as engine:
+        s3_responses.clear()
+        relation = engine.sql(f"{sql} UNION ALL {sql}")
+        for value in (1, 2):
+            if value == 2:
+                write(value)
+                s3_responses.clear()
+            assert relation.to_arrow_table().column("v").to_pylist() == [value, value]
+            discovery = [r.method for r in s3_responses if r.method in {"LIST", "HEAD"}]
+            assert discovery == (["LIST"] if directory else ["HEAD"])
