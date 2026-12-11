@@ -370,6 +370,20 @@ def test_float_bounds_with_nan_are_not_answered_from_statistics(tmp_path: Path) 
     assert row["hi"] != row["hi"], row  # NaN
 
 
+def test_float_columns_with_nan_keep_their_rows(tmp_path: Path) -> None:
+    """Footer bounds skip NaN. Equal finite values beside a NaN must not make the column look
+    constant to the optimizer."""
+    pq.write_table(pa.table({"x": [1.0, float("nan"), 1.0, 1.0]}), tmp_path / "data.parquet")
+    source = f"read_parquet('{tmp_path}/')"
+    with chowder.Engine() as engine:
+        values = engine.sql(f"SELECT x FROM {source}").to_arrow_table().column("x").to_pylist()
+        row = engine.sql(f"SELECT max(x) AS hi, min(x) AS lo, count(*) AS n FROM {source}")
+        row = row.to_arrow_table().to_pylist()[0]
+    assert sum(value != value for value in values) == 1, values
+    assert row["hi"] != row["hi"], row  # NaN
+    assert (row["lo"], row["n"]) == (1.0, 4)
+
+
 def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> None:
     """As in DataFusion's listing tables, statistics collection stops once the limit is covered."""
     for index in range(64):
@@ -399,7 +413,8 @@ def _parquet_bytes(values: list[int]) -> bytes:
 @contextlib.contextmanager
 def _http_origin(state: dict):
     """Serves ``state["body"]`` at any path with range support. Validators are fixed by the test:
-    ``state["etag"]`` (or none) and one ``Last-Modified`` second."""
+    ``state["etag"]`` (or none) and one ``Last-Modified`` second. Each GET's byte range is
+    appended to ``state["gets"]``, if present."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -430,6 +445,7 @@ def _http_origin(state: dict):
                 return
             start, end = requested.split("=")[1].split("-")
             start, end = int(start), int(end) if end else len(body) - 1
+            state.get("gets", []).append((start, end))
             part = body[start : end + 1]
             content_range = f"bytes {start}-{start + len(part) - 1}/{len(body)}"
             self._send(part, 206, (("Content-Range", content_range),))
@@ -463,6 +479,17 @@ def test_footer_statistics_stay_with_their_origin() -> None:
         assert engine.sql(_STATS.format(url=b)).to_arrow_table().to_pylist() == [
             {"n": 3, "lo": 4, "hi": 6}
         ]
+
+
+def test_a_cold_remote_scan_reads_each_footer_once() -> None:
+    """Schema inference, statistics and the scan share one footer read."""
+    body = _parquet_bytes(list(range(1000)))
+    state = {"body": body, "etag": '"v1"', "gets": []}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_parquet('{url}/data.parquet') LIMIT 1")
+        assert rows.to_arrow_table().num_rows == 1
+    footer_reads = [get for get in state["gets"] if get[1] == len(body) - 1]
+    assert len(footer_reads) == 1, state["gets"]
 
 
 def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() -> None:

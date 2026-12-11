@@ -279,6 +279,7 @@ async fn infer_native_tabular_table(
     check_glob: bool,
     options: datafusion::datasource::listing::ListingOptions,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
+    use datafusion::datasource::file_format::parquet::ParquetFormat;
     use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 
     if check_glob {
@@ -289,8 +290,22 @@ async fn infer_native_tabular_table(
         if files.is_empty() {
             return Ok(None);
         }
-        let store = state.runtime_env().object_store(url.object_store())?;
-        let schema = options.format.infer_schema(state, &store, &files).await?;
+        let schema = match options.format.downcast_ref::<ParquetFormat>() {
+            // Through the footer cache that statistics and scans use, so each footer is read once.
+            Some(parquet) => {
+                crate::tabular_source::infer_parquet_schema(
+                    state,
+                    parquet,
+                    &url.object_store(),
+                    &files,
+                )
+                .await?
+            }
+            None => {
+                let store = state.runtime_env().object_store(url.object_store())?;
+                options.format.infer_schema(state, &store, &files).await?
+            }
+        };
         // Keep the original selector, including any glob suffix or Azure alias.
         // HTTP userinfo and query parameters may carry credentials.
         let display_source = if matches!(url.scheme(), "http" | "https") {

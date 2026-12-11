@@ -1,5 +1,6 @@
 //! Validated object-store views shared by native readers and DataFusion scans.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -102,8 +103,9 @@ enum SourceReads {
     Requested,
     /// Use strong ETags for anonymous current-object discovery.
     CurrentObject,
-    /// Upstream helpers without base GetOptions inherit this listed identity.
-    Pinned(ObjectMeta),
+    /// Upstream helpers without base GetOptions inherit these listed identities. Reads of any
+    /// other object are refused.
+    Pinned(HashMap<Path, ObjectMeta>),
 }
 
 impl fmt::Display for SourceStore {
@@ -149,34 +151,44 @@ pub(crate) fn version_pinned_store(
     inner: Arc<dyn ObjectStore>,
     meta: ObjectMeta,
 ) -> Arc<dyn ObjectStore> {
+    version_pinned_objects(inner, [meta])
+}
+
+/// Like [`version_pinned_store`], for several listed objects: each read is pinned to the
+/// identity its object was listed with.
+pub(crate) fn version_pinned_objects(
+    inner: Arc<dyn ObjectStore>,
+    metas: impl IntoIterator<Item = ObjectMeta>,
+) -> Arc<dyn ObjectStore> {
     Arc::new(SourceStore {
         inner,
-        reads: SourceReads::Pinned(meta),
+        reads: SourceReads::Pinned(
+            metas
+                .into_iter()
+                .map(|meta| (meta.location.clone(), meta))
+                .collect(),
+        ),
     })
 }
 
 impl SourceStore {
-    fn pinned_meta(&self) -> Option<&ObjectMeta> {
-        match &self.reads {
-            SourceReads::Pinned(meta) => Some(meta),
-            _ => None,
-        }
+    fn pinned_meta(&self, location: &Path) -> object_store::Result<Option<&ObjectMeta>> {
+        let SourceReads::Pinned(metas) = &self.reads else {
+            return Ok(None);
+        };
+        metas
+            .get(location)
+            .map(Some)
+            .ok_or_else(|| object_store::Error::Generic {
+                store: "version-pinned",
+                source: format!("request for {location} does not match a pinned object").into(),
+            })
     }
 
     fn pin(&self, location: &Path, mut options: GetOptions) -> object_store::Result<GetOptions> {
-        let Some(meta) = self.pinned_meta() else {
+        let Some(meta) = self.pinned_meta(location)? else {
             return Ok(options);
         };
-        if location != &meta.location {
-            return Err(object_store::Error::Generic {
-                store: "version-pinned",
-                source: format!(
-                    "request for {location} does not match pinned object {}",
-                    meta.location
-                )
-                .into(),
-            });
-        }
         let pinned = pinned_get_options(meta);
         options.version = pinned.version;
         options.if_match = pinned.if_match;
@@ -212,7 +224,7 @@ impl ObjectStore for SourceStore {
     ) -> object_store::Result<GetResult> {
         let options = self.pin(location, options)?;
         // Reject invalid pinned ranges before I/O, as the source interface does.
-        let pinned = self.pinned_meta();
+        let pinned = self.pinned_meta(location)?;
         let expected = pinned
             .map(|meta| crate::source_io::requested_range(&options, meta.size, "version-pinned"))
             .transpose()?;

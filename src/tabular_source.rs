@@ -4,13 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::object_version::{
-    current_object_store, strong_object_identity, version_pinned_store, StrongObjectIdentity,
+    current_object_store, strong_object_identity, version_pinned_objects, version_pinned_store,
+    StrongObjectIdentity,
 };
 use crate::session::TabularSource;
 
 use async_trait::async_trait;
 use datafusion::arrow::array::BooleanArray;
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::datatypes::{DataType, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::stats::Precision;
@@ -26,10 +27,13 @@ use datafusion::datasource::physical_plan::parquet::{
 use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::datasource::TableType;
 use datafusion::execution::cache::cache_manager::{
-    CachedFileMetadataEntry, FileMetadataCache, FileMetadataCacheEntry,
+    CacheManager, CacheManagerConfig, CachedFileMetadataEntry, FileMetadataCache,
+    FileMetadataCacheEntry,
 };
 use datafusion::execution::cache::CacheAccessor;
 use datafusion::execution::object_store::ObjectStoreUrl;
+use datafusion::execution::runtime_env::RuntimeEnv;
+use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
@@ -80,7 +84,8 @@ impl TabularTable {
     /// identity, so a rewritten object, or a same-named object on another origin, never answers
     /// from another file's footer. An object without a strong identity, or whose footer cannot
     /// be read, has unknown statistics, so its aggregates are computed from the rows.
-    /// Statistics are computed per scan against this table's schema.
+    /// Statistics are computed per scan against this table's schema. Float columns get no
+    /// bounds: footers leave NaN out of them (see [`without_float_bounds`]).
     ///
     /// Like `ListingTable`, an unfiltered scan with a `limit` stops reading footers once the
     /// files read so far hold more rows than the limit, and scans only those files. The
@@ -112,7 +117,7 @@ impl TabularTable {
                 let footers: Arc<dyn FileMetadataCache> = Arc::new(VersionCheckedMetadata {
                     inner: Arc::clone(footers),
                     origin: origin.to_owned(),
-                    identity: Some(identity),
+                    identities: HashMap::from([(meta.location.clone(), identity)]),
                 });
                 let statistics = DFParquetMetadata::new(store.as_ref(), &meta)
                     .with_metadata_size_hint(parquet.metadata_size_hint())
@@ -122,6 +127,7 @@ impl TabularTable {
                     .and_then(|footer| {
                         DFParquetMetadata::statistics_from_parquet_metadata(&footer, &self.schema)
                     })
+                    .map(|statistics| without_float_bounds(statistics, &self.schema))
                     .unwrap_or_else(|_| Statistics::new_unknown(&self.schema));
                 PartitionedFile::from(meta).with_statistics(Arc::new(statistics))
             })
@@ -207,7 +213,13 @@ impl TableProvider for TabularTable {
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();
-        self.format.create_physical_plan(state, config).await
+        let plan = self.format.create_physical_plan(state, config).await?;
+        let origin = self.source.url.object_store();
+        let store = state.runtime_env().object_store(&origin)?;
+        let remote = !origin.as_str().starts_with("file:");
+        Ok(with_version_checked_footers(
+            plan, state, store, &origin, remote,
+        ))
     }
 
     fn supports_filters_pushdown(
@@ -414,24 +426,13 @@ impl TableProvider for PartitionedFileTable {
         if local {
             return Ok(plan);
         }
-        let Some((scan, parquet)) = plan
-            .downcast_ref::<DataSourceExec>()
-            .and_then(|exec| exec.downcast_to_file_source::<ParquetSource>())
-        else {
-            return Ok(plan);
-        };
-        let reader = VersionCheckedParquetReader {
+        Ok(with_version_checked_footers(
+            plan,
+            state,
             store,
-            origin: self.store_url.as_str().to_owned(),
-            cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
-        };
-        let source = parquet
-            .clone()
-            .with_parquet_file_reader_factory(Arc::new(reader));
-        let config = FileScanConfigBuilder::from(scan.clone())
-            .with_source(Arc::new(source))
-            .build();
-        Ok(DataSourceExec::from_data_source(config))
+            &self.store_url,
+            true,
+        ))
     }
 
     fn supports_filters_pushdown(
@@ -442,11 +443,99 @@ impl TableProvider for PartitionedFileTable {
     }
 }
 
+/// Parquet footers leave NaN out of float bounds, while DataFusion orders NaN above every number.
+/// Exact bounds from such a footer would let the optimizer answer `max` without the NaN, or
+/// replace a column whose finite values are all equal with a constant. Clear them; row counts
+/// and null counts stay.
+fn without_float_bounds(mut statistics: Statistics, schema: &Schema) -> Statistics {
+    for (column, field) in statistics.column_statistics.iter_mut().zip(schema.fields()) {
+        let value_type = match field.data_type() {
+            DataType::Dictionary(_, value) => value.as_ref(),
+            other => other,
+        };
+        if value_type.is_floating() {
+            column.min_value = Precision::Absent;
+            column.max_value = Precision::Absent;
+        }
+    }
+    statistics
+}
+
+/// Infer a Parquet schema with DataFusion's own `infer_schema`, reading each listed file at
+/// its listed version through the footer cache that statistics and scans use. Inference would
+/// otherwise warm only DataFusion's path-keyed entries, and statistics would fetch every footer
+/// a second time.
+pub(crate) async fn infer_parquet_schema(
+    state: &SessionState,
+    format: &ParquetFormat,
+    origin: &ObjectStoreUrl,
+    files: &[ObjectMeta],
+) -> Result<SchemaRef> {
+    let runtime = state.runtime_env();
+    let caches = &runtime.cache_manager;
+    let footers = Arc::new(VersionCheckedMetadata::for_objects(
+        caches.get_file_metadata_cache(),
+        origin.as_str(),
+        files,
+    ));
+    // Keep the session's caches and limits; only footer reads go through the checked view.
+    let config = CacheManagerConfig::default()
+        .with_file_metadata_cache(Some(footers))
+        .with_metadata_cache_limit(caches.get_metadata_cache_limit())
+        .with_file_statistics_cache(caches.get_file_statistic_cache())
+        .with_file_statistics_cache_limit(caches.get_file_statistic_cache_limit())
+        .with_list_files_cache(caches.get_list_files_cache())
+        .with_list_files_cache_limit(caches.get_list_files_cache_limit());
+    let checked = SessionStateBuilder::new_from_existing(state.clone())
+        .with_runtime_env(Arc::new(RuntimeEnv {
+            memory_pool: Arc::clone(&runtime.memory_pool),
+            disk_manager: Arc::clone(&runtime.disk_manager),
+            cache_manager: CacheManager::try_new(&config)?,
+            object_store_registry: Arc::clone(&runtime.object_store_registry),
+        }))
+        .build();
+    let store = version_pinned_objects(runtime.object_store(origin)?, files.iter().cloned());
+    format.infer_schema(&checked, &store, files).await
+}
+
+/// Have a Parquet scan read footers through [`VersionCheckedMetadata`], which schema inference
+/// and statistics fill, instead of DataFusion's path-keyed entries. With `pin`, every read is
+/// also pinned to its file's listed version. Without it, reads go to `store` as DataFusion's
+/// own reader sends them, keeping the local store's single-open multi-range reads.
+fn with_version_checked_footers(
+    plan: Arc<dyn ExecutionPlan>,
+    state: &dyn Session,
+    store: Arc<dyn ObjectStore>,
+    origin: &ObjectStoreUrl,
+    pin: bool,
+) -> Arc<dyn ExecutionPlan> {
+    let Some((scan, parquet)) = plan
+        .downcast_ref::<DataSourceExec>()
+        .and_then(|exec| exec.downcast_to_file_source::<ParquetSource>())
+    else {
+        return plan;
+    };
+    let reader = VersionCheckedParquetReader {
+        store,
+        origin: origin.as_str().to_owned(),
+        cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
+        pin,
+    };
+    let source = parquet
+        .clone()
+        .with_parquet_file_reader_factory(Arc::new(reader));
+    let config = FileScanConfigBuilder::from(scan.clone())
+        .with_source(Arc::new(source))
+        .build();
+    DataSourceExec::from_data_source(config)
+}
+
 #[derive(Debug)]
 struct VersionCheckedParquetReader {
     store: Arc<dyn ObjectStore>,
     origin: String,
     cache: Arc<dyn FileMetadataCache>,
+    pin: bool,
 }
 
 impl ParquetFileReaderFactory for VersionCheckedParquetReader {
@@ -457,12 +546,16 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
         metadata_size_hint: Option<usize>,
         metrics: &ExecutionPlanMetricsSet,
     ) -> Result<Box<dyn AsyncFileReader + Send>> {
-        let cache = Arc::new(VersionCheckedMetadata {
-            inner: Arc::clone(&self.cache),
-            origin: self.origin.clone(),
-            identity: strong_object_identity(&file.object_meta),
-        });
-        let store = version_pinned_store(Arc::clone(&self.store), file.object_meta.clone());
+        let cache = Arc::new(VersionCheckedMetadata::for_objects(
+            Arc::clone(&self.cache),
+            &self.origin,
+            [&file.object_meta],
+        ));
+        let store = if self.pin {
+            version_pinned_store(Arc::clone(&self.store), file.object_meta.clone())
+        } else {
+            Arc::clone(&self.store)
+        };
         CachedParquetFileReaderFactory::new(store, cache).create_reader(
             partition_index,
             file,
@@ -473,16 +566,33 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
 }
 
 /// DataFusion's footer cache is keyed by path and validates size and modification time. Entries
-/// here are keyed by store origin and path, and are used and stored only for an object with a
-/// version or strong ETag that matches, so neither another origin's object at the same path nor
-/// a rewrite with the same size and time can answer.
+/// here are keyed by store origin and path, and are used and stored only for a listed object
+/// with a version or strong ETag that matches, so neither another origin's object at the same
+/// path nor a rewrite with the same size and time can answer. Schema inference, statistics and
+/// scans share these entries, so each footer is fetched once.
 struct VersionCheckedMetadata {
     inner: Arc<dyn FileMetadataCache>,
     origin: String,
-    identity: Option<StrongObjectIdentity>,
+    identities: HashMap<Path, StrongObjectIdentity>,
 }
 
 impl VersionCheckedMetadata {
+    fn for_objects<'a>(
+        inner: Arc<dyn FileMetadataCache>,
+        origin: &str,
+        objects: impl IntoIterator<Item = &'a ObjectMeta>,
+    ) -> Self {
+        let identities = objects
+            .into_iter()
+            .filter_map(|meta| Some((meta.location.clone(), strong_object_identity(meta)?)))
+            .collect();
+        Self {
+            inner,
+            origin: origin.to_owned(),
+            identities,
+        }
+    }
+
     fn key(&self, path: &Path) -> Path {
         Path::from_iter(
             std::iter::once(self.origin.clone())
@@ -493,14 +603,14 @@ impl VersionCheckedMetadata {
 
 impl CacheAccessor<Path, CachedFileMetadataEntry> for VersionCheckedMetadata {
     fn get(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
-        let identity = self.identity.as_ref()?;
+        let identity = self.identities.get(key)?;
         self.inner
             .get(&self.key(key))
             .filter(|cached| strong_object_identity(&cached.meta).as_ref() == Some(identity))
     }
 
     fn put(&self, key: &Path, value: CachedFileMetadataEntry) -> Option<CachedFileMetadataEntry> {
-        let identity = self.identity.as_ref()?;
+        let identity = self.identities.get(key)?;
         (strong_object_identity(&value.meta).as_ref() == Some(identity))
             .then(|| self.inner.put(&self.key(key), value))
             .flatten()
