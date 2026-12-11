@@ -200,7 +200,9 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
 /// over work polled elsewhere (a boundary, or a repartition or merge running on its own tasks)
 /// return after each batch and stay on that thread.
 pub(crate) fn root_needs_worker(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    fn inline_work_may_be_long(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    // A memory scan returns its stored batches unsplit, so a filter or projection over one may
+    // evaluate millions of rows in one poll.
+    fn inline_work_may_be_long(plan: &Arc<dyn ExecutionPlan>, computes: bool) -> bool {
         let polled_elsewhere = plan.is::<BlockingExec>()
             || plan.is::<RepartitionExec>()
             || plan
@@ -221,9 +223,18 @@ pub(crate) fn root_needs_worker(plan: &Arc<dyn ExecutionPlan>) -> bool {
             || plan.is::<DataSourceExec>()
             || plan.is::<EmptyExec>()
             || plan.is::<PlaceholderRowExec>();
-        !pass_through || plan.children().into_iter().any(inline_work_may_be_long)
+        let memory_scan = plan
+            .downcast_ref::<DataSourceExec>()
+            .is_some_and(|scan| scan.data_source().is::<MemorySourceConfig>());
+        let computes = computes || plan.is::<ProjectionExec>() || plan.is::<FilterExec>();
+        !pass_through
+            || (computes && memory_scan)
+            || plan
+                .children()
+                .into_iter()
+                .any(|child| inline_work_may_be_long(child, computes))
     }
-    plan.output_partitioning().partition_count() == 1 && inline_work_may_be_long(plan)
+    plan.output_partitioning().partition_count() == 1 && inline_work_may_be_long(plan, false)
 }
 
 /// The inputs of native joins get a cancellation check. A join can read its whole input inside one

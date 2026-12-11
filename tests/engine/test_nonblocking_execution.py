@@ -474,3 +474,50 @@ def test_cancelled_native_work_stops_promptly(tmp_path):
         before = cpu_seconds()
         time.sleep(1.5)
         assert cpu_seconds() - before < 0.5, "cancelled work kept running"
+
+
+def _interrupt_after(seconds, query):
+    """Runs `query` on this (main) thread, sends SIGINT after `seconds`, and returns how long the
+    query took to raise after the signal."""
+    import os
+    import signal
+
+    timer = threading.Timer(seconds, os.kill, (os.getpid(), signal.SIGINT))
+    timer.start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            query()
+    finally:
+        timer.cancel()
+    return time.monotonic() - start - seconds
+
+
+def test_ctrl_c_reaches_a_query_whose_native_work_fills_every_worker(tmp_path):
+    """Native operators run on the runtime's workers. While they are all busy, Ctrl-C must still
+    reach the thread waiting for the query."""
+    import os
+
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"id": pa.array(range(400_000), pa.int64())}), tmp_path / "t")
+    sql = (
+        f"SELECT count(*) FROM (SELECT id FROM read_parquet('{tmp_path}/t') LIMIT 400000) a "
+        f"JOIN (SELECT id FROM read_parquet('{tmp_path}/t') LIMIT 400000) b ON a.id + b.id < -1"
+    )
+    with chowder.Engine(progress=False) as engine:
+        partitions = max(os.cpu_count() or 1, 2)
+        engine.sql(f"SET datafusion.execution.target_partitions = {partitions}").to_arrow_table()
+        assert _interrupt_after(1.0, lambda: engine.sql(sql).to_arrow_table()) < 1.0
+
+
+def test_ctrl_c_reaches_a_filter_over_one_large_in_memory_batch():
+    """A memory scan returns its batch unsplit, so one filter poll can take seconds. It runs off
+    the waiting thread, which still answers Ctrl-C."""
+    ids = pa.array(range(8_000_000), pa.int64())
+    table = pa.table({"id": ids, "s": pa.compute.cast(ids, pa.string())}).combine_chunks()
+    with chowder.Engine(progress=False) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 1").to_arrow_table()
+        engine._session.register_memtable("big", table.to_reader())
+        sql = "SELECT id FROM big WHERE regexp_like(repeat(s, 40), '^([0-9]+[0-9])*x$')"
+        assert _interrupt_after(0.5, lambda: engine.sql(sql).to_arrow_table()) < 1.0

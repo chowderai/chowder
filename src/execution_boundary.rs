@@ -37,7 +37,7 @@ pub(crate) fn panic_error(
 /// that thread. A panic inside such a poll returns from the worker as an execution error ("task N
 /// panicked ..."); one that reaches this thread, such as a DataFusion task panic re-raised by a
 /// partition merge, becomes the stream's final error. Cancelling drops the stream; a poll already
-/// running stops at its next cancellation check, below a join.
+/// running stops when it next pulls a join input, or else runs to its end on the worker.
 pub(crate) fn drive_root(
     input: SendableRecordBatchStream,
     cancellation: Arc<crate::query_cancel::QueryCancellation>,
