@@ -3,6 +3,7 @@
 import http.server
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -12,6 +13,7 @@ from chowder.engine import _backends
 
 from tests.engine.test_read_mcap import write_mcap
 from tests.engine.test_read_tabular_directory import _write
+from tests.engine.test_tabular_freshness import _parquet_bytes, _same_size_parquet
 
 
 @pytest.mark.parametrize("scheme, service", [("az", "blob"), ("azure", "dfs")])
@@ -61,7 +63,7 @@ def test_native_azure_alias_registers_and_scans_same_authority(
 
 
 @contextmanager
-def _azure_peer(monkeypatch, objects, listed=None, returned='"test-v1"'):
+def _azure_peer(monkeypatch, objects, listed=None, returned='"test-v1"', *, gate=None):
     requests = []
     matches = []
 
@@ -89,6 +91,8 @@ def _azure_peer(monkeypatch, objects, listed=None, returned='"test-v1"'):
                 requests.append(url.path)
                 if not head:
                     matches.append(self.headers.get("If-Match"))
+                if gate is not None:
+                    gate(head, len(matches))
                 body = objects[url.path]
                 payload = body
                 byte_range = self.headers.get("Range") or self.headers.get("x-ms-range")
@@ -168,3 +172,84 @@ def test_azure_parquet_rejects_changed_listing_etag(tmp_path, monkeypatch):
                 "SELECT * FROM read_parquet('az://acct.blob.core.windows.net/container/folder/')"
             )
         assert matches and set(matches) == {'"0xABC"'}
+
+
+_BLOB = "/container/folder/values.parquet"
+_SELECT = f"SELECT * FROM read_parquet('az://acct.blob.core.windows.net{_BLOB}')"
+
+
+def test_parquet_schema_is_scoped_to_the_registered_store(monkeypatch):
+    first = _parquet_bytes([1], column="a")
+    second = _parquet_bytes([2, 3, 4], column="b")
+    assert len(first) != len(second)
+    with chowder.Engine() as engine, _azure_peer(monkeypatch, {_BLOB: first}):
+        assert engine.sql(_SELECT).to_arrow_table().to_pylist() == [{"a": 1}]
+        with _azure_peer(monkeypatch, {_BLOB: second}):
+            assert engine.sql(_SELECT).to_arrow_table().to_pylist() == [
+                {"b": 2},
+                {"b": 3},
+                {"b": 4},
+            ]
+
+
+def test_parquet_footer_is_scoped_to_the_registered_store(monkeypatch):
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    count = _SELECT.replace("*", "count(*) AS n")
+    with chowder.Engine() as engine, _azure_peer(monkeypatch, {_BLOB: first}):
+        saved = engine.sql(count)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 3}]
+        with _azure_peer(monkeypatch, {_BLOB: second}) as (_, gets):
+            assert engine.sql(count).to_arrow_table().to_pylist() == [{"n": 4}]
+            assert len(gets) == 1
+            gets.clear()
+            assert saved.to_arrow_table().to_pylist() == [{"n": 4}]
+            assert not gets
+
+
+@pytest.mark.parametrize("replacement", ['"A"', '"B"'], ids=["same-etag", "different-etag"])
+@pytest.mark.parametrize("pause", ["preflight", "head", "data"])
+def test_parquet_execution_keeps_its_store(monkeypatch, replacement, pause):
+    # Switch after registration, during discovery or during a data read. B's query
+    # must finish independently, even when both servers reuse the same validator.
+    started, resume = threading.Event(), threading.Event()
+
+    if pause == "preflight":
+        register = chowder.Engine._register_native_source_stores
+
+        def pause_after_registration(self, query, **kwargs):
+            register(self, query, **kwargs)
+            if query == _SELECT:
+                started.set()
+                assert resume.wait(15)
+
+        monkeypatch.setattr(
+            chowder.Engine, "_register_native_source_stores", pause_after_registration
+        )
+
+    def gate(head, get_number):
+        if (pause == "head" and head) or (pause == "data" and not head and get_number == 2):
+            started.set()
+            assert resume.wait(15)
+
+    other = _BLOB.replace("values", "other")
+    with (
+        chowder.Engine() as engine,
+        _azure_peer(monkeypatch, {_BLOB: _parquet_bytes([1])}, returned='"A"', gate=gate) as (_, a),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        pending = pool.submit(lambda: engine.sql(_SELECT).to_arrow_table().to_pylist())
+        try:
+            assert started.wait(10)
+            objects = {_BLOB: _parquet_bytes([2]), other: _parquet_bytes([3])}
+            with _azure_peer(monkeypatch, objects, returned=replacement) as (requests, _):
+                try:
+                    assert engine.sql(
+                        _SELECT.replace("values", "other")
+                    ).to_arrow_table().to_pylist() == [{"v": 3}]
+                finally:
+                    resume.set()
+                assert pending.result(timeout=10) == [{"v": 1}]
+                assert a and set(a) == {'"A"'}
+                assert _BLOB not in requests
+        finally:
+            resume.set()

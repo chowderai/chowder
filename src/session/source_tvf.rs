@@ -241,6 +241,11 @@ fn build_native_listing_table(
         .build();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
+    // Carry this execution's bindings onto the independent inference runtime.
+    let state = match &cancellation {
+        Some(query) => super::prepare_query_state(state, query),
+        None => state,
+    };
     let task = infer_handle.spawn(async move {
         let out = infer_native_tabular_table(
             &state,
@@ -317,7 +322,7 @@ async fn infer_native_tabular_table(
                 .await?
             }
             None => {
-                let store = state.runtime_env().object_store(url.object_store())?;
+                let store = crate::source_stores::execution_store(state, &url.object_store())?;
                 options.format.infer_schema(state, &store, &files).await?
             }
         };
@@ -368,7 +373,7 @@ impl TabularSource {
         if source.url.get_glob().is_none() {
             let url = &source.url;
             if !url.is_collection() {
-                let store = state.runtime_env().object_store(url.object_store())?;
+                let store = crate::source_stores::execution_store(state, &url.object_store())?;
                 match store.head(url.prefix()).await {
                     Ok(file) => return Ok((source, vec![file])),
                     Err(StoreError::NotFound { .. }) => {}
@@ -404,7 +409,7 @@ impl TabularSource {
     pub(crate) async fn discover(&self, state: &dyn Session) -> DFResult<Vec<ObjectMeta>> {
         let url = &self.url;
         if self.extensions.is_none() && url.get_glob().is_none() {
-            let store = state.runtime_env().object_store(url.object_store())?;
+            let store = crate::source_stores::execution_store(state, &url.object_store())?;
             return match store.head(url.prefix()).await {
                 Ok(file) if file.size > 0 => Ok(vec![file]),
                 Ok(_) => Ok(Vec::new()),
@@ -439,7 +444,7 @@ async fn list_native_tabular_files(
     directory_extensions: Option<&[&str]>,
     require_prefix: bool,
 ) -> DFResult<Vec<ObjectMeta>> {
-    let store = state.runtime_env().object_store(url.object_store())?;
+    let store = crate::source_stores::execution_store(state, &url.object_store())?;
     // List directly so both inference and execution see fresh object metadata.
     let glob_options = glob::MatchOptions {
         require_literal_separator: true,

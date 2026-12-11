@@ -25,7 +25,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, SeekFrom};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow::array::builder::{
@@ -247,42 +247,6 @@ struct McapSummaryCacheKey {
     source: String,
     size: u64,
     identity: StrongObjectIdentity,
-}
-
-#[derive(Default)]
-struct McapStoreIdentityRegistry {
-    next: u64,
-    stores: HashMap<usize, (Weak<dyn ObjectStore>, u64)>,
-}
-
-static MCAP_STORE_IDENTITIES: LazyLock<Mutex<McapStoreIdentityRegistry>> =
-    LazyLock::new(|| Mutex::new(McapStoreIdentityRegistry::default()));
-
-fn mcap_store_id(store: &Arc<dyn ObjectStore>) -> u64 {
-    let address = Arc::as_ptr(store) as *const () as usize;
-    let mut registry = MCAP_STORE_IDENTITIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((registered, id)) = registry.stores.get(&address) {
-        if registered
-            .upgrade()
-            .is_some_and(|registered| Arc::ptr_eq(&registered, store))
-        {
-            return *id;
-        }
-    }
-    // Pointer addresses are reusable after an Arc is dropped. Assign a monotonic generation and
-    // retain only Weak references so a newly allocated store at the same address cannot inherit
-    // another store's cached bytes or credentials.
-    registry.next = registry.next.wrapping_add(1).max(1);
-    let id = registry.next;
-    registry.stores.insert(address, (Arc::downgrade(store), id));
-    if registry.stores.len() > 1_024 {
-        registry
-            .stores
-            .retain(|_, (store, _)| store.strong_count() > 0);
-    }
-    id
 }
 
 #[derive(Debug)]
@@ -631,7 +595,7 @@ impl fmt::Debug for McapObject {
 impl McapObject {
     fn summary_cache_key(&self) -> Option<McapSummaryCacheKey> {
         let identity = strong_object_identity(&self.object_meta)?;
-        let store_id = mcap_store_id(&self.store);
+        let store_id = crate::source_stores::store_id(&self.store);
         Some(McapSummaryCacheKey {
             store_id,
             source: self.source.clone(),

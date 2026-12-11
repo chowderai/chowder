@@ -170,6 +170,7 @@ pub(crate) fn token_from_python_check(
 }
 
 pub(crate) struct QueryCancellation {
+    pub(crate) stores: crate::source_stores::ExecutionStores,
     /// Stable identity for this whole execution, from Python preflight through the final stream
     /// poll. Active-query registration ids are deliberately unsuitable: a dormant reader
     /// unregisters after planning and registers again on first pull, while progress must retain one
@@ -209,6 +210,7 @@ impl QueryCancellation {
     pub(crate) fn new(progress_enabled: bool) -> Self {
         let signal = CancellationToken::new();
         Self {
+            stores: Default::default(),
             execution_id: NEXT_EXECUTION_ID.fetch_add(1, Ordering::Relaxed),
             progress: Arc::new(crate::udf_progress::UdfProgress::new(progress_enabled)),
             cancelled: AtomicBool::default(),

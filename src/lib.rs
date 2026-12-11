@@ -28,6 +28,7 @@ mod object_version;
 mod remote_source;
 mod source_io;
 mod source_stop;
+mod source_stores;
 // Native lazy MCAP source over local and object-store inputs.
 mod mcap;
 
