@@ -18,7 +18,44 @@ use futures::task::{waker, ArcWake, AtomicWaker};
 use futures::{Future, Stream, TryStreamExt};
 
 mod plan;
-pub(crate) use plan::{nonblocking_expr, NonblockingExecutionRule};
+pub(crate) use plan::{nonblocking_expr, root_needs_worker, NonblockingExecutionRule};
+
+/// An execution error carrying the panic's message, when its payload is a string.
+pub(crate) fn panic_error(
+    payload: &(dyn std::any::Any + Send),
+) -> datafusion::error::DataFusionError {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload");
+    exec_datafusion_err!("query execution panicked with message \"{message}\"")
+}
+
+/// Prepares a query's root stream for the thread that waits on it. With `isolate_root`, the stream
+/// is polled on a blocking worker, one demanded poll at a time, so a long inline poll never holds
+/// that thread. A panic inside such a poll returns from the worker as an execution error ("task N
+/// panicked ..."); one that reaches this thread, such as a DataFusion task panic re-raised by a
+/// partition merge, becomes the stream's final error. Cancelling drops the stream; a poll already
+/// running stops when it next pulls a join input, or else runs to its end on the worker.
+pub(crate) fn drive_root(
+    input: SendableRecordBatchStream,
+    cancellation: Arc<crate::query_cancel::QueryCancellation>,
+    isolate_root: bool,
+) -> SendableRecordBatchStream {
+    use futures::StreamExt;
+
+    let schema = input.schema();
+    let input = if isolate_root {
+        isolate(Arc::clone(&schema), move || Ok(input), Some(cancellation))
+    } else {
+        input
+    };
+    let caught = std::panic::AssertUnwindSafe(input)
+        .catch_unwind()
+        .map(|item| item.unwrap_or_else(|payload| Err(panic_error(payload.as_ref()))));
+    Box::pin(datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(schema, caught))
+}
 
 /// Async plan tasks may run on a different thread from the Python query bridge.
 /// Recover their authority from TaskContext and install it only while polling.
@@ -298,6 +335,50 @@ mod tests {
 
     fn batch() -> RecordBatch {
         RecordBatch::try_from_iter(vec![("n", Arc::new(Int32Array::from(vec![1])) as _)]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn root_stream_panic_becomes_a_final_execution_error() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let input: SendableRecordBatchStream = Box::pin(RecordBatchStreamAdapter::new(
+            batch().schema(),
+            futures::stream::poll_fn(move |_| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    std::task::Poll::Ready(Some(Ok(batch())))
+                } else {
+                    panic!("list array")
+                }
+            }),
+        ));
+        let cancellation = Arc::new(crate::query_cancel::QueryCancellation::new(false));
+        let mut stream = drive_root(input, cancellation, false);
+        assert_eq!(stream.next().await.unwrap().unwrap().num_rows(), 1);
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains(r#"query execution panicked with message "list array""#),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn isolated_root_panic_becomes_a_final_execution_error() {
+        let input: SendableRecordBatchStream = Box::pin(RecordBatchStreamAdapter::new(
+            batch().schema(),
+            futures::stream::poll_fn(|_| -> std::task::Poll<Option<Result<RecordBatch>>> {
+                panic!("list array")
+            }),
+        ));
+        let cancellation = Arc::new(crate::query_cancel::QueryCancellation::new(false));
+        let mut stream = drive_root(input, cancellation, true);
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains("panicked") && error.contains("list array"),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
     }
 
     #[test]
