@@ -195,14 +195,14 @@ fn native_operator(plan: &Arc<dyn ExecutionPlan>) -> bool {
     plan.is::<CrossJoinExec>()
 }
 
-/// Whether polling the single output partition of a query's root may run long work inline, so the
-/// root should be polled off the thread that waits for it. Pass-through operators over a scan or
-/// over work polled elsewhere (a boundary, or a repartition or merge running on its own tasks)
-/// return after each batch and stay on that thread.
+/// Whether the query's root should be polled off the thread that waits for it. That thread only
+/// moves batches: a single-partition root is polled on a worker unless every operator it runs
+/// inline just forwards, slices or merges batches and evaluates no expression. Expression cost
+/// depends on the data (one row of a string function can take seconds), not on the operator.
+/// Work polled elsewhere (a boundary, or a repartition or merge running its inputs on their own
+/// tasks) does not count.
 pub(crate) fn root_needs_worker(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    // A memory scan returns its stored batches unsplit, so a filter or projection over one may
-    // evaluate millions of rows in one poll.
-    fn inline_work_may_be_long(plan: &Arc<dyn ExecutionPlan>, computes: bool) -> bool {
+    fn evaluates_inline(plan: &Arc<dyn ExecutionPlan>) -> bool {
         let polled_elsewhere = plan.is::<BlockingExec>()
             || plan.is::<RepartitionExec>()
             || plan
@@ -211,30 +211,35 @@ pub(crate) fn root_needs_worker(plan: &Arc<dyn ExecutionPlan>) -> bool {
         if polled_elsewhere {
             return false;
         }
-        let pass_through = plan.is::<ProjectionExec>()
-            || plan.is::<FilterExec>()
-            || plan.is::<GlobalLimitExec>()
-            || plan.is::<LocalLimitExec>()
-            || plan.is::<CoalescePartitionsExec>()
-            || plan.is::<UnionExec>()
-            || plan.is::<crate::operators::ordered_coalesce::OrderedCoalesceExec>()
-            || plan.is::<CooperativeExec>()
-            || plan.is::<CancelCheckExec>()
-            || plan.is::<DataSourceExec>()
-            || plan.is::<EmptyExec>()
-            || plan.is::<PlaceholderRowExec>();
-        let memory_scan = plan
-            .downcast_ref::<DataSourceExec>()
-            .is_some_and(|scan| scan.data_source().is::<MemorySourceConfig>());
-        let computes = computes || plan.is::<ProjectionExec>() || plan.is::<FilterExec>();
-        !pass_through
-            || (computes && memory_scan)
-            || plan
-                .children()
-                .into_iter()
-                .any(|child| inline_work_may_be_long(child, computes))
+        let moves_data = if let Some(project) = plan.downcast_ref::<ProjectionExec>() {
+            project.expr().iter().all(|expr| expr.expr.is::<Column>())
+        } else if let Some(scan) = plan.downcast_ref::<DataSourceExec>() {
+            let source = scan.data_source();
+            source.is::<MemorySourceConfig>()
+                || source
+                    .downcast_ref::<FileScanConfig>()
+                    .is_some_and(|config| {
+                        let file = config.file_source();
+                        file.is::<ParquetSource>()
+                            && file.filter().is_none()
+                            && file.projection().is_none_or(|projection| {
+                                projection.iter().all(|column| column.expr.is::<Column>())
+                            })
+                    })
+        } else {
+            plan.is::<GlobalLimitExec>()
+                || plan.is::<LocalLimitExec>()
+                || plan.is::<CoalescePartitionsExec>()
+                || plan.is::<UnionExec>()
+                || plan.is::<crate::operators::ordered_coalesce::OrderedCoalesceExec>()
+                || plan.is::<CooperativeExec>()
+                || plan.is::<CancelCheckExec>()
+                || plan.is::<EmptyExec>()
+                || plan.is::<PlaceholderRowExec>()
+        };
+        !moves_data || plan.children().into_iter().any(evaluates_inline)
     }
-    plan.output_partitioning().partition_count() == 1 && inline_work_may_be_long(plan, false)
+    plan.output_partitioning().partition_count() == 1 && evaluates_inline(plan)
 }
 
 /// The inputs of native joins get a cancellation check. A join can read its whole input inside one
@@ -397,6 +402,46 @@ mod tests {
             RecordBatch::try_from_iter([("n", Arc::new(Int32Array::from(vec![1, 2])) as _)])
                 .unwrap();
         MemorySourceConfig::try_new_exec(&[vec![batch.clone()]], batch.schema(), None).unwrap()
+    }
+
+    #[test]
+    fn native_join_inputs_get_a_cancellation_check() {
+        let join: Arc<dyn ExecutionPlan> = Arc::new(CrossJoinExec::new(memory(), memory()));
+        let rewritten = optimize(join);
+        assert!(rewritten.is::<CrossJoinExec>());
+        for child in rewritten.children() {
+            assert!(child.is::<CancelCheckExec>());
+            assert!(child.children()[0].is::<DataSourceExec>());
+        }
+        // Re-running the rule adds no second check.
+        let again = optimize(rewritten.clone());
+        assert!(again.children()[0].children()[0].is::<DataSourceExec>());
+    }
+
+    #[tokio::test]
+    async fn cancellation_check_ends_its_stream_without_pulling_more_input() {
+        let batch =
+            RecordBatch::try_from_iter([("n", Arc::new(Int32Array::from(vec![1, 2])) as _)])
+                .unwrap();
+        let input = MemorySourceConfig::try_new_exec(
+            &[vec![batch.clone(), batch.clone(), batch.clone()]],
+            batch.schema(),
+            None,
+        )
+        .unwrap();
+        let token = Arc::new(crate::query_cancel::QueryCancellation::new(false));
+        let ctx = Arc::new(TaskContext::default().with_session_config(
+            datafusion::prelude::SessionConfig::new().with_extension(Arc::clone(&token)),
+        ));
+        let mut stream = CancelCheckExec { input }.execute(0, ctx).unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), batch);
+        token.cancel();
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains(crate::query_cancel::CANCELLED_MARKER),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
     }
 
     #[test]

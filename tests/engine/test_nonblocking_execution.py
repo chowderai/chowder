@@ -441,41 +441,6 @@ def test_interrupt_does_not_wait_for_a_long_inline_poll(tmp_path):
             assert time.monotonic() - interrupted < 1
 
 
-def test_cancelled_native_work_stops_promptly(tmp_path):
-    """After interrupt, a multi-partition nested-loop join running inside DataFusion's own tasks
-    stops within about one batch instead of computing to completion in the background."""
-    import resource
-
-    import pyarrow.parquet as pq
-
-    for name in ("a", "b"):
-        pq.write_table(pa.table({name: pa.array(range(120_000), pa.int64())}), tmp_path / name)
-    sql = (
-        f"SELECT count(*) FROM read_parquet('{tmp_path}/a') a "
-        f"JOIN read_parquet('{tmp_path}/b') b ON a.a + b.b < -1"
-    )
-
-    def cpu_seconds():
-        usage = resource.getrusage(resource.RUSAGE_SELF)
-        return usage.ru_utime + usage.ru_stime
-
-    with chowder.Engine(progress=False) as engine:
-        engine.sql("SET datafusion.execution.target_partitions = 4").to_arrow_table()
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            task = pool.submit(lambda: engine.sql(sql).to_arrow_table())
-            time.sleep(0.5)
-            interrupted = time.monotonic()
-            while not task.done() and time.monotonic() - interrupted < 10:
-                engine.interrupt()
-                time.sleep(0.05)
-            with pytest.raises(chowder.QueryCancelledError):
-                task.result(timeout=0)
-        time.sleep(0.5)
-        before = cpu_seconds()
-        time.sleep(1.5)
-        assert cpu_seconds() - before < 0.5, "cancelled work kept running"
-
-
 def _interrupt_after(seconds, query):
     """Runs `query` on this (main) thread, sends SIGINT after `seconds`, and returns how long the
     query took to raise after the signal."""
@@ -521,3 +486,44 @@ def test_ctrl_c_reaches_a_filter_over_one_large_in_memory_batch():
         engine._session.register_memtable("big", table.to_reader())
         sql = "SELECT id FROM big WHERE regexp_like(repeat(s, 40), '^([0-9]+[0-9])*x$')"
         assert _interrupt_after(0.5, lambda: engine.sql(sql).to_arrow_table()) < 1.0
+
+
+@pytest.mark.parametrize("stop", ["ctrl_c", "interrupt"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT levenshtein(s, t) FROM read_parquet('{path}')",
+        "SELECT s FROM read_parquet('{path}') WHERE levenshtein(s, t) > 0",
+    ],
+    ids=["scan_projection", "filter"],
+)
+def test_stopping_reaches_a_slow_expression_in_a_single_partition_scan(tmp_path, sql, stop):
+    """The thread waiting for a query evaluates no expression, so a slow expression, even one
+    pushed into the scan, cannot delay Ctrl-C or interrupt."""
+    import pyarrow.parquet as pq
+
+    pq.write_table(
+        pa.table(
+            {
+                "s": ["ab" * 4000 + str(i) for i in range(64)],
+                "t": ["ba" * 4000 + str(i) for i in range(64)],
+            }
+        ),
+        tmp_path / "x.parquet",
+    )
+    with chowder.Engine(progress=False) as engine:
+        engine.sql("SET datafusion.execution.target_partitions = 1").to_arrow_table()
+        query = sql.format(path=tmp_path / "x.parquet")
+        if stop == "ctrl_c":
+            assert _interrupt_after(0.3, lambda: engine.sql(query).to_arrow_table()) < 1.0
+            return
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(lambda: engine.sql(query).to_arrow_table())
+            time.sleep(0.3)
+            interrupted = time.monotonic()
+            while not task.done() and time.monotonic() - interrupted < 10:
+                engine.interrupt()
+                time.sleep(0.02)
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=0)
+            assert time.monotonic() - interrupted < 1.0
