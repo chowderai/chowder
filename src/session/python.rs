@@ -795,6 +795,20 @@ impl ChowderSession {
         })
     }
 
+    /// Snapshot the client while Python still owns the registration lock.
+    fn bind_object_store(&self, url: &str, execution: &QueryExecution) -> PyResult<()> {
+        use datafusion::execution::object_store::ObjectStoreUrl;
+        let parsed = Url::parse(url).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let origin = ObjectStoreUrl::parse(&parsed[..url::Position::BeforePath])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        execution
+            .cancellation()
+            .stores
+            .resolve(&self.ctx.runtime_env(), &origin)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(())
+    }
+
     fn deregister_table(&self, name: String) -> PyResult<()> {
         self.ctx
             .deregister_table(&name)

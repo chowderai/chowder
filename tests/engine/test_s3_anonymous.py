@@ -668,6 +668,7 @@ def test_dataset_registration_preserves_scheme_credential_refresh(
     monkeypatch.setattr(_backends, "_resolve_remote_config", resolve)
     engine = object.__new__(_engine.Engine)
     engine._s3_access = _s3.S3Access()
+    engine._store_lock = threading.Lock()
     engine._native_stores_registered = {}
     engine._session = Session()
     with caplog.at_level(logging.INFO, logger="chowder.engine._s3"):

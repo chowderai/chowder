@@ -537,6 +537,7 @@ class Engine:
         # image embeddings share the managed Qwen3-VL space.
         self._embed_config = embed_config if embed_config is not None else EmbedConfig()
         self._reg_lock = threading.Lock()
+        self._store_lock = threading.Lock()
         # Cache resolved hf:// tabular registrations per session; see _register_hf_tabular.
         self._hf_registered: set[str] = set()
         # Map object-store authority to credential fingerprint. Re-register on rotation;
@@ -863,7 +864,9 @@ class Engine:
             if is_pinned(urls):
                 self._hf_registered.add(uri)
 
-    def _register_native_source_stores(self, query: str) -> None:
+    def _register_native_source_stores(
+        self, query: str, *, execution: _QueryExecution | None = None
+    ) -> None:
         """Register the object store for each remote NATIVE-source reference (``read_text`` /
         ``read_json`` / ``read_csv`` / ``read_parquet`` / ``read_mcap``), so its Rust-native file
         table streams the file using range reads and format-specific pushdown rather than the
@@ -951,10 +954,14 @@ class Engine:
             else:
                 config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
-            if self._native_stores_registered.get(authority) == fp:
-                continue
-            self._session.register_object_store(store_uri, config)
-            self._native_stores_registered[authority] = fp
+            # Keep fingerprint, replacement and execution binding atomic. Credential
+            # resolution above and all discovery and data reads stay outside this lock.
+            with self._store_lock:
+                if self._native_stores_registered.get(authority) != fp:
+                    self._session.register_object_store(store_uri, config)
+                    self._native_stores_registered[authority] = fp
+                if execution is not None:
+                    self._session.bind_object_store(store_uri, execution)
 
     def _run(self, query: str, scope: Any = None) -> SqlResult:
         """Plan ``query`` into a relation or statement result, optionally auto-registering
@@ -977,7 +984,7 @@ class Engine:
         try:
             self._register_hf_tabular(query, execution=execution)
             raise_if_cancelled()
-            self._register_native_source_stores(query)
+            self._register_native_source_stores(query, execution=execution)
             raise_if_cancelled()
             if scope is not None:
                 leases, has_one_shot = self._autocapture_scope(query, scope, execution=execution)
@@ -1415,14 +1422,16 @@ class Engine:
                         key: value for key, value in config.items() if key != "chowder_s3_reader"
                     }
                     # Other backends can refresh credentials from files the fingerprint omits.
-                    if scheme == "s3":
-                        store_authority = f"{scheme}://{authority}"
-                        fingerprint = _config_fingerprint(config, scheme=scheme)
-                        if self._native_stores_registered.get(store_authority) != fingerprint:
+                    with self._store_lock:
+                        if scheme == "s3":
+                            store_authority = f"{scheme}://{authority}"
+                            fingerprint = _config_fingerprint(config, scheme=scheme)
+                            if self._native_stores_registered.get(store_authority) != fingerprint:
+                                self._session.register_object_store(url, config)
+                                self._native_stores_registered[store_authority] = fingerprint
+                        else:
                             self._session.register_object_store(url, config)
-                            self._native_stores_registered[store_authority] = fingerprint
-                    else:
-                        self._session.register_object_store(url, config)
+                            self._native_stores_registered.pop(f"{scheme}://{authority}", None)
             paths = urls
         else:
             from pathlib import Path

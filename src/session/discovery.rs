@@ -121,7 +121,7 @@ impl TabularSource {
 
     async fn load(&self, state: &dyn Session) -> DFResult<Discovery> {
         let (exists, files) = if self.is_literal() {
-            let store = state.runtime_env().object_store(self.url.object_store())?;
+            let store = crate::source_stores::execution_store(state, &self.url.object_store())?;
             match store.head(self.url.prefix()).await {
                 Ok(file) if file.size > 0 => (true, vec![file]),
                 Ok(_) => (true, Vec::new()),
@@ -163,7 +163,7 @@ async fn list_native_tabular_files(
     url: &ListingTableUrl,
     directory_extensions: Option<&[&str]>,
 ) -> DFResult<(bool, Vec<ObjectMeta>)> {
-    let store = state.runtime_env().object_store(url.object_store())?;
+    let store = crate::source_stores::execution_store(state, &url.object_store())?;
     // Never consult the session-wide listing cache.
     let glob_options = glob::MatchOptions {
         require_literal_separator: true,

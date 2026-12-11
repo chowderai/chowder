@@ -317,7 +317,7 @@ async fn infer_native_tabular_table(
                 .await?
             }
             None => {
-                let store = state.runtime_env().object_store(url.object_store())?;
+                let store = crate::source_stores::execution_store(state, &url.object_store())?;
                 options.format.infer_schema(state, &store, &files).await?
             }
         };

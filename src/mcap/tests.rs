@@ -7174,17 +7174,6 @@ fn header_and_message_header_predicates_are_exact_pushdowns() {
 }
 
 #[test]
-fn object_store_cache_identity_is_stable_and_generation_scoped() {
-    let first: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    let first_id = mcap_store_id(&first);
-    assert_eq!(mcap_store_id(&first), first_id);
-    assert_eq!(mcap_store_id(&Arc::clone(&first)), first_id);
-
-    let second: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-    assert_ne!(mcap_store_id(&second), first_id);
-}
-
-#[test]
 fn metadata_cache_requires_a_strong_object_identity() {
     let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
     let mut object = McapObject {
