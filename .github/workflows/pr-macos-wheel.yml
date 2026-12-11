@@ -65,12 +65,20 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Set up Python 3.12
         run: uv python install 3.12
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Match the existing CI cache prefix (key + job ID).
+          shared-key: py3.12-wheel-build-wheel-macos
+          save-if: "false"
       - name: Set up native reader build
         uses: ./.github/actions/setup-reader-runtime
       - name: Build, check, and install the wheel
         env:
           MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair"
         run: |
+          # Relink Chowder in case wheel repair patched a cached Cargo output.
+          cargo clean --release -p chowder
           uv build --wheel --out-dir dist --clear
           wheels=(dist/*-cp312-abi3-macosx_*_arm64.whl)
           test "${#wheels[@]}" -eq 1
