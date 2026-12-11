@@ -351,7 +351,8 @@ def test_engine_read_json_invalid_gzip_raises(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("entry_point", ["sql", "python"])
-def test_read_json_gzip_glob(tmp_path: Path, entry_point: str) -> None:
+@pytest.mark.parametrize("suffix", ["gz", "g[z]"])
+def test_read_json_gzip_glob(tmp_path: Path, entry_point: str, suffix: str) -> None:
     """A gzip glob returns typed rows from every matching file."""
     rows = [
         {"id": 1, "event": "click"},
@@ -364,9 +365,46 @@ def test_read_json_gzip_glob(tmp_path: Path, entry_point: str) -> None:
 
     with chowder.Engine() as engine:
         if entry_point == "sql":
-            tbl = engine.sql(f"SELECT * FROM read_json('{tmp_path}/*.jsonl.gz')").to_arrow_table()
+            tbl = engine.sql(f"SELECT * FROM read_json('{tmp_path}/*.jsonl.{suffix}')").to_arrow_table()
         else:
-            tbl = engine.read_json(f"{tmp_path}/*.jsonl.gz").to_arrow_table()
+            tbl = engine.read_json(f"{tmp_path}/*.jsonl.{suffix}").to_arrow_table()
 
     assert sorted(tbl.to_pylist(), key=lambda row: row["id"]) == rows
     assert _types(tbl) == {"id": "int64", "event": "string"}
+
+
+@pytest.mark.parametrize("use_glob", [False, True], ids=["file", "glob"])
+def test_read_json_zero_byte_gzip_raises(tmp_path: Path, use_glob: bool) -> None:
+    """A zero-byte gzip input raises even when a glob also matches valid data."""
+    (tmp_path / "bad.jsonl.gz").write_bytes(b"")
+    (tmp_path / "valid.jsonl.gz").write_bytes(gzip.compress(b'{"id": 1}\n'))
+    pattern = f"{tmp_path}/*.jsonl.gz" if use_glob else f"{tmp_path}/bad.jsonl.gz"
+
+    with (
+        chowder.Engine() as engine,
+        pytest.raises(chowder.SQLPlanningError, match="invalid gzip header: zero-byte file"),
+    ):
+        engine.read_json(pattern).to_arrow_table()
+
+
+def test_read_json_empty_gzip_archive(tmp_path: Path) -> None:
+    """A valid gzip archive containing zero records returns an empty result."""
+    (tmp_path / "empty.jsonl.gz").write_bytes(gzip.compress(b""))
+
+    with chowder.Engine() as engine:
+        tbl = engine.read_json(f"{tmp_path}/empty.jsonl.gz").to_arrow_table()
+
+    assert tbl.num_rows == 0
+
+
+def test_read_json_directory_with_gzip_suffix(tmp_path: Path) -> None:
+    """A directory named like a gzip file can contain plain NDJSON."""
+    directory = tmp_path / "archive.jsonl.gz"
+    directory.mkdir()
+    (directory / "events.jsonl").write_text('{"id": 1}\n', encoding="utf-8")
+
+    with chowder.Engine() as engine:
+        tbl = engine.read_json(str(directory)).to_arrow_table()
+
+    assert tbl.to_pylist() == [{"id": 1}]
+    assert _types(tbl) == {"id": "int64"}

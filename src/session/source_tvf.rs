@@ -198,20 +198,14 @@ fn build_native_listing_table(
     glob: &str,
 ) -> DFResult<Arc<dyn TableProvider>> {
     use datafusion::arrow::datatypes::Schema;
-    use datafusion::datasource::file_format::json::JsonFormat;
     use datafusion::datasource::listing::ListingOptions;
     use datafusion::datasource::MemTable;
-    use datafusion_datasource::file_compression_type::FileCompressionType;
 
     if kind == "text" {
         return build_native_text_table(registry, glob);
     }
 
-    let file_format = if kind == "json" && glob.ends_with(".jsonl.gz") {
-        Arc::new(JsonFormat::default().with_file_compression_type(FileCompressionType::GZIP))
-    } else {
-        native_file_format(kind)?
-    };
+    let file_format = native_file_format(kind)?;
     let fn_name = format!("read_{kind}");
 
     let empty_table = || -> DFResult<Arc<dyn TableProvider>> {
@@ -283,13 +277,16 @@ async fn infer_native_tabular_table(
     source_input: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
     check_glob: bool,
-    options: datafusion::datasource::listing::ListingOptions,
+    mut options: datafusion::datasource::listing::ListingOptions,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
     use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 
     if check_glob {
         let url = &urls[0]; // Non-HF resolution returns one URL.
         let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
+        if kind == "json" {
+            options.format = json_format_for_files(&files)?;
+        }
         files.retain(|file| file.size > 0);
         // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
@@ -317,10 +314,42 @@ async fn infer_native_tabular_table(
             discovery_context,
         ))));
     }
+    if kind == "json" && source_input.ends_with(".jsonl.gz") {
+        options.format = gzip_json_format();
+    }
     let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
     Ok(Some(Arc::new(ListingTable::try_new(
         config.infer_schema(state).await?,
     )?)))
+}
+
+/// Select gzip for a nonempty set of .jsonl.gz files and reject zero-byte archives.
+fn json_format_for_files(
+    files: &[ObjectMeta],
+) -> DFResult<Arc<dyn datafusion::datasource::file_format::FileFormat>> {
+    if files.is_empty()
+        || files
+            .iter()
+            .any(|file| !file.location.as_ref().ends_with(".jsonl.gz"))
+    {
+        return native_file_format("json");
+    }
+
+    if let Some(file) = files.iter().find(|file| file.size == 0) {
+        return Err(exec_datafusion_err!(
+            "invalid gzip header: zero-byte file {}",
+            file.location
+        ));
+    }
+
+    Ok(gzip_json_format())
+}
+
+fn gzip_json_format() -> Arc<dyn datafusion::datasource::file_format::FileFormat> {
+    use datafusion::datasource::file_format::json::JsonFormat;
+    use datafusion_datasource::file_compression_type::FileCompressionType;
+
+    Arc::new(JsonFormat::default().with_file_compression_type(FileCompressionType::GZIP))
 }
 
 #[derive(Debug)]
@@ -371,9 +400,14 @@ impl TabularSource {
             }
             source.extensions = Some(extensions);
         }
-        let files =
-            list_native_tabular_files(state, &source.url, source.extensions, require_prefix)
-                .await?;
+        let files = list_native_tabular_files(
+            state,
+            &source.url,
+            source.extensions,
+            require_prefix,
+            kind == "json",
+        )
+        .await?;
         Ok((source, files))
     }
 
@@ -391,7 +425,7 @@ impl TabularSource {
             };
         }
 
-        list_native_tabular_files(state, url, self.extensions, false).await
+        list_native_tabular_files(state, url, self.extensions, false, false).await
     }
 }
 
@@ -414,6 +448,7 @@ async fn list_native_tabular_files(
     url: &ListingTableUrl,
     directory_extensions: Option<&[&str]>,
     require_prefix: bool,
+    include_empty_gzip: bool,
 ) -> DFResult<Vec<ObjectMeta>> {
     let store = state.runtime_env().object_store(url.object_store())?;
     // List directly so both inference and execution see fresh object metadata.
@@ -427,7 +462,9 @@ async fn list_native_tabular_files(
     while let Some(file) = files.try_next().await? {
         // A zero-byte directory marker or a file of another format still proves the prefix exists.
         prefix_exists = true;
-        if file.size == 0 {
+        // JSON planning needs to see zero-byte gzip files so it can reject them.
+        let keep_empty_file = include_empty_gzip && file.location.as_ref().ends_with(".jsonl.gz");
+        if file.size == 0 && !keep_empty_file {
             continue;
         }
         let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
