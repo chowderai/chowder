@@ -75,11 +75,12 @@ impl TabularTable {
     /// optimizer can answer `count(*)`, `min` and `max` from metadata and prune files. Other
     /// formats report no statistics.
     ///
-    /// Footers come from the session's footer cache, which DataFusion validates by size and
-    /// modification time. When the store reports a version or strong ETag, the cache entry
-    /// must match it too and the footer is read from that version, so a rewritten object never
-    /// answers from its predecessor's footer. Statistics are computed per scan against this
-    /// table's schema. A footer that cannot be read leaves that file's statistics unknown.
+    /// Statistics come only from a footer tied to this exact object: its store origin, path,
+    /// and version or strong ETag. The footer is read from that version and cached under that
+    /// identity, so a rewritten object, or a same-named object on another origin, never answers
+    /// from another file's footer. An object without a strong identity, or whose footer cannot
+    /// be read, has unknown statistics, so its aggregates are computed from the rows.
+    /// Statistics are computed per scan against this table's schema.
     ///
     /// Like `ListingTable`, an unfiltered scan with a `limit` stops reading footers once the
     /// files read so far hold more rows than the limit, and scans only those files. The
@@ -96,26 +97,23 @@ impl TabularTable {
                 false,
             ));
         };
-        let store = state
-            .runtime_env()
-            .object_store(self.source.url.object_store())?;
+        let origin = self.source.url.object_store();
+        let store = state.runtime_env().object_store(&origin)?;
         let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
-        let (store, footers) = (&store, &footers);
+        let (store, footers, origin) = (&store, &footers, origin.as_str());
         let total = files.len();
         let mut files = stream::iter(files)
             .map(|meta| async move {
-                let identity = strong_object_identity(&meta);
-                let (store, footers): (Arc<dyn ObjectStore>, Arc<dyn FileMetadataCache>) =
-                    match identity {
-                        Some(identity) => (
-                            version_pinned_store(Arc::clone(store), meta.clone()),
-                            Arc::new(VersionCheckedMetadata {
-                                inner: Arc::clone(footers),
-                                identity: Some(identity),
-                            }),
-                        ),
-                        None => (Arc::clone(store), Arc::clone(footers)),
-                    };
+                let Some(identity) = strong_object_identity(&meta) else {
+                    return PartitionedFile::from(meta)
+                        .with_statistics(Arc::new(Statistics::new_unknown(&self.schema)));
+                };
+                let store = version_pinned_store(Arc::clone(store), meta.clone());
+                let footers: Arc<dyn FileMetadataCache> = Arc::new(VersionCheckedMetadata {
+                    inner: Arc::clone(footers),
+                    origin: origin.to_owned(),
+                    identity: Some(identity),
+                });
                 let statistics = DFParquetMetadata::new(store.as_ref(), &meta)
                     .with_metadata_size_hint(parquet.metadata_size_hint())
                     .with_file_metadata_cache(Some(footers))
@@ -424,6 +422,7 @@ impl TableProvider for PartitionedFileTable {
         };
         let reader = VersionCheckedParquetReader {
             store,
+            origin: self.store_url.as_str().to_owned(),
             cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
         };
         let source = parquet
@@ -446,6 +445,7 @@ impl TableProvider for PartitionedFileTable {
 #[derive(Debug)]
 struct VersionCheckedParquetReader {
     store: Arc<dyn ObjectStore>,
+    origin: String,
     cache: Arc<dyn FileMetadataCache>,
 }
 
@@ -459,6 +459,7 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
     ) -> Result<Box<dyn AsyncFileReader + Send>> {
         let cache = Arc::new(VersionCheckedMetadata {
             inner: Arc::clone(&self.cache),
+            origin: self.origin.clone(),
             identity: strong_object_identity(&file.object_meta),
         });
         let store = version_pinned_store(Arc::clone(&self.store), file.object_meta.clone());
@@ -471,27 +472,42 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
     }
 }
 
-/// DataFusion's footer cache validates size and modification time. Verify the
-/// object identity at lookup as well, including when another scan warms the cache.
+/// DataFusion's footer cache is keyed by path and validates size and modification time. Entries
+/// here are keyed by store origin and path, and are used and stored only for an object with a
+/// version or strong ETag that matches, so neither another origin's object at the same path nor
+/// a rewrite with the same size and time can answer.
 struct VersionCheckedMetadata {
     inner: Arc<dyn FileMetadataCache>,
+    origin: String,
     identity: Option<StrongObjectIdentity>,
+}
+
+impl VersionCheckedMetadata {
+    fn key(&self, path: &Path) -> Path {
+        Path::from_iter(
+            std::iter::once(self.origin.clone())
+                .chain(path.parts().map(|part| part.as_ref().to_owned())),
+        )
+    }
 }
 
 impl CacheAccessor<Path, CachedFileMetadataEntry> for VersionCheckedMetadata {
     fn get(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
         let identity = self.identity.as_ref()?;
         self.inner
-            .get(key)
+            .get(&self.key(key))
             .filter(|cached| strong_object_identity(&cached.meta).as_ref() == Some(identity))
     }
 
     fn put(&self, key: &Path, value: CachedFileMetadataEntry) -> Option<CachedFileMetadataEntry> {
-        self.inner.put(key, value)
+        let identity = self.identity.as_ref()?;
+        (strong_object_identity(&value.meta).as_ref() == Some(identity))
+            .then(|| self.inner.put(&self.key(key), value))
+            .flatten()
     }
 
     fn remove(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
-        self.inner.remove(key)
+        self.inner.remove(&self.key(key))
     }
 
     fn contains_key(&self, key: &Path) -> bool {

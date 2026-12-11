@@ -730,17 +730,14 @@ impl ChowderSession {
                     file_format,
                 )?)
             } else {
-                let state = self.ctx.state();
-                // Partition and statistics settings come from the session, as for a table
-                // DataFusion registers itself; `ListingOptions::new` leaves both off.
                 let options = ListingOptions::new(file_format)
                     .with_file_extension(file_extension)
-                    .with_table_partition_cols(part_cols)
-                    .with_session_config_options(state.config());
+                    .with_table_partition_cols(part_cols);
                 let base =
                     ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
                 // An empty file schema requests inference (e.g. for Hugging Face shard URLs).
                 let config = if fs.fields().is_empty() {
+                    let state = self.ctx.state();
                     base.infer_schema(&state).await?
                 } else {
                     base.with_schema(fs)

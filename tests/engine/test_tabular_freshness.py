@@ -1,5 +1,6 @@
 """Native tabular readers discover file changes between executions."""
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -385,3 +386,114 @@ def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> Non
         assert rows.num_rows == 5
         total = engine.sql(f"SELECT count(*) AS n FROM read_parquet('{tmp_path}/')")
         assert total.to_arrow_table().to_pylist() == [{"n": 640}]
+
+
+def _parquet_bytes(values: list[int]) -> bytes:
+    import io
+
+    buffer = io.BytesIO()
+    pq.write_table(pa.table({"v": pa.array(values, pa.int64())}), buffer)
+    return buffer.getvalue()
+
+
+@contextlib.contextmanager
+def _http_origin(state: dict):
+    """Serves ``state["body"]`` at any path with range support. Validators are fixed by the test:
+    ``state["etag"]`` (or none) and one ``Last-Modified`` second."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def _send(self, body: bytes, status: int = 200, extra: tuple = ()) -> None:
+            self.send_response(status)
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 10:00:00 GMT")
+            if state.get("etag"):
+                self.send_header("ETag", state["etag"])
+            self.send_header("Accept-Ranges", "bytes")
+            for name, value in extra:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+
+        def do_HEAD(self) -> None:
+            self._send(state["body"])
+
+        def do_GET(self) -> None:
+            body = state["body"]
+            requested = self.headers.get("Range")
+            if not requested:
+                self._send(body)
+                self.wfile.write(body)
+                return
+            start, end = requested.split("=")[1].split("-")
+            start, end = int(start), int(end) if end else len(body) - 1
+            part = body[start : end + 1]
+            content_range = f"bytes {start}-{start + len(part) - 1}/{len(body)}"
+            self._send(part, 206, (("Content-Range", content_range),))
+            self.wfile.write(part)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+
+
+_STATS = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{url}/data.parquet')"
+
+
+def test_footer_statistics_stay_with_their_origin() -> None:
+    """Two origins may serve different files at the same path with the same strong ETag, size
+    and modification time. Each answers from its own footer."""
+    first, second = _parquet_bytes([1, 2, 3]), _parquet_bytes([4, 5, 6])
+    assert len(first) == len(second)
+    with (
+        _http_origin({"body": first, "etag": '"same"'}) as a,
+        _http_origin({"body": second, "etag": '"same"'}) as b,
+        chowder.Engine() as engine,
+    ):
+        assert engine.sql(_STATS.format(url=a)).to_arrow_table().to_pylist() == [
+            {"n": 3, "lo": 1, "hi": 3}
+        ]
+        assert engine.sql(_STATS.format(url=b)).to_arrow_table().to_pylist() == [
+            {"n": 3, "lo": 4, "hi": 6}
+        ]
+
+
+def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() -> None:
+    """Without an ETag or version, a same-size rewrite within one Last-Modified second looks
+    unchanged. Such objects have no statistics, so aggregates follow the rows."""
+    state = {"body": _parquet_bytes([1, 2, 3]), "etag": None}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        sql = _STATS.format(url=url)
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        state["body"] = _parquet_bytes([4, 5, 6])
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
+
+
+def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -> None:
+    """A registered dataset's file replaced by one of the same size, with its modification time
+    preserved, answers from the new file."""
+    import os
+
+    import pyarrow.dataset as ds
+
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    path = folder / "part.parquet"
+    path.write_bytes(_parquet_bytes([1, 2, 3]))
+    before = path.stat()
+    parts = ds.dataset(str(folder))  # noqa: F841
+    sql = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM parts"
+    with chowder.Engine() as engine:
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        replacement = folder / "part.tmp"
+        replacement.write_bytes(_parquet_bytes([4, 5, 6]))
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, path)
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
