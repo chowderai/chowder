@@ -241,6 +241,7 @@ impl ChowderSession {
             // registered object stores so inference reads through the same stores a scan would.
             infer_handle: infer_rt.handle().clone(),
             runtime_env: ctx.runtime_env(),
+            parquet_schemas: Default::default(),
         });
         // Every reader uses the same registration seam. SourceBuilder owns the distinction
         // between modality processing and DataFusion/native file providers.

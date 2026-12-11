@@ -328,32 +328,35 @@ def test_large_csv_directory_executes(tmp_path: Path) -> None:
 def test_statistics_answers_follow_file_rewrites(
     tmp_path: Path, request: pytest.FixtureRequest, remote: bool
 ) -> None:
-    """``count``/``min``/``max`` answered from footer statistics see each rewrite.
+    """``count(*)`` answered from footer row counts sees each rewrite.
 
-    The rewrite keeps the file's size, and in S3 usually its second-granularity modification
-    time, so only the object's ETag tells the two versions apart.
+    The first rewrite keeps the file's size, and in S3 usually its second-granularity
+    modification time, so only the object's ETag tells the two versions apart.
     """
     client = request.getfixturevalue("moto_s3")[0] if remote else None
     path = tmp_path / "data.parquet"
     source = "s3://docs/data/data.parquet" if remote else str(path)
 
-    def replace(values: list[int]) -> None:
-        _write(path, "parquet", values)
+    def replace(body: bytes) -> None:
+        path.write_bytes(body)
         if client is not None:
-            client.put_object(Bucket="docs", Key="data/data.parquet", Body=path.read_bytes())
+            client.put_object(Bucket="docs", Key="data/data.parquet", Body=body)
 
+    count = f"SELECT count(*) AS n FROM read_parquet('{source}')"
     sql = f"SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{source}')"
-    replace([1, 2, 3])
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    replace(first)
     with chowder.Engine() as engine:
-        plan = engine.sql(f"EXPLAIN {sql}").to_arrow_table().column("plan")[-1].as_py()
+        plan = engine.sql(f"EXPLAIN {count}").to_arrow_table().column("plan")[-1].as_py()
         assert "DataSourceExec" not in plan, plan
-        saved = engine.sql(sql)
-        assert saved.to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
-        replace([4, 5, 6])
-        expected = [{"n": 3, "lo": 4, "hi": 6}]
-        assert saved.to_arrow_table().to_pylist() == expected
+        saved = engine.sql(count)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 3}]
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        replace(second)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 4}]
+        expected = [{"n": 4, "lo": 4, "hi": 7}]
         assert engine.sql(sql).to_arrow_table().to_pylist() == expected
-        replace([7])
+        replace(_parquet_bytes([7]))
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 1, "lo": 7, "hi": 7}]
 
 
@@ -384,6 +387,37 @@ def test_float_columns_with_nan_keep_their_rows(tmp_path: Path) -> None:
     assert (row["lo"], row["n"]) == (1.0, 4)
 
 
+def test_statistics_do_not_change_results(tmp_path: Path) -> None:
+    """Footer statistics are a shortcut: every query returns what it returns without them."""
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    nan = float("nan")
+    pq.write_table(
+        pa.table({"i": [1, 1, None], "f": [1.0, nan, 1.0], "s": ["a", "a", None]}),
+        folder / "a.parquet",
+    )
+    pq.write_table(
+        pa.table({"i": [2, 3, 3], "f": [nan, 2.0, None], "s": ["b", None, "c"]}),
+        folder / "b.parquet",
+        row_group_size=1,
+    )
+    source = f"read_parquet('{folder}/')"
+    queries = [
+        f"SELECT i, f, s FROM {source} ORDER BY i NULLS LAST, s NULLS LAST, f NULLS LAST",
+        f"SELECT count(*), count(i), count(f), count(s) FROM {source}",
+        f"SELECT min(i), max(i), min(f), max(f), min(s), max(s) FROM {source}",
+        f"SELECT count(*) FROM {source} WHERE i = 1 OR f > 1.5 OR s IS NULL",
+        f"SELECT i FROM {source} WHERE i > 2 ORDER BY i",
+    ]
+
+    def answers(collect: str) -> list:
+        with chowder.Engine() as engine:
+            engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+            return [repr(engine.sql(q).to_arrow_table().to_pylist()) for q in queries]
+
+    assert answers("true") == answers("false")
+
+
 def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> None:
     """As in DataFusion's listing tables, statistics collection stops once the limit is covered."""
     for index in range(64):
@@ -402,12 +436,25 @@ def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> Non
         assert total.to_arrow_table().to_pylist() == [{"n": 640}]
 
 
-def _parquet_bytes(values: list[int]) -> bytes:
+def _parquet_bytes(values: list[int], pad: int = 0, column: str = "v") -> bytes:
+    """A Parquet file of ``values``. Each unit of ``pad`` adds one byte of footer metadata."""
     import io
 
+    table = pa.table({column: pa.array(values, pa.int64())})
     buffer = io.BytesIO()
-    pq.write_table(pa.table({"v": pa.array(values, pa.int64())}), buffer)
+    with pq.ParquetWriter(buffer, table.schema, store_schema=False) as writer:
+        writer.write_table(table)
+        writer.add_key_value_metadata({"pad": "x" * pad})
     return buffer.getvalue()
+
+
+def _same_size_parquet(first: list[int], second: list[int]) -> tuple[bytes, bytes]:
+    """Two Parquet files with different row counts, padded to the same byte size, so only a
+    validator tells them apart."""
+    a, b = _parquet_bytes(first), _parquet_bytes(second)
+    a, b = _parquet_bytes(first, max(0, len(b) - len(a))), _parquet_bytes(second, max(0, len(a) - len(b)))
+    assert len(a) == len(b)
+    return a, b
 
 
 @contextlib.contextmanager
@@ -466,8 +513,7 @@ _STATS = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{u
 def test_footer_statistics_stay_with_their_origin() -> None:
     """Two origins may serve different files at the same path with the same strong ETag, size
     and modification time. Each answers from its own footer."""
-    first, second = _parquet_bytes([1, 2, 3]), _parquet_bytes([4, 5, 6])
-    assert len(first) == len(second)
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
     with (
         _http_origin({"body": first, "etag": '"same"'}) as a,
         _http_origin({"body": second, "etag": '"same"'}) as b,
@@ -477,7 +523,7 @@ def test_footer_statistics_stay_with_their_origin() -> None:
             {"n": 3, "lo": 1, "hi": 3}
         ]
         assert engine.sql(_STATS.format(url=b)).to_arrow_table().to_pylist() == [
-            {"n": 3, "lo": 4, "hi": 6}
+            {"n": 4, "lo": 4, "hi": 7}
         ]
 
 
@@ -492,15 +538,46 @@ def test_a_cold_remote_scan_reads_each_footer_once() -> None:
     assert len(footer_reads) == 1, state["gets"]
 
 
+@pytest.mark.parametrize("etags", [('"v1"', '"v2"'), (None, None)])
+def test_a_same_size_rewrite_with_another_schema_is_reinferred(etags) -> None:
+    """Inferred schemas are reused only for the same objects. A rewrite that keeps the size and
+    the modification second changes the schema of new queries, whether the ETag shows it or
+    the object has none."""
+    first = _parquet_bytes([1, 2], column="a")
+    second = _parquet_bytes([1, 2], column="b")
+    assert len(first) == len(second)
+    state = {"body": first, "etag": etags[0]}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        sql = f"SELECT * FROM read_parquet('{url}/data.parquet')"
+        for _ in range(2):
+            assert engine.sql(sql).to_arrow_table().column_names == ["a"]
+        state.update(body=second, etag=etags[1])
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"b": 1}, {"b": 2}]
+
+
+def test_inferred_schemas_belong_to_one_engine() -> None:
+    """Engines may map one origin to different endpoints, as footer caches do. A schema one
+    engine inferred never answers for another, even for the same path and ETag."""
+    state = {"body": _parquet_bytes([1], column="a"), "etag": '"same"'}
+    with _http_origin(state) as url:
+        sql = f"SELECT * FROM read_parquet('{url}/data.parquet')"
+        with chowder.Engine() as engine:
+            assert engine.sql(sql).to_arrow_table().column_names == ["a"]
+        state["body"] = _parquet_bytes([1], column="b")
+        with chowder.Engine() as engine:
+            assert engine.sql(sql).to_arrow_table().column_names == ["b"]
+
+
 def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() -> None:
     """Without an ETag or version, a same-size rewrite within one Last-Modified second looks
     unchanged. Such objects have no statistics, so aggregates follow the rows."""
-    state = {"body": _parquet_bytes([1, 2, 3]), "etag": None}
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    state = {"body": first, "etag": None}
     with _http_origin(state) as url, chowder.Engine() as engine:
         sql = _STATS.format(url=url)
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
-        state["body"] = _parquet_bytes([4, 5, 6])
-        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
+        state["body"] = second
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 4, "lo": 4, "hi": 7}]
 
 
 def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -> None:

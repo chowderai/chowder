@@ -11,12 +11,13 @@ use crate::session::TabularSource;
 
 use async_trait::async_trait;
 use datafusion::arrow::array::BooleanArray;
-use datafusion::arrow::datatypes::{DataType, Schema, SchemaRef};
+use datafusion::arrow::datatypes::{Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::stats::Precision;
 use datafusion::common::Statistics;
 use datafusion::common::{plan_err, project_schema, DFSchema, Result, ScalarValue};
+use datafusion::config::TableParquetOptions;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::{helpers::expr_applicable_for_cols, ListingTableUrl};
@@ -36,6 +37,7 @@ use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::execution::session_state::{SessionState, SessionStateBuilder};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
+use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
 use datafusion_datasource::compute_all_files_statistics;
@@ -75,17 +77,15 @@ impl TabularTable {
 }
 
 impl TabularTable {
-    /// Attach each Parquet file's footer statistics, as DataFusion's `ListingTable` does, so the
-    /// optimizer can answer `count(*)`, `min` and `max` from metadata and prune files. Other
-    /// formats report no statistics.
+    /// Attach each Parquet file's footer row count, so the optimizer can answer `count(*)` from
+    /// metadata. Column statistics stay unknown (see [`row_count_statistics`]). Other formats
+    /// report no statistics.
     ///
-    /// Statistics come only from a footer tied to this exact object: its store origin, path,
-    /// and version or strong ETag. The footer is read from that version and cached under that
-    /// identity, so a rewritten object, or a same-named object on another origin, never answers
-    /// from another file's footer. An object without a strong identity, or whose footer cannot
-    /// be read, has unknown statistics, so its aggregates are computed from the rows.
-    /// Statistics are computed per scan against this table's schema. Float columns get no
-    /// bounds: footers leave NaN out of them (see [`without_float_bounds`]).
+    /// Row counts come only from a footer tied to this exact object: its store origin, path and
+    /// strong ETag. The footer is read with that ETag and cached under it, so a rewritten
+    /// object, or a same-named object on another origin, never answers from another file's
+    /// footer. An object without a strong ETag, or whose footer cannot be read, has unknown
+    /// statistics, so its count is computed from the rows.
     ///
     /// Like `ListingTable`, an unfiltered scan with a `limit` stops reading footers once the
     /// files read so far hold more rows than the limit, and scans only those files. The
@@ -119,15 +119,15 @@ impl TabularTable {
                     origin: origin.to_owned(),
                     identities: HashMap::from([(meta.location.clone(), identity)]),
                 });
+                // A row count needs only the footer. Without `Skip`, a cached footer from a file
+                // without a page index is copied and stored again on every lookup.
                 let statistics = DFParquetMetadata::new(store.as_ref(), &meta)
                     .with_metadata_size_hint(parquet.metadata_size_hint())
                     .with_file_metadata_cache(Some(footers))
+                    .with_page_index_policy(Some(PageIndexPolicy::Skip))
                     .fetch_metadata()
                     .await
-                    .and_then(|footer| {
-                        DFParquetMetadata::statistics_from_parquet_metadata(&footer, &self.schema)
-                    })
-                    .map(|statistics| without_float_bounds(statistics, &self.schema))
+                    .map(|footer| row_count_statistics(&footer, &self.schema))
                     .unwrap_or_else(|_| Statistics::new_unknown(&self.schema));
                 PartitionedFile::from(meta).with_statistics(Arc::new(statistics))
             })
@@ -175,11 +175,14 @@ impl TableProvider for TabularTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let files = self
+        let files: Vec<ObjectMeta> = self
             .source
             .discover(state)
             .await
-            .map_err(|error| error.context(self.discovery_context.clone()))?;
+            .map_err(|error| error.context(self.discovery_context.clone()))?
+            .into_iter()
+            .map(current_object)
+            .collect();
         if files.is_empty() {
             return Ok(Arc::new(EmptyExec::new(project_schema(
                 &self.schema,
@@ -443,29 +446,129 @@ impl TableProvider for PartitionedFileTable {
     }
 }
 
-/// Parquet footers leave NaN out of float bounds, while DataFusion orders NaN above every number.
-/// Exact bounds from such a footer would let the optimizer answer `max` without the NaN, or
-/// replace a column whose finite values are all equal with a constant. Clear them; row counts
-/// and null counts stay.
-fn without_float_bounds(mut statistics: Statistics, schema: &Schema) -> Statistics {
-    for (column, field) in statistics.column_statistics.iter_mut().zip(schema.fields()) {
-        let value_type = match field.data_type() {
-            DataType::Dictionary(_, value) => value.as_ref(),
-            other => other,
-        };
-        if value_type.is_floating() {
-            column.min_value = Precision::Absent;
-            column.max_value = Precision::Absent;
-        }
-    }
-    statistics
+/// The file's row count, from its row groups, with every column's statistics unknown.
+///
+/// DataFusion treats column statistics as facts about the rows: exact bounds can replace a
+/// column with a constant, and bounds and null counts can answer aggregates or skip files. A
+/// footer's column statistics are not always complete enough for that. They leave NaN out of
+/// float bounds, and a row group may carry none, which DataFusion's summary skips as if that
+/// group held no values. The row count is what the reader decodes, so only it is reported.
+fn row_count_statistics(footer: &ParquetMetaData, schema: &Schema) -> Statistics {
+    let rows = footer
+        .row_groups()
+        .iter()
+        .map(|group| usize::try_from(group.num_rows()).ok())
+        .sum::<Option<usize>>();
+    Statistics::new_unknown(schema).with_num_rows(rows.map_or(Precision::Absent, Precision::Exact))
 }
 
-/// Infer a Parquet schema with DataFusion's own `infer_schema`, reading each listed file at
-/// its listed version through the footer cache that statistics and scans use. Inference would
-/// otherwise warm only DataFusion's path-keyed entries, and statistics would fetch every footer
-/// a second time.
+/// `read_*` sources read the current object. Drop the version a `HEAD` or listing reported, so
+/// reads are validated by ETag: a `GET` naming a version needs version-specific permission
+/// (`s3:GetObjectVersion`) that reading the current object does not.
+fn current_object(meta: ObjectMeta) -> ObjectMeta {
+    ObjectMeta {
+        version: None,
+        ..meta
+    }
+}
+
+/// The exact objects a Parquet schema was inferred from: their store origin, and each file's
+/// path and strong ETag, ordered by path as inference orders them.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct InferredSchemaKey {
+    origin: String,
+    files: Vec<(Path, StrongObjectIdentity)>,
+}
+
+impl InferredSchemaKey {
+    /// `None` unless every file has a strong ETag: only then does the key name its contents.
+    fn new(origin: &ObjectStoreUrl, files: &[ObjectMeta]) -> Option<Self> {
+        let mut files = files
+            .iter()
+            .map(|meta| Some((meta.location.clone(), strong_object_identity(meta)?)))
+            .collect::<Option<Vec<_>>>()?;
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Some(Self {
+            origin: origin.as_str().to_owned(),
+            files,
+        })
+    }
+}
+
+/// Weighs an entry by its file count, so the memo is bounded by files remembered.
+#[derive(Clone)]
+struct InferredSchemaWeigher;
+
+impl quick_cache::Weighter<InferredSchemaKey, (TableParquetOptions, SchemaRef)>
+    for InferredSchemaWeigher
+{
+    fn weight(&self, key: &InferredSchemaKey, _: &(TableParquetOptions, SchemaRef)) -> u64 {
+        u64::try_from(key.files.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+    }
+}
+
+/// Parquet schemas already inferred, for one engine. Inference is a function of each file's
+/// footer and the format options alone, so when every file's origin, path and strong ETag are
+/// unchanged and the options are equal, the schema is the same and no footer is read or
+/// converted again. Any rewritten, added or removed file changes the key. Like the footer
+/// cache, it belongs to one engine: another engine may map the same origin to another endpoint.
+pub(crate) struct ParquetSchemaMemo(
+    quick_cache::sync::Cache<
+        InferredSchemaKey,
+        (TableParquetOptions, SchemaRef),
+        InferredSchemaWeigher,
+    >,
+);
+
+impl Default for ParquetSchemaMemo {
+    fn default() -> Self {
+        // Bounded by files remembered, not by sources.
+        Self(quick_cache::sync::Cache::with_weighter(
+            256,
+            200_000,
+            InferredSchemaWeigher,
+        ))
+    }
+}
+
+impl std::fmt::Debug for ParquetSchemaMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParquetSchemaMemo")
+            .field("len", &self.0.len())
+            .finish()
+    }
+}
+
+/// Infer a Parquet schema with DataFusion's own `infer_schema`, reading each listed file
+/// through the footer cache that statistics and scans use, validated by its ETag. Inference
+/// would otherwise warm only DataFusion's path-keyed entries, and statistics would fetch every
+/// footer a second time. A schema already inferred from the same objects is reused (see
+/// [`ParquetSchemaMemo`]).
 pub(crate) async fn infer_parquet_schema(
+    state: &SessionState,
+    format: &ParquetFormat,
+    origin: &ObjectStoreUrl,
+    files: &[ObjectMeta],
+    memo: &ParquetSchemaMemo,
+) -> Result<SchemaRef> {
+    let files: Vec<ObjectMeta> = files.iter().cloned().map(current_object).collect();
+    let key = InferredSchemaKey::new(origin, &files);
+    if let Some((options, schema)) = key.as_ref().and_then(|key| memo.0.get(key)) {
+        if options == *format.options() {
+            return Ok(schema);
+        }
+    }
+    let schema = infer_parquet_schema_from_footers(state, format, origin, &files).await?;
+    if let Some(key) = key {
+        memo.0
+            .insert(key, (format.options().clone(), Arc::clone(&schema)));
+    }
+    Ok(schema)
+}
+
+async fn infer_parquet_schema_from_footers(
     state: &SessionState,
     format: &ParquetFormat,
     origin: &ObjectStoreUrl,
