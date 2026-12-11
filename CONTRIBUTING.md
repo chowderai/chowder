@@ -11,6 +11,18 @@ When you open your first pull request, a bot will ask you to read and accept the
 [Chowder Individual Contributor License Agreement (CLA)](https://gist.github.com/JohnsonKuan/f114da4f719ca668bf3bbcdf6877784f).
 Please complete this step before your code contribution can be merged.
 
+## Engineering principles
+
+### Streaming and memory
+
+Chowder is a streaming-first query engine. Preserve incremental execution,
+backpressure, cancellation, and early termination.
+
+Prefer bounded memory for both data and metadata. When materialization is
+necessary, explain who owns the retained data, when it is released, and how
+memory use grows with input size. Verify these properties with tests where
+practical.
+
 ## Source development
 
 Use Python 3.12 or newer, uv, and Rust via rustup (the pinned toolchain is in
