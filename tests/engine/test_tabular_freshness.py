@@ -452,7 +452,10 @@ def _same_size_parquet(first: list[int], second: list[int]) -> tuple[bytes, byte
     """Two Parquet files with different row counts, padded to the same byte size, so only a
     validator tells them apart."""
     a, b = _parquet_bytes(first), _parquet_bytes(second)
-    a, b = _parquet_bytes(first, max(0, len(b) - len(a))), _parquet_bytes(second, max(0, len(a) - len(b)))
+    a, b = (
+        _parquet_bytes(first, max(0, len(b) - len(a))),
+        _parquet_bytes(second, max(0, len(a) - len(b))),
+    )
     assert len(a) == len(b)
     return a, b
 
