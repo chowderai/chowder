@@ -311,7 +311,7 @@ async fn infer_native_tabular_table(
                     state,
                     parquet,
                     &url.object_store(),
-                    &files,
+                    files,
                     parquet_schemas,
                 )
                 .await?
@@ -959,8 +959,7 @@ mod native_source_url_tests {
             parse_native_listing_url("memory://bucket/folder/").unwrap(),
         )
         .await
-        .err()
-        .expect("unsupported kind must return an error");
+        .expect_err("unsupported kind must return an error");
         assert!(error
             .to_string()
             .contains("unsupported tabular source kind"));
@@ -1110,6 +1109,7 @@ mod tabular_directory_metadata_tests {
     struct CountedStore {
         inner: InMemory,
         heads: AtomicUsize,
+        gets: AtomicUsize,
         lists: AtomicUsize,
         allow_heads: bool,
         listed: Option<Vec<ObjectMeta>>,
@@ -1147,6 +1147,8 @@ mod tabular_directory_metadata_tests {
                         source: "discovery and scan must reuse listed metadata".into(),
                     });
                 }
+            } else {
+                self.gets.fetch_add(1, Ordering::Relaxed);
             }
             self.inner.get_opts(path, opts).await
         }
@@ -1440,12 +1442,9 @@ mod tabular_directory_metadata_tests {
         }
 
         for kind in ["csv", "json", "parquet"] {
-            // These objects have no footers. This test counts listings and HEADs; footer
-            // statistics, read with GETs as DataFusion's own listing tables do, are covered
-            // in tests/engine/test_tabular_freshness.py.
-            let ctx = SessionContext::new_with_config(
-                datafusion::prelude::SessionConfig::new().with_collect_statistics(false),
-            );
+            // Projected scans must start without a statistics pass over all 20k
+            // objects, even when statistics collection is enabled.
+            let ctx = SessionContext::new();
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
                 .map(|index| ObjectMeta {
@@ -1481,7 +1480,7 @@ mod tabular_directory_metadata_tests {
             )
             .unwrap();
             let plan = ctx
-                .sql("SELECT v FROM data LIMIT 1")
+                .sql("SELECT v FROM data")
                 .await
                 .unwrap()
                 .create_physical_plan()
@@ -1491,6 +1490,7 @@ mod tabular_directory_metadata_tests {
             let mut file_count = FileCount::default();
             visit_execution_plan(plan.as_ref(), &mut file_count).unwrap();
             assert_eq!(file_count.0, 20_000, "{kind}");
+            assert_eq!(store.gets.load(Ordering::Relaxed), 0, "{kind}");
             assert_eq!(store.heads.load(Ordering::Relaxed), 0, "{kind}");
             assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
         }

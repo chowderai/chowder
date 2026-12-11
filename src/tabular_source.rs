@@ -11,7 +11,7 @@ use crate::session::TabularSource;
 
 use async_trait::async_trait;
 use datafusion::arrow::array::BooleanArray;
-use datafusion::arrow::datatypes::{Schema, SchemaRef};
+use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::stats::Precision;
@@ -40,7 +40,6 @@ use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion::physical_plan::{empty::EmptyExec, ExecutionPlan};
-use datafusion_datasource::compute_all_files_statistics;
 use datafusion_datasource::file_groups::FileGroup;
 use datafusion_datasource::file_scan_config::FileScanConfigBuilder;
 use datafusion_datasource::source::DataSourceExec;
@@ -74,46 +73,32 @@ impl TabularTable {
             discovery_context,
         }
     }
-}
 
-impl TabularTable {
-    /// Attach each Parquet file's footer row count, so the optimizer can answer `count(*)` from
-    /// metadata. Column statistics stay unknown (see [`row_count_statistics`]). Other formats
-    /// report no statistics.
-    ///
-    /// Row counts come only from a footer tied to this exact object: its store origin, path and
-    /// strong ETag. The footer is read with that ETag and cached under it, so a rewritten
-    /// object, or a same-named object on another origin, never answers from another file's
-    /// footer. An object without a strong ETag, or whose footer cannot be read, has unknown
-    /// statistics, so its count is computed from the rows.
-    ///
-    /// Like `ListingTable`, an unfiltered scan with a `limit` stops reading footers once the
-    /// files read so far hold more rows than the limit, and scans only those files. The
-    /// returned flag is set when files were left out, so the totals are no longer exact.
-    async fn with_file_statistics(
+    /// Fold footer counts into one scan statistic. Per-file Statistics would allocate
+    /// an unknown ColumnStatistics for every (file, column) pair, even for COUNT(*).
+    /// A missing count invalidates the total and prevents LIMIT pruning.
+    async fn count_rows(
         &self,
         state: &dyn Session,
+        parquet: &ParquetFormat,
         files: Vec<ObjectMeta>,
         limit: Option<usize>,
-    ) -> Result<(Vec<PartitionedFile>, bool)> {
-        let Some(parquet) = self.format.downcast_ref::<ParquetFormat>() else {
-            return Ok((
-                files.into_iter().map(PartitionedFile::from).collect(),
-                false,
-            ));
-        };
+    ) -> Result<(Vec<PartitionedFile>, Precision<usize>)> {
         let origin = self.source.url.object_store();
         let store = state.runtime_env().object_store(&origin)?;
         let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
         let (store, footers, origin) = (&store, &footers, origin.as_str());
         let total = files.len();
-        let mut files = stream::iter(files)
-            .map(|meta| async move {
-                let Some(identity) = strong_object_identity(&meta) else {
-                    return PartitionedFile::from(meta)
-                        .with_statistics(Arc::new(Statistics::new_unknown(&self.schema)));
+        let objects = files.as_slice();
+        let mut counts = stream::iter(0..total)
+            .map(|index| async move {
+                let meta = &objects[index];
+                let identity = strong_object_identity(meta)?;
+                let store = if origin.starts_with("file:") {
+                    Arc::clone(store)
+                } else {
+                    version_pinned_store(Arc::clone(store), meta.clone())
                 };
-                let store = version_pinned_store(Arc::clone(store), meta.clone());
                 let footers: Arc<dyn FileMetadataCache> = Arc::new(VersionCheckedMetadata {
                     inner: Arc::clone(footers),
                     origin: origin.to_owned(),
@@ -121,15 +106,14 @@ impl TabularTable {
                 });
                 // A row count needs only the footer. Without `Skip`, a cached footer from a file
                 // without a page index is copied and stored again on every lookup.
-                let statistics = DFParquetMetadata::new(store.as_ref(), &meta)
+                DFParquetMetadata::new(store.as_ref(), meta)
                     .with_metadata_size_hint(parquet.metadata_size_hint())
                     .with_file_metadata_cache(Some(footers))
                     .with_page_index_policy(Some(PageIndexPolicy::Skip))
                     .fetch_metadata()
                     .await
-                    .map(|footer| row_count_statistics(&footer, &self.schema))
-                    .unwrap_or_else(|_| Statistics::new_unknown(&self.schema));
-                PartitionedFile::from(meta).with_statistics(Arc::new(statistics))
+                    .ok()
+                    .and_then(|footer| row_count(&footer))
             })
             .buffered(
                 state
@@ -138,23 +122,33 @@ impl TabularTable {
                     .meta_fetch_concurrency
                     .max(1),
             );
-        let mut selected = Vec::with_capacity(total);
-        let mut rows = Precision::Absent;
-        while let Some(file) = files.next().await {
-            if let Some(statistics) = &file.statistics {
-                rows = if selected.is_empty() {
-                    statistics.num_rows
-                } else {
-                    rows.add(&statistics.num_rows)
-                };
-            }
-            selected.push(file);
-            if matches!((limit, rows), (Some(limit), Precision::Exact(rows)) if rows > limit) {
+        let mut selected = total;
+        let mut rows = Some(0usize);
+        let mut seen = 0;
+        while let Some(count) = counts.next().await {
+            seen += 1;
+            rows = rows.zip(count).and_then(|(sum, n)| sum.checked_add(n));
+            // Once the total is unknown, further reads cannot help either optimization.
+            let Some(n) = rows else { break };
+            if limit.is_some_and(|limit| n >= limit) {
+                selected = seen;
                 break;
             }
         }
-        let truncated = selected.len() < total;
-        Ok((selected, truncated))
+        drop(counts);
+        let rows = match rows {
+            Some(n) if selected == total => Precision::Exact(n),
+            Some(n) => Precision::Inexact(n),
+            None => Precision::Absent,
+        };
+        Ok((
+            files
+                .into_iter()
+                .take(selected)
+                .map(PartitionedFile::from)
+                .collect(),
+            rows,
+        ))
     }
 }
 
@@ -175,38 +169,38 @@ impl TableProvider for TabularTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let files: Vec<ObjectMeta> = self
+        let files = self
             .source
             .discover(state)
             .await
-            .map_err(|error| error.context(self.discovery_context.clone()))?
-            .into_iter()
-            .map(current_object)
-            .collect();
+            .map_err(|error| error.context(self.discovery_context.clone()))?;
         if files.is_empty() {
             return Ok(Arc::new(EmptyExec::new(project_schema(
                 &self.schema,
                 projection,
             )?)));
         }
-        let collect_stats = state.config_options().execution.collect_statistics;
-        // A limit bounds the files to read only when no filter can discard their rows.
-        let statistics_limit = limit.filter(|_| filters.is_empty());
-        let (files, inexact) = if collect_stats {
-            self.with_file_statistics(state, files, statistics_limit)
-                .await?
+        let origin = self.source.url.object_store();
+        let parquet = self.format.downcast_ref::<ParquetFormat>();
+        let files = if parquet.is_some() {
+            parquet_objects(&origin, files).await?
         } else {
-            (
-                files.into_iter().map(PartitionedFile::from).collect(),
-                false,
-            )
+            files
         };
-        let (groups, statistics) = compute_all_files_statistics(
-            FileGroup::new(files).split_files(self.target_partitions),
-            Arc::clone(&self.schema),
-            collect_stats,
-            inexact,
-        )?;
+        // Ordinary projections stream directly from the reader. Only a zero-column
+        // scan (e.g. COUNT(*)) or a pushed LIMIT can use footer counts here.
+        let need_rows = filters.is_empty()
+            && (limit.is_some() || projection.is_some_and(Vec::is_empty))
+            && state.config_options().execution.collect_statistics;
+        let (files, rows) = match parquet {
+            Some(format) if need_rows => self.count_rows(state, format, files, limit).await?,
+            _ => (
+                files.into_iter().map(PartitionedFile::from).collect(),
+                Precision::Absent,
+            ),
+        };
+        let groups = FileGroup::new(files).split_files(self.target_partitions);
+        let statistics = Statistics::new_unknown(&self.schema).with_num_rows(rows);
         let source = self
             .format
             .file_source(TableSchema::new(Arc::clone(&self.schema), vec![]));
@@ -217,7 +211,6 @@ impl TableProvider for TabularTable {
             .with_limit(limit)
             .build();
         let plan = self.format.create_physical_plan(state, config).await?;
-        let origin = self.source.url.object_store();
         let store = state.runtime_env().object_store(&origin)?;
         let remote = !origin.as_str().starts_with("file:");
         Ok(with_version_checked_footers(
@@ -453,27 +446,67 @@ impl TableProvider for PartitionedFileTable {
 /// footer's column statistics are not always complete enough for that. They leave NaN out of
 /// float bounds, and a row group may carry none, which DataFusion's summary skips as if that
 /// group held no values. The row count is what the reader decodes, so only it is reported.
-fn row_count_statistics(footer: &ParquetMetaData, schema: &Schema) -> Statistics {
-    let rows = footer
-        .row_groups()
-        .iter()
-        .map(|group| usize::try_from(group.num_rows()).ok())
-        .sum::<Option<usize>>();
-    Statistics::new_unknown(schema).with_num_rows(rows.map_or(Precision::Absent, Precision::Exact))
+fn row_count(footer: &ParquetMetaData) -> Option<usize> {
+    footer.row_groups().iter().try_fold(0usize, |sum, group| {
+        sum.checked_add(usize::try_from(group.num_rows()).ok()?)
+    })
 }
 
-/// `read_*` sources read the current object. Drop the version a `HEAD` or listing reported, so
-/// reads are validated by ETag: a `GET` naming a version needs version-specific permission
-/// (`s3:GetObjectVersion`) that reading the current object does not.
-fn current_object(meta: ObjectMeta) -> ObjectMeta {
-    ObjectMeta {
-        version: None,
-        ..meta
+/// Prepare the same cache identities for schema inference, counts and the scan.
+/// Remote reads target the current object (no GetObjectVersion permission required).
+/// LocalFileSystem's ETag uses only inode, size and microsecond mtime. Replace it
+/// in the Parquet metadata with a local cache token, never sent as an If-Match.
+/// Keep blocking work off the executor and bound outstanding work on cancellation.
+async fn parquet_objects(
+    origin: &ObjectStoreUrl,
+    mut files: Vec<ObjectMeta>,
+) -> Result<Vec<ObjectMeta>> {
+    for file in &mut files {
+        file.version = None;
     }
+    if !origin.as_str().starts_with("file:") {
+        return Ok(files);
+    }
+    for chunk in files.chunks_mut(256) {
+        let paths: Vec<_> = chunk.iter().map(|file| file.location.clone()).collect();
+        let tokens = tokio::task::spawn_blocking(move || {
+            let fs = object_store::local::LocalFileSystem::new();
+            paths
+                .iter()
+                .map(|path| local_cache_token(&fs, path))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|err| datafusion::error::DataFusionError::External(Box::new(err)))?;
+        for (file, token) in chunk.iter_mut().zip(tokens) {
+            file.e_tag = token;
+        }
+    }
+    Ok(files)
 }
 
-/// The exact objects a Parquet schema was inferred from: their store origin, and each file's
-/// path and strong ETag, ordered by path as inference orders them.
+#[cfg(unix)]
+fn local_cache_token(fs: &object_store::local::LocalFileSystem, path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(fs.path_to_filesystem(path).ok()?).ok()?;
+    Some(format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
+}
+
+#[cfg(not(unix))]
+fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Option<String> {
+    None
+}
+
+/// Store origin and file identities, ordered by path as inference orders them.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct InferredSchemaKey {
     origin: String,
@@ -481,7 +514,7 @@ struct InferredSchemaKey {
 }
 
 impl InferredSchemaKey {
-    /// `None` unless every file has a strong ETag: only then does the key name its contents.
+    /// A single file without an identity makes the whole schema ineligible for reuse.
     fn new(origin: &ObjectStoreUrl, files: &[ObjectMeta]) -> Option<Self> {
         let mut files = files
             .iter()
@@ -495,25 +528,36 @@ impl InferredSchemaKey {
     }
 }
 
-/// Weighs an entry by its file count, so the memo is bounded by files remembered.
+/// Charge estimated retained bytes, including wide schemas and variable-length file keys.
 #[derive(Clone)]
 struct InferredSchemaWeigher;
 
 impl quick_cache::Weighter<InferredSchemaKey, (TableParquetOptions, SchemaRef)>
     for InferredSchemaWeigher
 {
-    fn weight(&self, key: &InferredSchemaKey, _: &(TableParquetOptions, SchemaRef)) -> u64 {
-        u64::try_from(key.files.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1)
+    fn weight(&self, key: &InferredSchemaKey, value: &(TableParquetOptions, SchemaRef)) -> u64 {
+        let schema = &value.1;
+        let mut bytes = size_of_val(key)
+            + size_of_val(value)
+            + size_of_val(schema.as_ref())
+            + key.origin.capacity()
+            + key.files.capacity() * size_of::<(Path, StrongObjectIdentity)>();
+        for (path, identity) in &key.files {
+            let (StrongObjectIdentity::Version(tag) | StrongObjectIdentity::Etag(tag)) = identity;
+            bytes += path.as_ref().len() + tag.capacity();
+        }
+        for field in schema.fields() {
+            bytes += field.size();
+        }
+        bytes += schema.metadata().capacity() * size_of::<(String, String)>();
+        for (name, value) in schema.metadata() {
+            bytes += name.capacity() + value.capacity();
+        }
+        bytes as u64
     }
 }
 
-/// Parquet schemas already inferred, for one engine. Inference is a function of each file's
-/// footer and the format options alone, so when every file's origin, path and strong ETag are
-/// unchanged and the options are equal, the schema is the same and no footer is read or
-/// converted again. Any rewritten, added or removed file changes the key. Like the footer
-/// cache, it belongs to one engine: another engine may map the same origin to another endpoint.
+/// Per-engine because different engines can map an origin to different endpoints.
 pub(crate) struct ParquetSchemaMemo(
     quick_cache::sync::Cache<
         InferredSchemaKey,
@@ -524,11 +568,19 @@ pub(crate) struct ParquetSchemaMemo(
 
 impl Default for ParquetSchemaMemo {
     fn default() -> Self {
-        // Bounded by files remembered, not by sources.
-        Self(quick_cache::sync::Cache::with_weighter(
-            256,
-            200_000,
+        // One shard lets a large directory use the full budget. Oversized
+        // schemas still work, but are not retained between queries.
+        let options = quick_cache::OptionsBuilder::new()
+            .estimated_items_capacity(256)
+            .weight_capacity(16 * 1024 * 1024)
+            .shards(1)
+            .build()
+            .expect("valid Parquet schema cache options");
+        Self(quick_cache::sync::Cache::with_options(
+            options,
             InferredSchemaWeigher,
+            Default::default(),
+            Default::default(),
         ))
     }
 }
@@ -542,7 +594,7 @@ impl std::fmt::Debug for ParquetSchemaMemo {
 }
 
 /// Infer a Parquet schema with DataFusion's own `infer_schema`, reading each listed file
-/// through the footer cache that statistics and scans use, validated by its ETag. Inference
+/// through the footer cache that statistics and scans use, validated by its cache identity. Inference
 /// would otherwise warm only DataFusion's path-keyed entries, and statistics would fetch every
 /// footer a second time. A schema already inferred from the same objects is reused (see
 /// [`ParquetSchemaMemo`]).
@@ -550,10 +602,10 @@ pub(crate) async fn infer_parquet_schema(
     state: &SessionState,
     format: &ParquetFormat,
     origin: &ObjectStoreUrl,
-    files: &[ObjectMeta],
+    files: Vec<ObjectMeta>,
     memo: &ParquetSchemaMemo,
 ) -> Result<SchemaRef> {
-    let files: Vec<ObjectMeta> = files.iter().cloned().map(current_object).collect();
+    let files = parquet_objects(origin, files).await?;
     let key = InferredSchemaKey::new(origin, &files);
     if let Some((options, schema)) = key.as_ref().and_then(|key| memo.0.get(key)) {
         if options == *format.options() {
@@ -597,7 +649,12 @@ async fn infer_parquet_schema_from_footers(
             object_store_registry: Arc::clone(&runtime.object_store_registry),
         }))
         .build();
-    let store = version_pinned_objects(runtime.object_store(origin)?, files.iter().cloned());
+    let store = runtime.object_store(origin)?;
+    let store = if origin.as_str().starts_with("file:") {
+        store
+    } else {
+        version_pinned_objects(store, files.iter().cloned())
+    };
     format.infer_schema(&checked, &store, files).await
 }
 
@@ -670,9 +727,7 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
 
 /// DataFusion's footer cache is keyed by path and validates size and modification time. Entries
 /// here are keyed by store origin and path, and are used and stored only for a listed object
-/// with a version or strong ETag that matches, so neither another origin's object at the same
-/// path nor a rewrite with the same size and time can answer. Schema inference, statistics and
-/// scans share these entries, so each footer is fetched once.
+/// whose local token, version or strong ETag matches. Inference, counts and scans share entries.
 struct VersionCheckedMetadata {
     inner: Arc<dyn FileMetadataCache>,
     origin: String,

@@ -490,6 +490,7 @@ def _http_origin(state: dict):
             body = state["body"]
             requested = self.headers.get("Range")
             if not requested:
+                state.get("gets", []).append((0, len(body) - 1))
                 self._send(body)
                 self.wfile.write(body)
                 return
@@ -604,3 +605,70 @@ def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -
         os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.replace(replacement, path)
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
+
+
+@pytest.mark.parametrize("collect", ["true", "false"])
+@pytest.mark.parametrize("offset_ns", [0, 1])
+def test_parquet_in_place_rewrite_invalidates_local_metadata(
+    tmp_path: Path, offset_ns: int, collect: str
+) -> None:
+    """Rewriting the same inode can preserve both size and the local store's microsecond ETag."""
+    import os
+
+    path = tmp_path / "data.parquet"
+    original, replacement = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    stamp = 1_700_000_000_000_000_000
+
+    def write(body: bytes, offset: int) -> None:
+        path.write_bytes(body)
+        os.utime(path, ns=(stamp, stamp + offset))
+
+    write(original, 0)
+    inode = path.stat().st_ino
+    source = f"read_parquet('{path}')"
+    with chowder.Engine() as engine:
+        engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+        count = engine.sql(f"SELECT count(*) AS n FROM {source}")
+        assert count.to_arrow_table().to_pylist() == [{"n": 3}]
+        write(replacement, offset_ns)
+        assert path.stat().st_ino == inode
+        assert count.to_arrow_table().to_pylist() == [{"n": 4}]
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().column(0).to_pylist() == [
+            4,
+            5,
+            6,
+            7,
+        ]
+
+        first, second = (_parquet_bytes([1], column=name) for name in ("a", "b"))
+        assert len(first) == len(second)
+        write(first, 0)
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().to_pylist() == [{"a": 1}]
+        write(second, offset_ns)
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().to_pylist() == [{"b": 1}]
+
+
+def test_remote_count_reuses_a_single_footer_range() -> None:
+    body = _parquet_bytes(list(range(100_000)))
+    state = {"body": body, "etag": '"v1"', "gets": []}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        query = f"SELECT count(*) AS n FROM read_parquet('{url}/data.parquet')"
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 100_000}]
+        # DataFusion prefetches a suffix (currently 512 KiB), which may overlap
+        # the column chunk. Require one partial read ending at EOF, then no GETs.
+        [(start, end)] = state["gets"]
+        assert 0 < start <= end == len(body) - 1
+        state["gets"].clear()
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 100_000}]
+        assert state["gets"] == []
+
+
+@pytest.mark.parametrize("limit, offset, expected", [(4, 0, 4), (5, 3, 5), (9, 7, 5)])
+def test_count_over_limited_parquet(tmp_path: Path, limit: int, offset: int, expected: int) -> None:
+    """A truncated scan's footer total cannot replace the count after LIMIT and OFFSET."""
+    for index in range(3):
+        _write(tmp_path / f"{index}.parquet", "parquet", [index] * 4)
+    with chowder.Engine() as engine:
+        sql = f"SELECT * FROM read_parquet('{tmp_path}/') LIMIT {limit} OFFSET {offset}"
+        count = engine.sql(f"SELECT count(*) AS n FROM ({sql})")
+        assert count.to_arrow_table().to_pylist() == [{"n": expected}]
