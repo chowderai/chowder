@@ -531,10 +531,16 @@ pub(crate) async fn plan_query(
     let plan = crate::sql_types::normalize_describe(build_query_plan(ctx, query).await?)?;
     if matches!(&plan, LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(_))) {
         on_eager_execution()?;
-        // DataFusion collects the input here. Keep its execution context in the task config
-        // while registering the table through the shared catalog.
+        // DataFusion collects the input here, before any query stream exists, so a panic in a
+        // native operator is caught here as an execution error. Keep its execution context in
+        // the task config while registering the table through the shared catalog.
         let state = crate::session::prepare_query_state(ctx.state(), execution);
-        return execute_plan(&SessionContext::new_with_state(state), plan).await;
+        let ctx = SessionContext::new_with_state(state);
+        return futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(execute_plan(
+            &ctx, plan,
+        )))
+        .await
+        .unwrap_or_else(|payload| Err(crate::execution_boundary::panic_error(payload.as_ref())));
     }
     execute_plan(ctx, plan).await
 }

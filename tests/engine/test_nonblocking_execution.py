@@ -527,3 +527,16 @@ def test_stopping_reaches_a_slow_expression_in_a_single_partition_scan(tmp_path,
             with pytest.raises(chowder.QueryCancelledError):
                 task.result(timeout=0)
             assert time.monotonic() - interrupted < 1.0
+
+
+def test_panic_while_creating_a_table_is_an_ordinary_error():
+    """CREATE TABLE AS runs its query while planning, before any query stream exists. A panic in a
+    native operator there is still an ordinary SQL error, not a PanicException."""
+    with chowder.Engine(progress=False) as engine:
+        engine._session.register_memtable("t1", pa.table({"a": [1, 2, 3]}).to_reader())
+        select = "SELECT MAP {'k': (a + 1)}['k'] AS m FROM t1 WHERE a = 1"
+        with pytest.raises(chowder.SQLExecutionError, match="panicked"):
+            engine.sql(select).to_arrow_table()
+        with pytest.raises(chowder.SQLPlanningError, match="panicked"):
+            engine.sql(f"CREATE TABLE demo AS {select}").to_arrow_table()
+        assert engine.sql("SELECT 1 AS x").to_arrow_table().column("x").to_pylist() == [1]
