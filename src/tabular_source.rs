@@ -182,6 +182,7 @@ impl TableProvider for TabularTable {
         }
         let origin = self.source.url.object_store();
         let parquet = self.format.downcast_ref::<ParquetFormat>();
+        let files = Arc::unwrap_or_clone(files);
         let files = if parquet.is_some() {
             parquet_objects(&origin, files).await?
         } else {

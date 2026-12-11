@@ -1,0 +1,230 @@
+//! Tabular discovery lives only for physical and logical planning of one execution.
+//! A saved logical plan retains the selector. Each later execution gets new cells.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use datafusion::catalog::Session;
+use datafusion::common::{exec_datafusion_err, Result as DFResult};
+use datafusion::datasource::listing::ListingTableUrl;
+use futures::TryStreamExt;
+use object_store::{Error as StoreError, ObjectMeta, ObjectStoreExt};
+use tokio::sync::OnceCell;
+
+/// ListingTableUrl includes the origin, prefix and glob. Directory filters distinguish
+/// formats, and a literal HEAD is distinct from listing a bare prefix at the same URL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TabularSource {
+    pub(crate) url: ListingTableUrl,
+    extensions: Option<&'static [&'static str]>,
+}
+
+struct Discovery {
+    // A zero-byte object or a directory with no matching files still exists.
+    exists: bool,
+    files: Arc<Vec<ObjectMeta>>,
+}
+
+#[derive(Default)]
+pub(crate) struct TabularDiscovery(Mutex<HashMap<TabularSource, Arc<OnceCell<Discovery>>>>);
+
+impl TabularDiscovery {
+    fn cell(&self, source: &TabularSource) -> Arc<OnceCell<Discovery>> {
+        let mut cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        cells.entry(source.clone()).or_default().clone()
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+impl TabularSource {
+    pub(super) async fn bind(
+        state: &dyn Session,
+        kind: &str,
+        url: ListingTableUrl,
+    ) -> DFResult<(Self, Arc<Vec<ObjectMeta>>)> {
+        let extensions = native_directory_extensions(kind)?;
+        let mut source = Self {
+            url,
+            extensions: None,
+        };
+        let mut require_prefix = false;
+        if source.url.get_glob().is_none() {
+            let url = &source.url;
+            if !url.is_collection() {
+                let file = source.lookup(state).await?;
+                if file.exists {
+                    return Ok((source, file.files));
+                }
+                let not_found = || exec_datafusion_err!("file not found: {}", url.prefix());
+                require_prefix = match url.scheme() {
+                    "http" | "https" => return Err(not_found()),
+                    "file" => {
+                        // A file URI can name an empty directory without a trailing slash.
+                        let path = url.get_url().to_file_path().map_err(|()| {
+                            exec_datafusion_err!("invalid local file URL: {}", url.prefix())
+                        })?;
+                        match tokio::fs::metadata(path).await {
+                            Ok(metadata) if metadata.is_dir() => false,
+                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                                return Err(error.into());
+                            }
+                            _ => return Err(not_found()),
+                        }
+                    }
+                    _ => true,
+                };
+            }
+            source.extensions = Some(extensions);
+        }
+        let listing = source.lookup(state).await?;
+        if require_prefix && !listing.exists {
+            return Err(exec_datafusion_err!(
+                "file not found: {}",
+                source.url.prefix()
+            ));
+        }
+        Ok((source, listing.files))
+    }
+
+    pub(crate) async fn discover(&self, state: &dyn Session) -> DFResult<Arc<Vec<ObjectMeta>>> {
+        let result = self.lookup(state).await?;
+        if self.is_literal() && !result.exists {
+            return Err(exec_datafusion_err!(
+                "file not found: {}",
+                self.url.prefix()
+            ));
+        }
+        Ok(result.files)
+    }
+
+    fn is_literal(&self) -> bool {
+        self.extensions.is_none() && self.url.get_glob().is_none()
+    }
+
+    async fn lookup(&self, state: &dyn Session) -> DFResult<Discovery> {
+        let Some(query) = crate::query_cancel::from_config(state.config_options()) else {
+            // Standalone DataFusion sessions have no Chowder execution boundary.
+            return self.load(state).await;
+        };
+        let cell = query.discovery.cell(self);
+        // No map lock across I/O. Dropping a cancelled initializer leaves the cell empty.
+        let result = cell.get_or_try_init(|| self.load(state)).await?;
+        Ok(Discovery {
+            exists: result.exists,
+            files: Arc::clone(&result.files),
+        })
+    }
+
+    async fn load(&self, state: &dyn Session) -> DFResult<Discovery> {
+        if !self.is_literal() {
+            return list_native_tabular_files(state, &self.url, self.extensions).await;
+        }
+        let store = state.runtime_env().object_store(self.url.object_store())?;
+        let file = match store.head(self.url.prefix()).await {
+            Ok(file) => Some(file),
+            Err(StoreError::NotFound { .. }) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Discovery {
+            exists: file.is_some(),
+            files: Arc::new(file.filter(|file| file.size > 0).into_iter().collect()),
+        })
+    }
+}
+
+fn native_directory_extensions(kind: &str) -> DFResult<&'static [&'static str]> {
+    // Keep directory extensions in sync with Python's _source_kinds.py.
+    Ok(match kind {
+        "csv" => &["csv"],
+        "json" => &["json", "jsonl"],
+        "parquet" => &["parquet"],
+        other => {
+            return Err(exec_datafusion_err!(
+                "unsupported tabular source kind {other:?}"
+            ))
+        }
+    })
+}
+
+async fn list_native_tabular_files(
+    state: &dyn Session,
+    url: &ListingTableUrl,
+    directory_extensions: Option<&[&str]>,
+) -> DFResult<Discovery> {
+    let store = state.runtime_env().object_store(url.object_store())?;
+    // Never consult the session-wide listing cache.
+    let glob_options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    let mut files = store.list(Some(url.prefix()));
+    let mut metadata = Vec::new();
+    let mut prefix_exists = false;
+    while let Some(file) = files.try_next().await? {
+        // A zero-byte directory marker or a file of another format still proves the prefix exists.
+        prefix_exists = true;
+        if file.size == 0 {
+            continue;
+        }
+        let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
+            continue;
+        };
+        let relative = if url.prefix().is_root() || relative.is_empty() {
+            relative
+        } else {
+            let Some(relative) = relative.strip_prefix('/') else {
+                continue;
+            };
+            relative
+        };
+        // Visibility is relative to the selected directory or literal glob prefix.
+        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        if filename.starts_with('.')
+            || directories
+                .split('/')
+                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
+        {
+            continue;
+        }
+        if let Some(pattern) = url.get_glob() {
+            if filename.is_empty() {
+                continue;
+            }
+            if pattern.matches_with(relative, glob_options) {
+                metadata.push(file);
+                continue;
+            }
+            // Preserve implicit traversal when the pattern skips Hive partition folders.
+            let mut segments = directories.split_terminator('/').collect::<Vec<_>>();
+            let folder_count = segments.len();
+            segments.retain(|segment| !segment.contains('='));
+            if segments.len() == folder_count {
+                continue;
+            }
+            segments.push(filename);
+            if pattern.matches_with(&segments.join("/"), glob_options) {
+                metadata.push(file);
+            }
+            continue;
+        }
+        let Some(extensions) = directory_extensions else {
+            metadata.push(file);
+            continue;
+        };
+        if !file.location.extension().is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        }) {
+            continue;
+        }
+        metadata.push(file);
+    }
+    Ok(Discovery {
+        exists: prefix_exists,
+        files: Arc::new(metadata),
+    })
+}

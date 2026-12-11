@@ -4,19 +4,15 @@ use super::ai_udf::literal_string;
 use std::fmt;
 use std::sync::Arc;
 
-use datafusion::catalog::{
-    MemorySchemaProvider, SchemaProvider, Session, TableFunctionImpl, TableProvider,
-};
+use super::TabularSource;
+use datafusion::catalog::{MemorySchemaProvider, SchemaProvider, TableFunctionImpl, TableProvider};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
-use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
-use futures::TryStreamExt;
-use object_store::{Error as StoreError, ObjectMeta, ObjectStoreExt};
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
@@ -241,6 +237,11 @@ fn build_native_listing_table(
         .build();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
+    // The inference runtime does not inherit the caller's thread-local execution.
+    let state = match &cancellation {
+        Some(query) => super::prepare_query_state(state, query),
+        None => state,
+    };
     let task = infer_handle.spawn(async move {
         let out = infer_native_tabular_table(
             &state,
@@ -298,8 +299,7 @@ async fn infer_native_tabular_table(
 
     if check_glob {
         let url = &urls[0]; // Non-HF resolution returns one URL.
-        let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
-        files.retain(|file| file.size > 0);
+        let (source, files) = TabularSource::bind(state, kind, url.clone()).await?;
         // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
             return Ok(None);
@@ -311,7 +311,7 @@ async fn infer_native_tabular_table(
                     state,
                     parquet,
                     &url.object_store(),
-                    files,
+                    files.as_ref().clone(),
                     parquet_schemas,
                 )
                 .await?
@@ -345,173 +345,6 @@ async fn infer_native_tabular_table(
     Ok(Some(Arc::new(ListingTable::try_new(
         config.infer_schema(state).await?,
     )?)))
-}
-
-#[derive(Debug)]
-pub(crate) struct TabularSource {
-    pub(crate) url: ListingTableUrl,
-    extensions: Option<&'static [&'static str]>,
-}
-
-impl TabularSource {
-    async fn bind(
-        state: &dyn Session,
-        kind: &str,
-        url: ListingTableUrl,
-    ) -> DFResult<(Self, Vec<ObjectMeta>)> {
-        let extensions = native_directory_extensions(kind)?;
-        let mut source = Self {
-            url,
-            extensions: None,
-        };
-        let mut require_prefix = false;
-        if source.url.get_glob().is_none() {
-            let url = &source.url;
-            if !url.is_collection() {
-                let store = state.runtime_env().object_store(url.object_store())?;
-                match store.head(url.prefix()).await {
-                    Ok(file) => return Ok((source, vec![file])),
-                    Err(StoreError::NotFound { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                let not_found = || exec_datafusion_err!("file not found: {}", url.prefix());
-                require_prefix = match url.scheme() {
-                    "http" | "https" => return Err(not_found()),
-                    "file" => {
-                        // A file URI can name an empty directory without a trailing slash.
-                        let path = url.get_url().to_file_path().map_err(|()| {
-                            exec_datafusion_err!("invalid local file URL: {}", url.prefix())
-                        })?;
-                        match tokio::fs::metadata(path).await {
-                            Ok(metadata) if metadata.is_dir() => false,
-                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                                return Err(error.into());
-                            }
-                            _ => return Err(not_found()),
-                        }
-                    }
-                    _ => true,
-                };
-            }
-            source.extensions = Some(extensions);
-        }
-        let files =
-            list_native_tabular_files(state, &source.url, source.extensions, require_prefix)
-                .await?;
-        Ok((source, files))
-    }
-
-    pub(crate) async fn discover(&self, state: &dyn Session) -> DFResult<Vec<ObjectMeta>> {
-        let url = &self.url;
-        if self.extensions.is_none() && url.get_glob().is_none() {
-            let store = state.runtime_env().object_store(url.object_store())?;
-            return match store.head(url.prefix()).await {
-                Ok(file) if file.size > 0 => Ok(vec![file]),
-                Ok(_) => Ok(Vec::new()),
-                Err(StoreError::NotFound { path, .. }) => {
-                    Err(exec_datafusion_err!("file not found: {path}"))
-                }
-                Err(error) => Err(error.into()),
-            };
-        }
-
-        list_native_tabular_files(state, url, self.extensions, false).await
-    }
-}
-
-fn native_directory_extensions(kind: &str) -> DFResult<&'static [&'static str]> {
-    // Keep directory extensions in sync with Python's _source_kinds.py.
-    Ok(match kind {
-        "csv" => &["csv"],
-        "json" => &["json", "jsonl"],
-        "parquet" => &["parquet"],
-        other => {
-            return Err(exec_datafusion_err!(
-                "unsupported tabular source kind {other:?}"
-            ))
-        }
-    })
-}
-
-async fn list_native_tabular_files(
-    state: &dyn Session,
-    url: &ListingTableUrl,
-    directory_extensions: Option<&[&str]>,
-    require_prefix: bool,
-) -> DFResult<Vec<ObjectMeta>> {
-    let store = state.runtime_env().object_store(url.object_store())?;
-    // List directly so both inference and execution see fresh object metadata.
-    let glob_options = glob::MatchOptions {
-        require_literal_separator: true,
-        ..glob::MatchOptions::new()
-    };
-    let mut files = store.list(Some(url.prefix()));
-    let mut metadata = Vec::new();
-    let mut prefix_exists = false;
-    while let Some(file) = files.try_next().await? {
-        // A zero-byte directory marker or a file of another format still proves the prefix exists.
-        prefix_exists = true;
-        if file.size == 0 {
-            continue;
-        }
-        let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
-            continue;
-        };
-        let relative = if url.prefix().is_root() || relative.is_empty() {
-            relative
-        } else {
-            let Some(relative) = relative.strip_prefix('/') else {
-                continue;
-            };
-            relative
-        };
-        // Visibility is relative to the selected directory or literal glob prefix.
-        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
-        if filename.starts_with('.')
-            || directories
-                .split('/')
-                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
-        {
-            continue;
-        }
-        if let Some(pattern) = url.get_glob() {
-            if filename.is_empty() {
-                continue;
-            }
-            if pattern.matches_with(relative, glob_options) {
-                metadata.push(file);
-                continue;
-            }
-            // Preserve implicit traversal when the pattern skips Hive partition folders.
-            let mut segments = directories.split_terminator('/').collect::<Vec<_>>();
-            let folder_count = segments.len();
-            segments.retain(|segment| !segment.contains('='));
-            if segments.len() == folder_count {
-                continue;
-            }
-            segments.push(filename);
-            if pattern.matches_with(&segments.join("/"), glob_options) {
-                metadata.push(file);
-            }
-            continue;
-        }
-        let Some(extensions) = directory_extensions else {
-            metadata.push(file);
-            continue;
-        };
-        if !file.location.extension().is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-        }) {
-            continue;
-        }
-        metadata.push(file);
-    }
-    if require_prefix && !prefix_exists {
-        return Err(exec_datafusion_err!("file not found: {}", url.prefix()));
-    }
-    Ok(metadata)
 }
 
 struct ResolvedNativeSource {
@@ -1010,7 +843,7 @@ mod native_source_url_tests {
                         .await
                         .unwrap();
                 let mut found = files
-                    .into_iter()
+                    .iter()
                     .map(|file| file.location.to_string())
                     .collect::<Vec<_>>();
                 found.sort();
@@ -1112,6 +945,7 @@ mod tabular_directory_metadata_tests {
         gets: AtomicUsize,
         lists: AtomicUsize,
         allow_heads: bool,
+        stall_first_list: bool,
         listed: Option<Vec<ObjectMeta>>,
     }
 
@@ -1162,7 +996,9 @@ mod tabular_directory_metadata_tests {
             &self,
             prefix: Option<&Path>,
         ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-            self.lists.fetch_add(1, Ordering::Relaxed);
+            if self.lists.fetch_add(1, Ordering::Relaxed) == 0 && self.stall_first_list {
+                return Box::pin(futures::stream::pending());
+            }
             if let Some(files) = &self.listed {
                 return Box::pin(futures::stream::iter(files.clone().into_iter().map(Ok)));
             }
@@ -1201,6 +1037,41 @@ mod tabular_directory_metadata_tests {
                 bytes::Bytes::from(buffer)
             }
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_discovery_recovers_after_initializer_is_dropped() {
+        use futures::FutureExt;
+        let ctx = SessionContext::new();
+        let store = Arc::new(CountedStore {
+            stall_first_list: true,
+            ..Default::default()
+        });
+        let url = parse_native_listing_url("memory://bucket/folder/").unwrap();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let query = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &query);
+        let bind = || TabularSource::bind(&state, "csv", url.clone());
+        let mut first = Box::pin(bind());
+        let mut waiter = Box::pin(bind());
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(waiter.as_mut().now_or_never().is_none());
+        assert_eq!(store.lists.load(Ordering::Relaxed), 1);
+        drop(first);
+        let (source, files) = waiter.await.unwrap();
+        let again = source.discover(&state).await.unwrap();
+        assert!(Arc::ptr_eq(&files, &again));
+        assert_eq!(store.lists.load(Ordering::Relaxed), 2);
+
+        // The saved selector and query token can outlive the planning snapshot.
+        let weak = Arc::downgrade(&files);
+        drop((files, again));
+        query.discovery.clear();
+        assert!(weak.upgrade().is_none());
+        let next = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &next);
+        source.discover(&state).await.unwrap();
+        assert_eq!(store.lists.load(Ordering::Relaxed), 3);
     }
 
     #[tokio::test]

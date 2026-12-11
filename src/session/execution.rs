@@ -30,6 +30,19 @@ type PlannedPhysicalQuery = (
     crate::source_progress::QuerySourceProgress,
 );
 
+/// The task context keeps the query token during streaming. Drop discovery metadata
+/// as soon as planning ends, including early returns on errors and cancellation.
+pub(super) struct PlanningGuard {
+    _active: ActiveQuery,
+    query: Arc<QueryCancellation>,
+}
+
+impl Drop for PlanningGuard {
+    fn drop(&mut self) {
+        self.query.discovery.clear();
+    }
+}
+
 enum Interruptible<T> {
     Ready(T),
     Cancelled,
@@ -355,15 +368,22 @@ impl ChowderSession {
     pub(super) fn take_execution(
         &self,
         execution: Option<PyRef<'_, QueryExecution>>,
-    ) -> PyResult<(Arc<QueryCancellation>, ActiveQuery)> {
-        match execution {
-            Some(execution) => execution.take(),
+    ) -> PyResult<(Arc<QueryCancellation>, PlanningGuard)> {
+        let (query, active) = match execution {
+            Some(execution) => execution.take()?,
             None => {
                 let cancellation = Arc::new(QueryCancellation::new(self.progress_enabled));
                 let active = self.active_queries.register(&cancellation)?;
-                Ok((cancellation, active))
+                (cancellation, active)
             }
-        }
+        };
+        Ok((
+            query.clone(),
+            PlanningGuard {
+                _active: active,
+                query,
+            },
+        ))
     }
 
     /// Build one dormant physical execution from an already-bound logical plan. Planning SQL and

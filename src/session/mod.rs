@@ -5,6 +5,7 @@
 
 mod ai_leaf_guard;
 mod ai_udf;
+mod discovery;
 mod error;
 mod execution;
 mod lifecycle;
@@ -12,7 +13,7 @@ mod media_flight;
 mod optimizer;
 mod python;
 mod source_tvf;
-pub(crate) use source_tvf::TabularSource;
+pub(crate) use discovery::{TabularDiscovery, TabularSource};
 mod stream;
 
 pub(crate) use ai_udf::{
