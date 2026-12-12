@@ -1712,7 +1712,7 @@ def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> N
     def batches():
         for i in range(batch_count):
             pulled.append(i)
-            yield pa.record_batch({"id": [i]}, schema=schema)
+            yield pa.record_batch([pa.array([i])], schema=schema)
 
     scanner = ds.Scanner.from_batches(  # noqa: F841 - captured by SQL
         batches(), schema=schema, use_threads=use_threads, batch_readahead=0
