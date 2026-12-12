@@ -95,11 +95,14 @@ def test_parquet_rejects_lossy_conversions(tmp_path, scan, values, dtype):
 
 
 @pytest.mark.parametrize("files", [1, 3])
-def test_saved_dataset_refreshes_row_groups(tmp_path, files):
+@pytest.mark.parametrize("pre_read", [False, True])
+def test_saved_dataset_refreshes_row_groups(tmp_path, files, pre_read):
     paths = [tmp_path / f"{i}.parquet" for i in range(files)]
     for path in paths:
         pq.write_table(pa.table({"x": [1, 2]}), path)
-    parts = ds.dataset([str(p) for p in paths])  # noqa: F841 - SQL
+    parts = ds.dataset([str(p) for p in paths])
+    if pre_read:
+        assert parts.to_table().num_rows == 2 * files
     with chowder.Engine() as engine:
         query = engine.sql("SELECT count(*) AS n, sum(x) AS total FROM parts")
         assert query.to_arrow_table().to_pylist() == [{"n": files * 2, "total": files * 3}]

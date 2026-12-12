@@ -6,7 +6,6 @@ import logging
 import operator
 import sys
 from collections.abc import Iterator
-from copy import copy
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -212,7 +211,16 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             raise_if_cancelled()
             scan_filter = predicate
             if type(dataset) is ds.FileSystemDataset:
-                fragment = copy(part) if refresh else part
+                fragment = part
+                if refresh:
+                    # A shallow copy inherits row-group IDs when the caller
+                    # has already read the file. Reopen the exact selection
+                    # with Arrow, retaining its original format and store.
+                    fragment = part.format.make_fragment(
+                        part.path,
+                        filesystem=part.filesystem,
+                        partition_expression=part.partition_expression,
+                    )
                 if check_schema and predicate is not None:
                     if not fragment.physical_schema.equals(dataset.schema):
                         scan_filter = None
