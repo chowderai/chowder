@@ -172,8 +172,8 @@ pub(crate) fn ordered_memtable_chain(plan: &Arc<dyn ExecutionPlan>) -> bool {
     preserves_order && children.len() == 1 && ordered_memtable_chain(children[0])
 }
 
-/// Replaces the unordered root merge with [`OrderedCoalesceExec`] for an in-memory scan, preserving
-/// input row order while leaving analytical parallelism (and file-scan parallelism) untouched.
+/// Drain streaming union branches on demand. For in-memory scans preserve
+/// input row order. Leave ordinary file and analytical roots alone.
 #[derive(Debug)]
 pub(crate) struct MemTableOrderRule;
 
@@ -190,7 +190,8 @@ impl PhysicalOptimizerRule for MemTableOrderRule {
         _config: &ConfigOptions,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
         if plan.properties().output_partitioning().partition_count() > 1
-            && ordered_memtable_chain(&plan)
+            && (ordered_memtable_chain(&plan)
+                || super::streaming_repartition::streaming_union(&plan))
         {
             Ok(Arc::new(OrderedCoalesceExec::new(plan)))
         } else {

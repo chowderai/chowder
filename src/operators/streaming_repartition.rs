@@ -67,6 +67,12 @@ fn is_streaming_scan(plan: &Arc<dyn ExecutionPlan>) -> bool {
     passthrough && children.len() == 1 && is_streaming_scan(children[0])
 }
 
+/// DataFusion's default root merge starts one task per branch. Those
+/// tasks can retain a suspended source past the consumer's close.
+pub(super) fn streaming_union(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.is::<UnionExec>() && plan.children().into_iter().any(is_streaming_scan)
+}
+
 /// Also used by late AI rewrites: their producer may only become an AI conveyor
 /// after this optimizer rule has run. Do not insert an ordered partition drain
 /// over a new round-robin fan-out of that already bounded streaming producer.
