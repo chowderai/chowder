@@ -67,3 +67,20 @@ def test_incremental_close_does_not_start_more_files(sql, monkeypatch):
             time.sleep(0.2)
             assert (paused, len(opened)) == (1, 1)
             assert "PyGenExec: partitions=" not in plan
+
+
+def test_union_close_never_opens_later_branch(tmp_path):
+    path = tmp_path / "later.csv"
+    path.write_text("x\n1\n")
+    data = ds.dataset(path, format="csv")  # noqa: F841
+    path.unlink()
+    with (
+        chowder.Engine() as engine,
+        engine.sql("SELECT 42 AS x UNION ALL SELECT x FROM data") as query,
+    ):
+        assert "OrderedCoalesceExec" in query.explain()
+        with contextlib.closing(iter(query)) as batches:
+            assert next(batches).column(0).to_pylist() == [42]
+        # A full drain must still execute the second branch.
+        with pytest.raises(chowder.SQLExecutionError, match=r"later\.csv"):
+            query.to_arrow_table()
