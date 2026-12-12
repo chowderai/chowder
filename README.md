@@ -172,7 +172,7 @@ cost extra metadata requests on object storage. Use `read_parquet` for native
 SQL file discovery, versioned footer reuse and SQL predicate pruning.
 
 Saved queries over discovered Parquet datasets reopen the selected files on
-each execution. For manually assembled fragments and `replace_schema()`,
+each execution. For manual fragments, union children and `replace_schema()`,
 Chowder preserves the selection Arrow exposes at first use. An unread whole
 file can grow on replay. If a prior read has populated row-group IDs, Arrow
 cannot distinguish them from an explicit subset. Those IDs stay fixed, even

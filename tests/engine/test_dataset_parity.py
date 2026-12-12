@@ -176,7 +176,8 @@ def test_prune_remote_parquet_row_groups(moto_s3, s3_responses):
 
 
 @pytest.mark.parametrize("target", [0, 1])
-def test_filtered_limit_opens_only_needed_csv_files(target):
+@pytest.mark.parametrize("union", [False, True])
+def test_filtered_limit_opens_only_needed_csv_files(target, union):
     import io
 
     from fsspec.implementations.memory import MemoryFileSystem
@@ -195,7 +196,9 @@ def test_filtered_limit_opens_only_needed_csv_files(target):
     store = fs.PyFileSystem(fs.FSSpecHandler(Store(skip_instance_cache=True)))
     fmt = ds.CsvFileFormat()
     fragments = [fmt.make_fragment(f"{i}.csv", filesystem=store, file_size=4) for i in range(4)]
-    parts = ds.FileSystemDataset(fragments, pa.schema({"x": pa.int64()}), fmt, store)  # noqa: F841
+    parts = ds.FileSystemDataset(fragments, pa.schema({"x": pa.int64()}), fmt, store)
+    if union:
+        parts = ds.dataset([parts])
     with chowder.Engine() as engine:
         query = engine.sql(f"SELECT x FROM parts WHERE x = {target} LIMIT 1")
         assert opened == []
@@ -228,7 +231,9 @@ def test_parallel_files_share_scanners_without_losing_duplicates(tmp_path, monke
             assert query.to_arrow_table()[0][0].as_py() == 133 * 12
 
 
-def test_parallel_csv_paused_after_one_batch(monkeypatch):
+@pytest.mark.parametrize("union", [False, True])
+def test_csv_paused_after_one_batch(monkeypatch, union):
+    import contextlib
     import io
     import threading
     from types import SimpleNamespace
@@ -255,6 +260,17 @@ def test_parallel_csv_paused_after_one_batch(monkeypatch):
         fmt.make_fragment(f"{i}.csv", filesystem=store, file_size=len(payload)) for i in range(32)
     ]
     data = ds.FileSystemDataset(parts, pa.schema({"x": pa.int64()}), fmt, store)
+    if union:
+        with chowder.Engine() as engine:
+            engine._register_dataset("src", ds.dataset([data, data]))
+            with (
+                engine.sql("SELECT x FROM src") as query,
+                contextlib.closing(iter(query)) as stream,
+            ):
+                assert next(stream).num_rows > 0
+                assert not ahead.wait(0.15)
+            assert not ahead.wait(0.15)
+        return
     # Pause one partition without depending on the executor's scheduling.
     monkeypatch.setattr(_native, "PyGenProvider", lambda schema, scan, **kw: scan)
     scan = _native_scan._pyarrow_dataset_provider(data)
@@ -321,12 +337,14 @@ def test_skip_only_proven_empty_parquet_fragments(tmp_path, monkeypatch):
         assert len(scanners) == 3
 
 
-@pytest.mark.parametrize("kind", ["schema", "manual"])
+@pytest.mark.parametrize("kind", ["schema", "manual", "union"])
 def test_replay_whole_parquet_without_partitioning(tmp_path, kind):
     path = tmp_path / "part.parquet"
     pq.write_table(pa.table({"x": [1, 2]}), path)
     data = ds.dataset(path)
-    if kind == "schema":
+    if kind == "union":
+        data = ds.dataset([data])
+    elif kind == "schema":
         data = data.replace_schema(data.schema)
     else:
         data = ds.FileSystemDataset(
