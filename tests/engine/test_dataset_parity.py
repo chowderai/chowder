@@ -10,21 +10,18 @@ import pyarrow.parquet as pq
 import pytest
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "dataset",
-            marks=pytest.mark.xfail(
-                strict=True, reason="Native file registration drops PyArrow semantics"
-            ),
-        ),
-        "scanner",
-    ]
-)
+@pytest.fixture(params=["dataset", "scanner"])
 def scan(request):
     with chowder.Engine() as engine:
 
         def query(data, sql="SELECT * FROM src"):
+            if request.param == "dataset" and isinstance(data.format, ds.ParquetFileFormat):
+                request.node.add_marker(
+                    pytest.mark.xfail(
+                        strict=True,
+                        reason="Native Parquet drops fragment expressions and safe casts",
+                    )
+                )
             source = data if request.param == "dataset" else data.scanner()
             engine._register_dataset("src", source)
             with engine.sql(sql) as result:
