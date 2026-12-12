@@ -4,19 +4,15 @@ use super::ai_udf::literal_string;
 use std::fmt;
 use std::sync::Arc;
 
-use datafusion::catalog::{
-    MemorySchemaProvider, SchemaProvider, Session, TableFunctionImpl, TableProvider,
-};
+use super::TabularSource;
+use datafusion::catalog::{MemorySchemaProvider, SchemaProvider, TableFunctionImpl, TableProvider};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
-use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::logical_expr::Expr;
 use datafusion::scalar::ScalarValue;
 
 use async_trait::async_trait;
-use futures::TryStreamExt;
-use object_store::{Error as StoreError, ObjectMeta, ObjectStoreExt};
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use url::Url;
@@ -98,6 +94,7 @@ pub(super) struct SourceBuilder {
     /// The session's `RuntimeEnv` (its object-store registry), so `read_json`'s inference state
     /// reads through the same stores a scan would.
     pub(super) runtime_env: Arc<RuntimeEnv>,
+    pub(super) parquet_schemas: Arc<crate::tabular_source::ParquetSchemaMemo>,
 }
 
 impl SourceBuilder {
@@ -119,6 +116,7 @@ impl SourceBuilder {
             return build_native_listing_table(
                 &self.infer_handle,
                 self.runtime_env.clone(),
+                Arc::clone(&self.parquet_schemas),
                 &self.registry,
                 kind,
                 glob,
@@ -193,6 +191,7 @@ pub(super) fn native_file_format(
 fn build_native_listing_table(
     infer_handle: &Handle,
     runtime_env: Arc<RuntimeEnv>,
+    parquet_schemas: Arc<crate::tabular_source::ParquetSchemaMemo>,
     registry: &Py<PyAny>,
     kind: &str,
     glob: &str,
@@ -237,8 +236,22 @@ fn build_native_listing_table(
         .build();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
+    // The inference runtime does not inherit the caller's thread-local execution.
+    let state = match &cancellation {
+        Some(query) => super::prepare_query_state(state, query),
+        None => state,
+    };
     let task = infer_handle.spawn(async move {
-        let out = infer_native_tabular_table(&state, &kind, &source, urls, !is_hf, options).await;
+        let out = infer_native_tabular_table(
+            &state,
+            &kind,
+            &source,
+            urls,
+            !is_hf,
+            options,
+            &parquet_schemas,
+        )
+        .await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -278,22 +291,41 @@ async fn infer_native_tabular_table(
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
     check_glob: bool,
     mut options: datafusion::datasource::listing::ListingOptions,
+    parquet_schemas: &crate::tabular_source::ParquetSchemaMemo,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
+    use datafusion::datasource::file_format::parquet::ParquetFormat;
     use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 
     if check_glob {
         let url = &urls[0]; // Non-HF resolution returns one URL.
-        let (source, mut files) = TabularSource::bind(state, kind, url.clone()).await?;
-        if kind == "json" {
-            options.format = json_format_for_files(&files)?;
-        }
-        files.retain(|file| file.size > 0);
+        let (source, files) = TabularSource::bind(state, kind, url.clone()).await?;
         // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
             return Ok(None);
         }
-        let store = state.runtime_env().object_store(url.object_store())?;
-        let schema = options.format.infer_schema(state, &store, &files).await?;
+        if kind == "json"
+            && files
+                .iter()
+                .all(|file| file.location.as_ref().ends_with(".jsonl.gz"))
+        {
+            options.format = gzip_json_format();
+        }
+        let schema = match options.format.downcast_ref::<ParquetFormat>() {
+            Some(parquet) => {
+                crate::tabular_source::infer_parquet_schema(
+                    state,
+                    parquet,
+                    &url.object_store(),
+                    &files,
+                    parquet_schemas,
+                )
+                .await?
+            }
+            None => {
+                let store = crate::source_stores::execution_store(state, &url.object_store())?;
+                options.format.infer_schema(state, &store, &files).await?
+            }
+        };
         // Keep the original selector, including any glob suffix or Azure alias.
         // HTTP userinfo and query parameters may carry credentials.
         let display_source = if matches!(url.scheme(), "http" | "https") {
@@ -323,208 +355,11 @@ async fn infer_native_tabular_table(
     )?)))
 }
 
-/// Select gzip for a nonempty set of .jsonl.gz files and reject zero-byte archives.
-fn json_format_for_files(
-    files: &[ObjectMeta],
-) -> DFResult<Arc<dyn datafusion::datasource::file_format::FileFormat>> {
-    if files.is_empty()
-        || files
-            .iter()
-            .any(|file| !file.location.as_ref().ends_with(".jsonl.gz"))
-    {
-        return native_file_format("json");
-    }
-
-    if let Some(file) = files.iter().find(|file| file.size == 0) {
-        return Err(exec_datafusion_err!(
-            "invalid gzip header: zero-byte file {}",
-            file.location
-        ));
-    }
-
-    Ok(gzip_json_format())
-}
-
 fn gzip_json_format() -> Arc<dyn datafusion::datasource::file_format::FileFormat> {
     use datafusion::datasource::file_format::json::JsonFormat;
     use datafusion_datasource::file_compression_type::FileCompressionType;
 
     Arc::new(JsonFormat::default().with_file_compression_type(FileCompressionType::GZIP))
-}
-
-#[derive(Debug)]
-pub(crate) struct TabularSource {
-    pub(crate) url: ListingTableUrl,
-    extensions: Option<&'static [&'static str]>,
-}
-
-impl TabularSource {
-    async fn bind(
-        state: &dyn Session,
-        kind: &str,
-        url: ListingTableUrl,
-    ) -> DFResult<(Self, Vec<ObjectMeta>)> {
-        let extensions = native_directory_extensions(kind)?;
-        let mut source = Self {
-            url,
-            extensions: None,
-        };
-        let mut require_prefix = false;
-        if source.url.get_glob().is_none() {
-            let url = &source.url;
-            if !url.is_collection() {
-                let store = state.runtime_env().object_store(url.object_store())?;
-                match store.head(url.prefix()).await {
-                    Ok(file) => return Ok((source, vec![file])),
-                    Err(StoreError::NotFound { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                let not_found = || exec_datafusion_err!("file not found: {}", url.prefix());
-                require_prefix = match url.scheme() {
-                    "http" | "https" => return Err(not_found()),
-                    "file" => {
-                        // A file URI can name an empty directory without a trailing slash.
-                        let path = url.get_url().to_file_path().map_err(|()| {
-                            exec_datafusion_err!("invalid local file URL: {}", url.prefix())
-                        })?;
-                        match tokio::fs::metadata(path).await {
-                            Ok(metadata) if metadata.is_dir() => false,
-                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                                return Err(error.into());
-                            }
-                            _ => return Err(not_found()),
-                        }
-                    }
-                    _ => true,
-                };
-            }
-            source.extensions = Some(extensions);
-        }
-        let files = list_native_tabular_files(
-            state,
-            &source.url,
-            source.extensions,
-            require_prefix,
-            kind == "json",
-        )
-        .await?;
-        Ok((source, files))
-    }
-
-    pub(crate) async fn discover(&self, state: &dyn Session) -> DFResult<Vec<ObjectMeta>> {
-        let url = &self.url;
-        if self.extensions.is_none() && url.get_glob().is_none() {
-            let store = state.runtime_env().object_store(url.object_store())?;
-            return match store.head(url.prefix()).await {
-                Ok(file) if file.size > 0 => Ok(vec![file]),
-                Ok(_) => Ok(Vec::new()),
-                Err(StoreError::NotFound { path, .. }) => {
-                    Err(exec_datafusion_err!("file not found: {path}"))
-                }
-                Err(error) => Err(error.into()),
-            };
-        }
-
-        list_native_tabular_files(state, url, self.extensions, false, false).await
-    }
-}
-
-fn native_directory_extensions(kind: &str) -> DFResult<&'static [&'static str]> {
-    // Keep directory extensions in sync with Python's _source_kinds.py.
-    Ok(match kind {
-        "csv" => &["csv"],
-        "json" => &["json", "jsonl"],
-        "parquet" => &["parquet"],
-        other => {
-            return Err(exec_datafusion_err!(
-                "unsupported tabular source kind {other:?}"
-            ))
-        }
-    })
-}
-
-async fn list_native_tabular_files(
-    state: &dyn Session,
-    url: &ListingTableUrl,
-    directory_extensions: Option<&[&str]>,
-    require_prefix: bool,
-    include_empty_gzip: bool,
-) -> DFResult<Vec<ObjectMeta>> {
-    let store = state.runtime_env().object_store(url.object_store())?;
-    // List directly so both inference and execution see fresh object metadata.
-    let glob_options = glob::MatchOptions {
-        require_literal_separator: true,
-        ..glob::MatchOptions::new()
-    };
-    let mut files = store.list(Some(url.prefix()));
-    let mut metadata = Vec::new();
-    let mut prefix_exists = false;
-    while let Some(file) = files.try_next().await? {
-        // A zero-byte directory marker or a file of another format still proves the prefix exists.
-        prefix_exists = true;
-        // JSON planning needs to see zero-byte gzip files so it can reject them.
-        let keep_empty_file = include_empty_gzip && file.location.as_ref().ends_with(".jsonl.gz");
-        if file.size == 0 && !keep_empty_file {
-            continue;
-        }
-        let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
-            continue;
-        };
-        let relative = if url.prefix().is_root() || relative.is_empty() {
-            relative
-        } else {
-            let Some(relative) = relative.strip_prefix('/') else {
-                continue;
-            };
-            relative
-        };
-        // Visibility is relative to the selected directory or literal glob prefix.
-        let (directories, filename) = relative.rsplit_once('/').unwrap_or(("", relative));
-        if filename.starts_with('.')
-            || directories
-                .split('/')
-                .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
-        {
-            continue;
-        }
-        if let Some(pattern) = url.get_glob() {
-            if filename.is_empty() {
-                continue;
-            }
-            if pattern.matches_with(relative, glob_options) {
-                metadata.push(file);
-                continue;
-            }
-            // Preserve implicit traversal when the pattern skips Hive partition folders.
-            let mut segments = directories.split_terminator('/').collect::<Vec<_>>();
-            let folder_count = segments.len();
-            segments.retain(|segment| !segment.contains('='));
-            if segments.len() == folder_count {
-                continue;
-            }
-            segments.push(filename);
-            if pattern.matches_with(&segments.join("/"), glob_options) {
-                metadata.push(file);
-            }
-            continue;
-        }
-        let Some(extensions) = directory_extensions else {
-            metadata.push(file);
-            continue;
-        };
-        if !file.location.extension().is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-        }) {
-            continue;
-        }
-        metadata.push(file);
-    }
-    if require_prefix && !prefix_exists {
-        return Err(exec_datafusion_err!("file not found: {}", url.prefix()));
-    }
-    Ok(metadata)
 }
 
 struct ResolvedNativeSource {
@@ -972,8 +807,7 @@ mod native_source_url_tests {
             parse_native_listing_url("memory://bucket/folder/").unwrap(),
         )
         .await
-        .err()
-        .expect("unsupported kind must return an error");
+        .expect_err("unsupported kind must return an error");
         assert!(error
             .to_string()
             .contains("unsupported tabular source kind"));
@@ -1024,7 +858,7 @@ mod native_source_url_tests {
                         .await
                         .unwrap();
                 let mut found = files
-                    .into_iter()
+                    .iter()
                     .map(|file| file.location.to_string())
                     .collect::<Vec<_>>();
                 found.sort();
@@ -1123,8 +957,11 @@ mod tabular_directory_metadata_tests {
     struct CountedStore {
         inner: InMemory,
         heads: AtomicUsize,
+        gets: AtomicUsize,
         lists: AtomicUsize,
         allow_heads: bool,
+        stall_first_list: bool,
+        snapshot: std::sync::OnceLock<std::sync::Weak<Vec<ObjectMeta>>>,
         listed: Option<Vec<ObjectMeta>>,
     }
 
@@ -1160,6 +997,14 @@ mod tabular_directory_metadata_tests {
                         source: "discovery and scan must reuse listed metadata".into(),
                     });
                 }
+            } else {
+                if let Some(snapshot) = self.snapshot.get() {
+                    assert!(
+                        snapshot.upgrade().is_none(),
+                        "discovery survived until CTAS read data"
+                    );
+                }
+                self.gets.fetch_add(1, Ordering::Relaxed);
             }
             self.inner.get_opts(path, opts).await
         }
@@ -1173,7 +1018,9 @@ mod tabular_directory_metadata_tests {
             &self,
             prefix: Option<&Path>,
         ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-            self.lists.fetch_add(1, Ordering::Relaxed);
+            if self.lists.fetch_add(1, Ordering::Relaxed) == 0 && self.stall_first_list {
+                return Box::pin(futures::stream::pending());
+            }
             if let Some(files) = &self.listed {
                 return Box::pin(futures::stream::iter(files.clone().into_iter().map(Ok)));
             }
@@ -1212,6 +1059,95 @@ mod tabular_directory_metadata_tests {
                 bytes::Bytes::from(buffer)
             }
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_discovery_recovers_after_initializer_is_dropped() {
+        use futures::FutureExt;
+        let ctx = SessionContext::new();
+        let store = Arc::new(CountedStore {
+            stall_first_list: true,
+            ..Default::default()
+        });
+        let url = parse_native_listing_url("memory://bucket/folder/").unwrap();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let query = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &query);
+        let bind = || TabularSource::bind(&state, "csv", url.clone());
+        let mut first = Box::pin(bind());
+        let mut waiter = Box::pin(bind());
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(waiter.as_mut().now_or_never().is_none());
+        assert_eq!(store.lists.load(Ordering::Relaxed), 1);
+        drop(first);
+        let (source, files) = waiter.await.unwrap();
+        let (_, again) = bind().await.unwrap();
+        assert!(Arc::ptr_eq(&files, &again));
+        assert_eq!(store.lists.load(Ordering::Relaxed), 2);
+
+        // The saved selector and query token can outlive the planning snapshot.
+        let weak = Arc::downgrade(&files);
+        drop((files, again));
+        Python::initialize();
+        Python::attach(|py| {
+            let active = Arc::new(crate::session::lifecycle::ActiveQueries::default());
+            let guard = crate::session::execution::PlanningGuard::new(
+                py,
+                active.register(&query).unwrap(),
+                &query,
+            );
+            assert!(weak.upgrade().is_some());
+            drop(guard);
+        });
+        assert!(weak.upgrade().is_none());
+        let next = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &next);
+        source.discover(&state).await.unwrap();
+        assert_eq!(store.lists.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn ctas_releases_shared_discovery_before_the_first_data_read() {
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        let ctx = SessionContext::new();
+        let store = Arc::new(CountedStore::default());
+        store
+            .inner
+            .put(&Path::from("folder/data.csv"), payload("csv").into())
+            .await
+            .unwrap();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let query = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &query);
+        let url = parse_native_listing_url("memory://bucket/folder/").unwrap();
+        let (source, files) = TabularSource::bind(&state, "csv", url).await.unwrap();
+        let bound = Arc::downgrade(&files);
+        drop(files);
+        let scan = source.discover(&state).await.unwrap();
+        assert!(bound.upgrade().is_none());
+        store.snapshot.set(Arc::downgrade(&scan)).unwrap();
+        drop(scan);
+        ctx.register_table(
+            "parts",
+            Arc::new(crate::tabular_source::TabularTable::new(
+                Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)])),
+                source,
+                native_file_format("csv").unwrap(),
+                1,
+                "parts".into(),
+            )),
+        )
+        .unwrap();
+        let sql = "CREATE TABLE captured AS SELECT * FROM parts UNION ALL SELECT * FROM parts";
+        crate::dialect::plan_query(&ctx, sql, &query, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(store.lists.load(Ordering::Relaxed), 2);
+        assert!(store.gets.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            ctx.table("captured").await.unwrap().count().await.unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -1263,6 +1199,7 @@ mod tabular_directory_metadata_tests {
                     vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
                     true,
                     options,
+                    &Default::default(),
                 )
                 .await
                 .unwrap();
@@ -1338,6 +1275,7 @@ mod tabular_directory_metadata_tests {
                         true,
                         ListingOptions::new(native_file_format(kind).unwrap())
                             .with_file_extension(""),
+                        &Default::default(),
                     )
                     .await
                     .unwrap()
@@ -1382,6 +1320,7 @@ mod tabular_directory_metadata_tests {
                 vec![parse_native_listing_url("memory://bucket/data.unusual").unwrap()],
                 true,
                 ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension(""),
+                &Default::default(),
             )
             .await
             .unwrap()
@@ -1450,6 +1389,7 @@ mod tabular_directory_metadata_tests {
         }
 
         for kind in ["csv", "json", "parquet"] {
+            // Planning this projection must not issue per-file requests.
             let ctx = SessionContext::new();
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
@@ -1486,7 +1426,7 @@ mod tabular_directory_metadata_tests {
             )
             .unwrap();
             let plan = ctx
-                .sql("SELECT v FROM data LIMIT 1")
+                .sql("SELECT v FROM data")
                 .await
                 .unwrap()
                 .create_physical_plan()
@@ -1496,6 +1436,7 @@ mod tabular_directory_metadata_tests {
             let mut file_count = FileCount::default();
             visit_execution_plan(plan.as_ref(), &mut file_count).unwrap();
             assert_eq!(file_count.0, 20_000, "{kind}");
+            assert_eq!(store.gets.load(Ordering::Relaxed), 0, "{kind}");
             assert_eq!(store.heads.load(Ordering::Relaxed), 0, "{kind}");
             assert_eq!(store.lists.load(Ordering::Relaxed), 1, "{kind}");
         }
@@ -1570,5 +1511,136 @@ mod json_listing_sort_statistics_tests {
              +-------+-------+"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod tabular_parquet_statistics_tests {
+    use std::sync::Arc;
+
+    use datafusion::arrow::array::{Array, AsArray, Int64Array, RecordBatch};
+    use datafusion::arrow::compute::cast;
+    use datafusion::arrow::datatypes::{DataType, Field, Int64Type, Schema};
+    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::parquet::file::metadata::{ParquetMetaDataReader, ParquetMetaDataWriter};
+    use datafusion::parquet::file::properties::{EnabledStatistics, WriterProperties};
+    use datafusion::prelude::{SessionConfig, SessionContext};
+
+    use super::{native_file_format, parse_native_listing_url, TabularSource};
+    use crate::tabular_source::TabularTable;
+
+    /// Only the first row group has statistics, making the column look constant.
+    fn partially_described_file(path: &std::path::Path) {
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
+        let properties = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(2))
+            .set_statistics_enabled(EnabledStatistics::Chunk)
+            .build();
+        let mut bytes = Vec::new();
+        let mut writer =
+            ArrowWriter::try_new(&mut bytes, schema.clone(), Some(properties)).unwrap();
+        let values = Int64Array::from(vec![Some(1), Some(1), Some(2), None]);
+        writer
+            .write(&RecordBatch::try_new(schema, vec![Arc::new(values)]).unwrap())
+            .unwrap();
+        writer.close().unwrap();
+
+        let footer = ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes::Bytes::from(bytes.clone()))
+            .unwrap();
+        let footer_len =
+            u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap());
+        bytes.truncate(bytes.len() - 8 - footer_len as usize);
+        let mut builder = footer.into_builder();
+        let mut groups = builder.take_row_groups();
+        assert_eq!(groups.len(), 2);
+        let second = groups.pop().unwrap();
+        let columns = second
+            .columns()
+            .iter()
+            .map(|column| {
+                column
+                    .clone()
+                    .into_builder()
+                    .clear_statistics()
+                    .build()
+                    .unwrap()
+            })
+            .collect();
+        groups.push(
+            second
+                .into_builder()
+                .set_column_metadata(columns)
+                .build()
+                .unwrap(),
+        );
+        let footer = builder.set_row_groups(groups).build();
+        ParquetMetaDataWriter::new(&mut bytes, &footer)
+            .finish()
+            .unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    async fn answers(collect_statistics: bool, path: &std::path::Path) -> Vec<Vec<Option<i64>>> {
+        let ctx = SessionContext::new_with_config(
+            SessionConfig::new().with_collect_statistics(collect_statistics),
+        );
+        let url = parse_native_listing_url(&path.display().to_string()).unwrap();
+        let (source, files) = TabularSource::bind(&ctx.state(), "parquet", url)
+            .await
+            .unwrap();
+        let format = native_file_format("parquet").unwrap();
+        let store = ctx
+            .runtime_env()
+            .object_store(source.url.object_store())
+            .unwrap();
+        let schema = format
+            .infer_schema(&ctx.state(), &store, &files)
+            .await
+            .unwrap();
+        let table = TabularTable::new(schema, source, format, 4, "read_parquet".into());
+        ctx.register_table("t", Arc::new(table)).unwrap();
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT v FROM t ORDER BY v NULLS LAST",
+            "SELECT count(*), count(v), min(v), max(v) FROM t",
+            "SELECT count(*) FROM t WHERE v IS NULL",
+            "SELECT count(*) FROM t WHERE v = 2",
+        ] {
+            let mut values = Vec::new();
+            for batch in ctx.sql(sql).await.unwrap().collect().await.unwrap() {
+                for row in 0..batch.num_rows() {
+                    for column in batch.columns() {
+                        let column = cast(column, &DataType::Int64).unwrap();
+                        let column = column.as_primitive::<Int64Type>();
+                        values.push(column.is_valid(row).then(|| column.value(row)));
+                    }
+                }
+            }
+            out.push(values);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn incomplete_row_group_statistics_do_not_change_results() {
+        let dir =
+            std::env::temp_dir().join(format!("chowder-partial-stats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("partial.parquet");
+        partially_described_file(&path);
+        let with = answers(true, &path).await;
+        let without = answers(false, &path).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(with, without);
+        assert_eq!(
+            with,
+            vec![
+                vec![Some(1), Some(1), Some(2), None],
+                vec![Some(4), Some(3), Some(1), Some(2)],
+                vec![Some(1)],
+                vec![Some(1)],
+            ]
+        );
     }
 }

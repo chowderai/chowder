@@ -34,6 +34,7 @@ from chowder.llm.model_spec import (
     LlmModel,
 )
 from chowder.llm.models import artifacts as model_artifacts
+from chowder.runtime import release_catalog
 from chowder.runtime.artifact_reference import ResolvedArtifact
 
 # Chowder-owned artifact pair. Qwen has not published an official GGUF, so Chowder reproducibly
@@ -149,39 +150,42 @@ def embedding_dimension(gguf_path: Path | str, model_hash: str | None = None) ->
         raise ValueError(f"could not resolve the embedding dimension from {gguf_path}: {e}") from e
 
 
-def resolve_embed_dim() -> int:
-    """The embedding **dimension** of the managed embed model — the ``N`` of ``embed``'s
-    ``fixed_size_list<float32, N>`` output, read from the GGUF the server loads.
-
-    ``embed`` enforces a fixed-size vector type, so the planner must know ``N`` at plan time.
-    The dimension is **never hardcoded**: it is the ``<arch>.embedding_length`` recorded in the
-    same GGUF ``llama-server`` loads (:func:`embed_model`'s ``gguf_path``), so the declared
-    width is guaranteed to equal the runtime vector width (the Arrow C-Data FFI checks them).
-    The shared GGUF metadata cache keys by file identity, so replacing a model at the same path
-    invalidates its dimension as well.
-
-    Resolving touches the GGUF file (downloading the managed weights if not already cached,
-    exactly the file inference will use; only its header is parsed — see
-    :mod:`chowder.llm.gguf_meta`). Raises if the GGUF carries no embedding-length metadata, rather
-    than silently falling back to a variable-width list."""
-    from chowder.llm.gguf_meta import GgufError, embedding_length_of
-
-    gguf_path = embed_model().gguf_path
-    try:
-        return embedding_length_of(str(gguf_path))
-    except GgufError as e:
+def _managed_embedding_dimension() -> int:
+    variant = release_catalog.release_catalog().variant(model_artifacts.EMBED_MAIN)
+    dimension = variant.metadata.get("embedding_length")
+    if type(dimension) is not int or not 0 < dimension < 2**31:
         raise ValueError(
-            f"could not resolve the embedding dimension for embed model "
-            f"{model_artifacts.EMBED_MAIN!r} from {gguf_path}: {e}"
-        ) from e
+            f"release target {model_artifacts.EMBED_MAIN!r} requires a positive "
+            "embedding_length that fits in an Arrow fixed-size list"
+        )
+    return dimension
+
+
+def resolve_embed_dim() -> int:
+    """Resolve the Arrow vector width from release metadata or a local test model's GGUF."""
+    pair = _seam_pair()
+    if pair is not None:
+        return embedding_dimension(pair[0])
+    return _managed_embedding_dimension()
 
 
 def embed_model(*, vision: bool = False) -> LlmModel:
-    """The managed Qwen3-VL ``embed`` :class:`LlmModel`, gguf resolved (downloaded if needed) at
-    call time; ``vision=True`` adds its projector."""
+    """Resolve the Qwen3-VL embedding weights, downloading them on a cache miss.
+
+    With ``vision=True``, also resolve the projector. Raise :exc:`ValueError` if the managed
+    GGUF's embedding width differs from the release manifest.
+    """
     main = _resolve_qwen3_vl_resource(projector=False)
+    managed = _uses_managed_qwen3_vl_pair()
+    if managed:
+        expected = _managed_embedding_dimension()
+        actual = embedding_dimension(main.path)
+        if actual != expected:
+            raise ValueError(
+                f"embedding dimension mismatch for {model_artifacts.EMBED_MAIN!r}: "
+                f"release manifest declares {expected}, GGUF declares {actual}"
+            )
     projector = _resolve_qwen3_vl_resource(projector=True) if vision else None
-    managed = projector is not None and _uses_managed_qwen3_vl_pair()
     contract = (
         replace(
             QWEN3_VL_EMBED_CONTRACT,

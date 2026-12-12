@@ -1,0 +1,124 @@
+name: macOS PR wheel smoke
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-macos-wheel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Check paths for macOS wheel changes
+    runs-on: ubuntu-24.04
+    outputs:
+      wheel: ${{ steps.paths.outputs.wheel }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changes that can affect the wheel
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          wheel=false
+          # pyproject.toml requires the README. Keep ordinary documentation edits fast.
+          if [ ! -f README.md ]; then
+            wheel=true
+          elif git diff --quiet --no-renames "$BASE_SHA...$HEAD_SHA" -- \
+            .github/workflows/pr-macos-wheel.yml \
+            .github/workflows/ci.yml \
+            .github/workflows/release-wheels.yml \
+            .github/actions/setup-reader-runtime/ \
+            .cargo/ Cargo.lock Cargo.toml build.rs rust-toolchain.toml \
+            src/ vendor/ pyproject.toml uv.lock \
+            LICENSE NOTICE THIRD_PARTY_NOTICES.txt python/chowder/ \
+            scripts/build_reader_runtime.py scripts/check_macos_wheel.py \
+            scripts/smoke_installed_wheel.py
+          then
+            echo "No macOS wheel changes detected."
+          else
+            diff_status=$?
+            if [ "$diff_status" -ne 1 ]; then
+              exit "$diff_status"
+            fi
+            wheel=true
+          fi
+          echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    name: Build and smoke-test the macOS arm64 wheel
+    needs: changes
+    if: ${{ needs.changes.outputs.wheel == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Match the existing CI cache prefix (key + job ID).
+          shared-key: py3.12-wheel-build-wheel-macos
+          save-if: "false"
+      - name: Set up native reader build
+        uses: ./.github/actions/setup-reader-runtime
+      - name: Build, check, and install the wheel
+        env:
+          MATURIN_PEP517_ARGS: "--locked --strip --auditwheel=repair"
+        run: |
+          # Relink Chowder in case wheel repair patched a cached Cargo output.
+          cargo clean --release -p chowder
+          uv build --wheel --out-dir dist --clear
+          wheels=(dist/*-cp312-abi3-macosx_*_arm64.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          "$(uv python find 3.12)" scripts/check_macos_wheel.py "${wheels[0]}"
+          uv sync --locked --no-install-project
+          uv pip install --python .venv/bin/python --no-deps "${wheels[0]}"
+      - name: Smoke-test the installed wheel
+        env:
+          HF_HUB_OFFLINE: "1"
+          PYTHON_DOTENV_DISABLED: "1"
+        run: |
+          # The wheel must load its own libraries, with no build-time search paths.
+          env -u FFMPEG_DIR -u DYLD_LIBRARY_PATH -u LD_LIBRARY_PATH -u LD_PRELOAD \
+            .venv/bin/python scripts/smoke_installed_wheel.py --skip-pdf
+
+  wheel-gate:
+    name: macOS wheel gate
+    needs: [changes, smoke]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the wheel validation result
+        env:
+          PATH_CHECK_RESULT: ${{ needs.changes.result }}
+          WHEEL_CHANGED: ${{ needs.changes.outputs.wheel }}
+          SMOKE_RESULT: ${{ needs.smoke.result }}
+        run: |
+          case "$PATH_CHECK_RESULT:$WHEEL_CHANGED:$SMOKE_RESULT" in
+            success:false:skipped)
+              echo "The macOS wheel check is not needed for this PR."
+              ;;
+            success:true:success)
+              echo "The macOS wheel check passed."
+              ;;
+            *)
+              echo "::error::macOS wheel validation did not pass (paths: $PATH_CHECK_RESULT, wheel changes: $WHEEL_CHANGED, smoke: $SMOKE_RESULT)."
+              exit 1
+              ;;
+          esac

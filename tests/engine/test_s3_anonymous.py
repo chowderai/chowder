@@ -279,6 +279,13 @@ def test_explicit_imds_configuration_is_preserved(clean_aws, monkeypatch):
     assert session.get_config_variable("metadata_service_num_attempts") == 4
 
 
+class _Requests(list):
+    """Requests seen by ``s3_peer``. ``signed_version_reads`` grants signed callers
+    ``s3:GetObjectVersion``; ``s3:GetObject`` alone reads only the current object."""
+
+    signed_version_reads = True
+
+
 @pytest.fixture
 def s3_peer(clean_aws, monkeypatch):
     """S3 endpoint with ranged reads and prefix-specific listing permissions."""
@@ -296,7 +303,7 @@ def s3_peer(clean_aws, monkeypatch):
         "/bucket/doc.pdf": _ONE_PAGE_PDF.read_bytes(),
         "/bucket/audio.wav": wav_bytes(10),
     }
-    requests = []
+    requests = _Requests()
 
     class S3(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -305,7 +312,11 @@ def s3_peer(clean_aws, monkeypatch):
             )
             payload = objects.get(self.path)
             url = urlsplit(self.path)
-            if "versionId" in parse_qs(url.query) and self.headers.get("Authorization"):
+            if (
+                "versionId" in parse_qs(url.query)
+                and self.headers.get("Authorization")
+                and requests.signed_version_reads
+            ):
                 payload = objects.get(url.path)
             if self.path.startswith("/bucket?list-type=2&prefix=listable-prefix%2F"):
                 payload = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -419,6 +430,26 @@ def test_versioned_public_objects_keep_current_object_permissions(
             assert all(headers.get("if-match") == '"fixture"' for _, headers in gets)
     elif reader in {"read_images", "read_documents", "read_audio"}:
         assert all("versionId=current-version" in path for path, _ in gets)
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("SELECT v FROM read_parquet('s3://bucket/data.parquet')", [{"v": 1}, {"v": 2}]),
+        ("SELECT count(*) AS n FROM read_parquet('s3://bucket/data.parquet')", [{"n": 2}]),
+    ],
+)
+def test_signed_parquet_reads_need_only_current_object_permission(
+    versioned_s3_peer, monkeypatch, query, expected
+):
+    versioned_s3_peer.signed_version_reads = False
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+    with chowder.Engine() as engine:
+        assert engine.sql(query).to_arrow_table().to_pylist() == expected
+    gets = [path for method, path, _ in versioned_s3_peer if method == "GET"]
+    assert gets
+    assert all("versionId" not in path for path in gets), gets
 
 
 @pytest.mark.parametrize("changed_etag", ['"replacement"', None])
@@ -603,9 +634,8 @@ def test_dataset_registration_preserves_scheme_credential_refresh(
             ["bucket/a.parquet", "bucket/b.parquet"],
             scheme,
             "parquet",
-            "",
             pa.schema([("v", pa.int64())]),
-            pa.schema([]),
+            None,
         ),
     )
     execution = [1]
@@ -636,6 +666,7 @@ def test_dataset_registration_preserves_scheme_credential_refresh(
     monkeypatch.setattr(_backends, "_resolve_remote_config", resolve)
     engine = object.__new__(_engine.Engine)
     engine._s3_access = _s3.S3Access()
+    engine._store_lock = threading.Lock()
     engine._native_stores_registered = {}
     engine._session = Session()
     with caplog.at_level(logging.INFO, logger="chowder.engine._s3"):

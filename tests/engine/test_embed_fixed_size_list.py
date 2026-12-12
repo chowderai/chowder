@@ -14,12 +14,9 @@ fixed-size type buys over a variable `List`:
 
 from __future__ import annotations
 
-from pathlib import Path
-from tempfile import gettempdir
-
+import chowder
 import pyarrow as pa
 import pytest
-from chowder.runtime.artifact_reference import ResolvedArtifact
 
 from tests.engine._mock_inference import mock_backed_by
 
@@ -58,21 +55,18 @@ def test_wrong_width_vector_is_a_per_row_error_not_a_resized_list() -> None:
     assert errors[2] is None  # a null-input row is null output + null error, not a mismatch
 
 
-def test_unresolvable_dimension_errors_at_plan_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A model whose file carries no GGUF metadata can't have its width resolved — planning `embed`
-    errors clearly (it never falls back to a variable-width list)."""
-    import chowder.llm.models.embed as embed_mod
-
-    bad = Path(gettempdir()) / "chowder_not_a_gguf.bin"
+def test_unresolvable_dimension_errors_at_plan_time(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invalid test GGUF metadata is a planning error."""
+    bad = tmp_path / "not-a-model.gguf"
     bad.write_bytes(b"this is not a gguf file")
-    monkeypatch.setattr(
-        embed_mod, "_resolve_qwen3_vl_resource", lambda *, projector: ResolvedArtifact.local(bad)
-    )
-
-    with mock_backed_by(embed=lambda text: [0.3] * 1024) as engine:
+    monkeypatch.setenv("CHOWDER_TEST_EMBED_MAIN_FILE", str(bad))
+    monkeypatch.setenv("CHOWDER_TEST_EMBED_MMPROJ_FILE", str(bad))
+    with chowder.Engine(progress=False) as engine:
         _register(engine)
-        with pytest.raises(Exception, match=r"(?i)dimension|resolve|gguf"):
-            engine.sql("SELECT embed(content)['output'] AS v FROM docs").to_arrow_table()
+        with pytest.raises(chowder.SQLPlanningError, match=r"(?i)dimension|resolve|gguf"):
+            engine.sql("SELECT embed(content)['output'] AS v FROM docs")
 
 
 def test_embed_column_is_a_contiguous_matrix() -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import json
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import chowder
@@ -78,43 +77,61 @@ def test_ai_functions_take_no_model_selector(sql: str) -> None:
         engine.sql(sql)
 
 
-def test_cold_embed_planning_download_uses_phase_only_progress(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize("vision", [False, True])
+def test_cold_embed_defers_model_acquisition_until_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vision: bool
 ) -> None:
+    import hashlib
+
     from chowder.llm.models import artifacts
     from chowder.runtime import release_catalog as catalog_module
+    from PIL import Image
 
-    from tests.test_release_catalog import _MemorySource, _payload_catalog
+    from tests._gguf import gguf_bytes, kv_string, kv_u32
+    from tests.test_release_catalog import _MemorySource
 
-    payload = b"cold embed model"
-    catalog = _payload_catalog(
-        path="artifacts/models/test/sha256/{sha256}/model.bin", payload=payload
+    catalog = catalog_module.release_catalog()
+    target = catalog.target(artifacts.EMBED_MAIN)
+    variant = catalog.variant(target.id)
+    item = variant.selected_file()
+    dimension = variant.metadata["embedding_length"]
+    # Use a different header width so acquisition stops before starting the native model.
+    payload = gguf_bytes(
+        [kv_string("general.architecture", "qwen3"), kv_u32("qwen3.embedding_length", 32)]
     )
+    digest = hashlib.sha256(payload).hexdigest()
+    fixture = replace(
+        item, path=item.path.replace(item.sha256, digest), sha256=digest, size=len(payload)
+    )
+    target = replace(target, variants=(replace(variant, files=(fixture,)),))
+    catalog = replace(catalog, targets={**catalog.targets, target.id: target})
+    source = _MemorySource(payload)
     monkeypatch.setenv("CHOWDER_MODEL_CACHE_DIR", str(tmp_path / "models"))
     monkeypatch.setattr(catalog_module, "release_catalog", lambda: catalog)
-    monkeypatch.setattr(
-        catalog_module, "configured_artifact_source", lambda **_kwargs: _MemorySource(payload)
-    )
+    monkeypatch.setattr(catalog_module, "configured_artifact_source", lambda **_: source)
 
-    def dimension() -> int:
-        # The managed embedder's planning-time fetch, against a one-file fixture catalog.
-        assert artifacts.managed_resource("model.test").path.read_bytes() == payload
-        return 32
+    sql = "SELECT embed('hello').output AS embedding"
+    if vision:
+        photo = tmp_path / "photo.png"
+        Image.new("RGB", (32, 32)).save(photo)
+        sql = f"SELECT embed(image).output AS embedding FROM read_images('{photo}')"
 
-    monkeypatch.setattr("chowder.llm.models.embed.resolve_embed_dim", dimension)
+    with chowder.Engine(cache_dir=tmp_path / "results", progress=False) as engine:
+        relation = engine.sql(sql)
+        try:
+            assert relation.schema.field("embedding").type.list_size == dimension
+            relation.explain()
+            assert source.downloaded == []
+            assert engine._host.resident_models() == []
+            with pytest.raises(
+                chowder.SQLExecutionError,
+                match=f"release manifest declares {dimension}, GGUF declares 32",
+            ):
+                relation.to_arrow_table()
+        finally:
+            relation.close()
 
-    with chowder.Engine(progress="json") as engine:
-        relation = engine.sql("SELECT embed('hello')")
-        relation.close()
-
-    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-    downloads = [event for event in events if event["kind"] == "download"]
-    assert [event["event"] for event in downloads] == ["started", "updated", "finished"]
-    assert {event["label"] for event in downloads} == {"Download model.test/model.bin"}
-    assert {event["scope"] for event in downloads} == {"maintenance"}
-    assert not [event for event in events if event["kind"] == "query"]
+    assert source.downloaded == [fixture.path]
 
 
 def _test_model(path: Path, *, name: str = "test") -> LlmModel:

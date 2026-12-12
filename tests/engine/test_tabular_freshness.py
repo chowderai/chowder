@@ -1,5 +1,6 @@
 """Native tabular readers discover file changes between executions."""
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -321,3 +322,463 @@ def test_large_csv_directory_executes(tmp_path: Path) -> None:
         check=True,
         timeout=90,
     )
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_statistics_answers_follow_file_rewrites(
+    tmp_path: Path, request: pytest.FixtureRequest, remote: bool
+) -> None:
+    """S3 size and mtime can survive a same-second rewrite, leaving ETag as the signal."""
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    path = tmp_path / "data.parquet"
+    source = "s3://docs/data/data.parquet" if remote else str(path)
+
+    def replace(body: bytes) -> None:
+        path.write_bytes(body)
+        if client is not None:
+            client.put_object(Bucket="docs", Key="data/data.parquet", Body=body)
+
+    count = f"SELECT count(*) AS n FROM read_parquet('{source}')"
+    sql = f"SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{source}')"
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    replace(first)
+    with chowder.Engine() as engine:
+        plan = engine.sql(f"EXPLAIN {count}").to_arrow_table().column("plan")[-1].as_py()
+        assert "DataSourceExec" not in plan, plan
+        saved = engine.sql(count)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 3}]
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        replace(second)
+        assert saved.to_arrow_table().to_pylist() == [{"n": 4}]
+        expected = [{"n": 4, "lo": 4, "hi": 7}]
+        assert engine.sql(sql).to_arrow_table().to_pylist() == expected
+        replace(_parquet_bytes([7]))
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 1, "lo": 7, "hi": 7}]
+
+
+def test_float_bounds_with_nan_are_not_answered_from_statistics(tmp_path: Path) -> None:
+    """Parquet bounds can omit NaN even when DataFusion returns it for MAX."""
+    pq.write_table(pa.table({"x": [1.0, float("nan"), -2.0]}), tmp_path / "data.parquet")
+    with chowder.Engine() as engine:
+        row = (
+            engine.sql(f"SELECT max(x) AS hi, min(x) AS lo FROM read_parquet('{tmp_path}/')")
+            .to_arrow_table()
+            .to_pylist()[0]
+        )
+    assert row["lo"] == -2.0
+    assert row["hi"] != row["hi"], row  # NaN
+
+
+def test_float_columns_with_nan_keep_their_rows(tmp_path: Path) -> None:
+    """Equal finite bounds can hide NaNs and make a varying column look constant."""
+    pq.write_table(pa.table({"x": [1.0, float("nan"), 1.0, 1.0]}), tmp_path / "data.parquet")
+    source = f"read_parquet('{tmp_path}/')"
+    with chowder.Engine() as engine:
+        values = engine.sql(f"SELECT x FROM {source}").to_arrow_table().column("x").to_pylist()
+        row = engine.sql(f"SELECT max(x) AS hi, min(x) AS lo, count(*) AS n FROM {source}")
+        row = row.to_arrow_table().to_pylist()[0]
+    assert sum(value != value for value in values) == 1, values
+    assert row["hi"] != row["hi"], row  # NaN
+    assert (row["lo"], row["n"]) == (1.0, 4)
+
+
+def test_statistics_do_not_change_results(tmp_path: Path) -> None:
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    nan = float("nan")
+    pq.write_table(
+        pa.table({"i": [1, 1, None], "f": [1.0, nan, 1.0], "s": ["a", "a", None]}),
+        folder / "a.parquet",
+    )
+    pq.write_table(
+        pa.table({"i": [2, 3, 3], "f": [nan, 2.0, None], "s": ["b", None, "c"]}),
+        folder / "b.parquet",
+        row_group_size=1,
+    )
+    source = f"read_parquet('{folder}/')"
+    queries = [
+        f"SELECT i, f, s FROM {source} ORDER BY i NULLS LAST, s NULLS LAST, f NULLS LAST",
+        f"SELECT count(*), count(i), count(f), count(s) FROM {source}",
+        f"SELECT min(i), max(i), min(f), max(f), min(s), max(s) FROM {source}",
+        f"SELECT count(*) FROM {source} WHERE i = 1 OR f > 1.5 OR s IS NULL",
+        f"SELECT i FROM {source} WHERE i > 2 ORDER BY i",
+    ]
+
+    def answers(collect: str) -> list:
+        with chowder.Engine() as engine:
+            engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+            return [repr(engine.sql(q).to_arrow_table().to_pylist()) for q in queries]
+
+    assert answers("true") == answers("false")
+
+
+def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> None:
+    for index in range(64):
+        _write(tmp_path / f"part-{index:02}.parquet", "parquet", [index] * 10)
+    with chowder.Engine() as engine:
+        plan = (
+            engine.sql(f"EXPLAIN SELECT v FROM read_parquet('{tmp_path}/') LIMIT 5")
+            .to_arrow_table()
+            .column("plan")[-1]
+            .as_py()
+        )
+        assert plan.count(".parquet") == 1, plan
+        rows = engine.sql(f"SELECT v FROM read_parquet('{tmp_path}/') LIMIT 5").to_arrow_table()
+        assert rows.num_rows == 5
+        total = engine.sql(f"SELECT count(*) AS n FROM read_parquet('{tmp_path}/')")
+        assert total.to_arrow_table().to_pylist() == [{"n": 640}]
+
+
+def _parquet_bytes(values: list[int], pad: int = 0, column: str = "v") -> bytes:
+    """Each unit of pad adds one byte of footer metadata."""
+    import io
+
+    table = pa.table({column: pa.array(values, pa.int64())})
+    buffer = io.BytesIO()
+    with pq.ParquetWriter(buffer, table.schema, store_schema=False) as writer:
+        writer.write_table(table)
+        writer.add_key_value_metadata({"pad": "x" * pad})
+    return buffer.getvalue()
+
+
+def _same_size_parquet(first: list[int], second: list[int]) -> tuple[bytes, bytes]:
+    a, b = _parquet_bytes(first), _parquet_bytes(second)
+    a, b = (
+        _parquet_bytes(first, max(0, len(b) - len(a))),
+        _parquet_bytes(second, max(0, len(a) - len(b))),
+    )
+    assert len(a) == len(b)
+    return a, b
+
+
+@contextlib.contextmanager
+def _http_origin(state: dict):
+    """Serve byte ranges with a fixed Last-Modified and a test-controlled ETag."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def _send(self, body: bytes, status: int = 200, extra: tuple = ()) -> None:
+            self.send_response(status)
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 10:00:00 GMT")
+            if state.get("etag"):
+                self.send_header("ETag", state["etag"])
+            self.send_header("Accept-Ranges", "bytes")
+            for name, value in extra:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+
+        def do_HEAD(self) -> None:
+            self._send(state["body"])
+
+        def do_GET(self) -> None:
+            body = state["body"]
+            requested = self.headers.get("Range")
+            if not requested:
+                state.get("gets", []).append((0, len(body) - 1))
+                self._send(body)
+                self.wfile.write(body)
+                return
+            start, end = requested.split("=")[1].split("-")
+            start, end = int(start), int(end) if end else len(body) - 1
+            state.get("gets", []).append((start, end))
+            part = body[start : end + 1]
+            content_range = f"bytes {start}-{start + len(part) - 1}/{len(body)}"
+            self._send(part, 206, (("Content-Range", content_range),))
+            self.wfile.write(part)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+
+
+_STATS = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{url}/data.parquet')"
+
+
+def test_footer_statistics_stay_with_their_origin() -> None:
+    """The two origins deliberately reuse the same path, ETag, size and mtime."""
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    with (
+        _http_origin({"body": first, "etag": '"same"'}) as a,
+        _http_origin({"body": second, "etag": '"same"'}) as b,
+        chowder.Engine() as engine,
+    ):
+        assert engine.sql(_STATS.format(url=a)).to_arrow_table().to_pylist() == [
+            {"n": 3, "lo": 1, "hi": 3}
+        ]
+        assert engine.sql(_STATS.format(url=b)).to_arrow_table().to_pylist() == [
+            {"n": 4, "lo": 4, "hi": 7}
+        ]
+
+
+def test_a_cold_remote_scan_reads_each_footer_once() -> None:
+    body = _parquet_bytes(list(range(1000)))
+    state = {"body": body, "etag": '"v1"', "gets": []}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        rows = engine.sql(f"SELECT v FROM read_parquet('{url}/data.parquet') LIMIT 1")
+        assert rows.to_arrow_table().num_rows == 1
+    footer_reads = [get for get in state["gets"] if get[1] == len(body) - 1]
+    assert len(footer_reads) == 1, state["gets"]
+
+
+@pytest.mark.parametrize("etags", [('"v1"', '"v2"'), (None, None)])
+def test_a_same_size_rewrite_with_another_schema_is_reinferred(etags) -> None:
+    first = _parquet_bytes([1, 2], column="a")
+    second = _parquet_bytes([1, 2], column="b")
+    assert len(first) == len(second)
+    state = {"body": first, "etag": etags[0]}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        sql = f"SELECT * FROM read_parquet('{url}/data.parquet')"
+        for _ in range(2):
+            assert engine.sql(sql).to_arrow_table().column_names == ["a"]
+        state.update(body=second, etag=etags[1])
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"b": 1}, {"b": 2}]
+
+
+def test_inferred_schemas_belong_to_one_engine() -> None:
+    state = {"body": _parquet_bytes([1], column="a"), "etag": '"same"'}
+    with _http_origin(state) as url:
+        sql = f"SELECT * FROM read_parquet('{url}/data.parquet')"
+        with chowder.Engine() as engine:
+            assert engine.sql(sql).to_arrow_table().column_names == ["a"]
+        state["body"] = _parquet_bytes([1], column="b")
+        with chowder.Engine() as engine:
+            assert engine.sql(sql).to_arrow_table().column_names == ["b"]
+
+
+def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() -> None:
+    first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    state = {"body": first, "etag": None}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        sql = _STATS.format(url=url)
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        state["body"] = second
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 4, "lo": 4, "hi": 7}]
+
+
+def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -> None:
+    import os
+
+    import pyarrow.dataset as ds
+
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    path = folder / "part.parquet"
+    path.write_bytes(_parquet_bytes([1, 2, 3]))
+    before = path.stat()
+    parts = ds.dataset(str(folder))  # noqa: F841
+    sql = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM parts"
+    with chowder.Engine() as engine:
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
+        replacement = folder / "part.tmp"
+        replacement.write_bytes(_parquet_bytes([4, 5, 6]))
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, path)
+        assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
+
+
+@pytest.mark.parametrize("collect", ["true", "false"])
+@pytest.mark.parametrize("offset_ns", [0, 1])
+def test_parquet_in_place_rewrite_invalidates_local_metadata(
+    tmp_path: Path, offset_ns: int, collect: str
+) -> None:
+    """Rewriting the same inode can preserve both size and the local store's microsecond ETag."""
+    import os
+
+    path = tmp_path / "data.parquet"
+    original, replacement = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    stamp = 1_700_000_000_000_000_000
+
+    def write(body: bytes, offset: int) -> None:
+        path.write_bytes(body)
+        os.utime(path, ns=(stamp, stamp + offset))
+
+    write(original, 0)
+    inode = path.stat().st_ino
+    source = f"read_parquet('{path}')"
+    with chowder.Engine() as engine:
+        engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+        count = engine.sql(f"SELECT count(*) AS n FROM {source}")
+        assert count.to_arrow_table().to_pylist() == [{"n": 3}]
+        write(replacement, offset_ns)
+        assert path.stat().st_ino == inode
+        assert count.to_arrow_table().to_pylist() == [{"n": 4}]
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().column(0).to_pylist() == [
+            4,
+            5,
+            6,
+            7,
+        ]
+
+        first, second = (_parquet_bytes([1], column=name) for name in ("a", "b"))
+        assert len(first) == len(second)
+        write(first, 0)
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().to_pylist() == [{"a": 1}]
+        write(second, offset_ns)
+        assert engine.sql(f"SELECT * FROM {source}").to_arrow_table().to_pylist() == [{"b": 1}]
+
+
+def test_remote_count_reuses_a_single_footer_range() -> None:
+    body = _parquet_bytes(list(range(100_000)))
+    state = {"body": body, "etag": '"v1"', "gets": []}
+    with _http_origin(state) as url, chowder.Engine() as engine:
+        query = f"SELECT count(*) AS n FROM read_parquet('{url}/data.parquet')"
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 100_000}]
+        # Footer prefetch may overlap column data, so check the range ends at EOF.
+        [(start, end)] = state["gets"]
+        assert 0 < start <= end == len(body) - 1
+        state["gets"].clear()
+        assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 100_000}]
+        assert state["gets"] == []
+
+
+@pytest.mark.parametrize("limit, offset, expected", [(4, 0, 4), (5, 3, 5), (9, 7, 5)])
+def test_count_over_limited_parquet(tmp_path: Path, limit: int, offset: int, expected: int) -> None:
+    """A truncated scan's footer total cannot replace the count after LIMIT and OFFSET."""
+    for index in range(3):
+        _write(tmp_path / f"{index}.parquet", "parquet", [index] * 4)
+    with chowder.Engine() as engine:
+        sql = f"SELECT * FROM read_parquet('{tmp_path}/') LIMIT {limit} OFFSET {offset}"
+        count = engine.sql(f"SELECT count(*) AS n FROM ({sql})")
+        assert count.to_arrow_table().to_pylist() == [{"n": expected}]
+
+
+@pytest.mark.parametrize("case", ["scan", "filter", "count"])
+def test_parquet_replaced_between_bind_and_scan(tmp_path: Path, case: str) -> None:
+    path = tmp_path / "data.parquet"
+
+    def write(values: list[int]) -> None:
+        replacement = path.with_suffix(".tmp")
+        pq.write_table(
+            pa.table({"v": values}),
+            replacement,
+            row_group_size=2,
+            compression=None,
+            use_dictionary=False,
+        )
+        replacement.replace(path)
+
+    write([1, 2, 3, 4])
+    values = [5, 6, 7, 8] if case == "filter" else [5, 6, 7, 8, 9, 10]
+    projection = "count(*) AS v" if case == "count" else "v"
+    predicate = " WHERE v <= 2 OR v >= 7" if case == "filter" else ""
+    source = path if case == "scan" else tmp_path
+    sql = f"CREATE TABLE t AS SELECT {projection} FROM read_parquet('{source}'){predicate}"
+    with chowder.Engine() as engine:
+        engine._session.sql(sql, None, lambda: write(values))
+        actual = engine.sql("SELECT v FROM t ORDER BY v").to_arrow_table().column("v").to_pylist()
+    assert actual == {"scan": values, "filter": [7, 8], "count": [6]}[case]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json"])
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("directory", [False, True])
+def test_text_replaced_between_bind_and_scan(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool, directory: bool
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    path = tmp_path / f"data.{kind}"
+
+    def write(value: int) -> None:
+        replacement = path.with_suffix(".tmp")
+        _write(replacement, kind, [value] * (10_000 * value))
+        replacement.replace(path)
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"parts/{path.name}", Body=path.read_bytes())
+
+    write(1)
+    prefix = "s3://docs/parts/" if remote else f"{tmp_path}/"
+    source = prefix if directory else prefix + path.name
+    select = f"SELECT v FROM read_{kind}('{source}')"
+    with chowder.Engine() as engine:
+        engine.sql("SET datafusion.optimizer.repartition_file_min_size = 1").close()
+        if remote:
+            engine.sql(f"{select} LIMIT 1").close()
+        engine._session.sql(f"CREATE TABLE t AS {select}", None, lambda: write(2))
+        rows = engine.sql("SELECT v, count(*) AS n FROM t GROUP BY v").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 2, "n": 20_000}]
+
+
+def test_parquet_in_place_rewrite_between_bind_and_scan(tmp_path: Path) -> None:
+    import os
+
+    path = tmp_path / "data.parquet"
+    original, replacement = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    path.write_bytes(original)
+    before = path.stat()
+
+    def rewrite() -> None:
+        path.write_bytes(replacement)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    with chowder.Engine() as engine:
+        sql = f"CREATE TABLE t AS SELECT count(*) AS n FROM read_parquet('{path}')"
+        engine._session.sql(sql, None, rewrite)
+        assert engine.sql("SELECT n FROM t").to_arrow_table().to_pylist() == [{"n": 4}]
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+@pytest.mark.parametrize("direct_glob", [False, True], ids=["directory", "glob"])
+@pytest.mark.parametrize("placeholder", [False, True], ids=["new", "empty"])
+def test_parquet_published_between_bind_and_scan(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    remote: bool,
+    direct_glob: bool,
+    placeholder: bool,
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+
+    def publish(name: str, body: bytes) -> None:
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"parts/{name}", Body=body)
+        else:
+            staging = tmp_path / "staging.tmp"
+            staging.write_bytes(body)
+            staging.replace(tmp_path / name)
+
+    publish("a.parquet", _parquet_bytes([1]))
+    if placeholder:
+        publish("b.parquet", b"")
+    second = _parquet_bytes([2])
+    directory = "s3://docs/parts/" if remote else f"{tmp_path}/"
+    glob = f"{directory}*.parquet"
+    direct, saved = (glob, directory) if direct_glob else (directory, glob)
+    with chowder.Engine() as engine:
+        engine.sql(f"CREATE VIEW parts AS SELECT v FROM read_parquet('{saved}')").close()
+        sql = f"""
+            CREATE TABLE t AS
+            SELECT 'direct' AS src, v FROM read_parquet('{direct}')
+            UNION ALL SELECT 'view' AS src, v FROM parts
+        """
+        engine._session.sql(sql, None, lambda: publish("b.parquet", second))
+        rows = engine.sql("SELECT src, v FROM t ORDER BY src, v").to_arrow_table()
+    assert rows.to_pylist() == [{"src": src, "v": v} for src in ("direct", "view") for v in (1, 2)]
+
+
+@pytest.mark.parametrize("literal_first", [False, True], ids=["directory-first", "literal-first"])
+def test_remote_parquet_counts_refresh_after_binding(moto_s3, literal_first: bool) -> None:
+    client, _ = moto_s3
+    original, replacement = _same_size_parquet([1, 2], [3, 4, 5])
+
+    def put(body: bytes) -> None:
+        client.put_object(Bucket="docs", Key="parts/a.parquet", Body=body)
+
+    put(original)
+    root = "s3://docs/parts/"
+    directory = f"SELECT count(*) AS n FROM read_parquet('{root}')"
+    literal = f"SELECT count(*) AS n FROM read_parquet('{root}a.parquet')"
+    first, second = (literal, directory) if literal_first else (directory, literal)
+    with chowder.Engine() as engine:
+        engine.sql(directory).close()
+        sql = f"CREATE TABLE t AS {first} UNION ALL {second}"
+        engine._session.sql(sql, None, lambda: put(replacement))
+        assert engine.sql("SELECT n FROM t").to_arrow_table().column("n").to_pylist() == [3, 3]

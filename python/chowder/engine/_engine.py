@@ -31,9 +31,11 @@ from chowder._embed_config import EmbedConfig
 from chowder._progress import ProgressMode
 from chowder._sql import quote_sql_string
 from chowder.engine._native_scan import (
+    _dataset_has_scan_options,
     _exports_zero_copy,
     _is_pyarrow_dataset,
     _native_file_spec,
+    _pyarrow_dataset_provider,
     _to_arrow_table,
 )
 from chowder.engine._relation import Relation, SqlResult, StatementResult, _ResultBase
@@ -535,6 +537,7 @@ class Engine:
         # image embeddings share the managed Qwen3-VL space.
         self._embed_config = embed_config if embed_config is not None else EmbedConfig()
         self._reg_lock = threading.Lock()
+        self._store_lock = threading.Lock()
         # Cache resolved hf:// tabular registrations per session; see _register_hf_tabular.
         self._hf_registered: set[str] = set()
         # Map object-store authority to credential fingerprint. Re-register on rotation;
@@ -568,7 +571,7 @@ class Engine:
         pin_infer_boolean: Any = None
         pin_embed: Any = None
         pin_infer: Any = None
-        # Resolve embedding width at plan time: local GGUF embedding_length or the remote
+        # Resolve embedding width at plan time: local release metadata or the remote
         # server’s advertised dimension. Missing remote dimensions fail planning. Capture no self.
         embed_dim: Any = None
         workload_concurrency: dict[WorkloadId, int | None] = {
@@ -654,19 +657,15 @@ class Engine:
                 host_progress,
             )
 
-            # Read embedding width from the same pinned GGUF used at runtime so the Arrow
-            # fixed-size-list width agrees. Warm residents retain the width captured at load.
+            # Planning uses the release manifest. Warm residents retain the verified width
+            # captured at load (also preserving the snapshot for local test models).
             def _local_embed_dim() -> int:
                 from chowder.llm.models.embed import resolve_embed_dim
-                from chowder.runtime.artifact_progress import (
-                    announcing_planning_artifact_downloads,
-                )
 
                 resident = pin_embed.resident_companion()
                 if isinstance(resident, int):
                     return resident
-                with announcing_planning_artifact_downloads(host_progress, route="embed"):
-                    return resolve_embed_dim()
+                return resolve_embed_dim()
 
             embed_dim = _local_embed_dim
 
@@ -865,7 +864,9 @@ class Engine:
             if is_pinned(urls):
                 self._hf_registered.add(uri)
 
-    def _register_native_source_stores(self, query: str) -> None:
+    def _register_native_source_stores(
+        self, query: str, *, execution: _QueryExecution | None = None
+    ) -> None:
         """Register the object store for each remote NATIVE-source reference (``read_text`` /
         ``read_json`` / ``read_csv`` / ``read_parquet`` / ``read_mcap``), so its Rust-native file
         table streams the file using range reads and format-specific pushdown rather than the
@@ -953,10 +954,13 @@ class Engine:
             else:
                 config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
-            if self._native_stores_registered.get(authority) == fp:
-                continue
-            self._session.register_object_store(store_uri, config)
-            self._native_stores_registered[authority] = fp
+            # Bind before another query can replace the registered client.
+            with self._store_lock:
+                if self._native_stores_registered.get(authority) != fp:
+                    self._session.register_object_store(store_uri, config)
+                    self._native_stores_registered[authority] = fp
+                if execution is not None:
+                    self._session.bind_object_store(store_uri, execution)
 
     def _run(self, query: str, scope: Any = None) -> SqlResult:
         """Plan ``query`` into a relation or statement result, optionally auto-registering
@@ -979,7 +983,7 @@ class Engine:
         try:
             self._register_hf_tabular(query, execution=execution)
             raise_if_cancelled()
-            self._register_native_source_stores(query)
+            self._register_native_source_stores(query, execution=execution)
             raise_if_cancelled()
             if scope is not None:
                 leases, has_one_shot = self._autocapture_scope(query, scope, execution=execution)
@@ -1369,27 +1373,43 @@ class Engine:
     def _register_dataset(
         self, name: str, dataset: Any, *, execution: _QueryExecution | None = None
     ) -> None:
-        """Register a pyarrow ``Dataset``/``Scanner`` under ``name``. A file-backed dataset
-        of a format DataFusion reads natively (Parquet / CSV / JSON / Arrow, incl.
-        hive-partitioned AND a curated subset of files) routes to that reader — projection +
-        predicate pushdown, streaming, ``LIMIT`` short-circuit, row-group + partition pruning.
-        Anything else (in-memory / ORC / a pre-built ``Scanner``) is materialized to an Arrow
-        table. A pre-built Scanner may already contain projection/filter pushdown;
-        Chowder does not reconstruct a native file scan for this fallback."""
+        """Register a PyArrow ``Dataset`` or ``Scanner`` under ``name``. Eligible file-backed
+        datasets use their explicit file list with the native reader, including Hive-partitioned
+        datasets and curated subsets. The native reader supports projection, predicate pushdown,
+        streaming, and partition pruning.
+        A ``FileSystemDataset`` streams through PyArrow when ineligible for the native reader.
+        Unions and filtered datasets stream through PyArrow, preserving filters on the registered
+        dataset.
+        Other inputs, including caller-built scanners, are materialized as Arrow tables."""
+        # A Dataset's own filter is part of the input. Scan the original object
+        # before considering file-only registration.
+        if _dataset_has_scan_options(dataset):
+            self._session.register_table(name, _pyarrow_dataset_provider(dataset))
+            return
         spec = _native_file_spec(dataset)
         if spec is None:
-            self._register_named(name, dataset.to_table())
+            import pyarrow.dataset as ds
+
+            if isinstance(dataset, (ds.FileSystemDataset, ds.UnionDataset)):
+                self._session.register_table(name, _pyarrow_dataset_provider(dataset))
+            else:
+                self._register_named(name, dataset.to_table())
             return
-        paths, scheme, fmt, ext, file_schema, partition_schema = spec
+        paths, scheme, fmt, file_schema, partition_values = spec
         if scheme is not None:
-            # Remote: prefix the scheme onto each bare key, and register the object store once
+            # Encode the raw object keys as URLs and register the object store once
             # per distinct bucket authority (the Rust side keys the store by `scheme://bucket`).
             # Credentials are resolved the same way as the document path (botocore's chain for s3,
             # see _resolve_remote_config) and passed EXPLICITLY — so a ~/.aws profile reaches the
             # tabular reader too, not just env creds.
+            from urllib.parse import quote
+
             from chowder.engine._backends import _resolve_remote_config
 
-            urls = [f"{scheme}://{key}" for key in paths]
+            urls = [
+                f"{scheme}://{authority}/{quote(key, safe='/')}"
+                for authority, key in (path.split("/", 1) for path in paths)
+            ]
             seen: set[str] = set()
             for url, key in zip(urls, paths, strict=True):
                 authority = key.split("/", 1)[0]
@@ -1401,23 +1421,33 @@ class Engine:
                         key: value for key, value in config.items() if key != "chowder_s3_reader"
                     }
                     # Other backends can refresh credentials from files the fingerprint omits.
-                    if scheme == "s3":
-                        store_authority = f"{scheme}://{authority}"
-                        fingerprint = _config_fingerprint(config, scheme=scheme)
-                        if self._native_stores_registered.get(store_authority) != fingerprint:
+                    with self._store_lock:
+                        if scheme == "s3":
+                            store_authority = f"{scheme}://{authority}"
+                            fingerprint = _config_fingerprint(config, scheme=scheme)
+                            if self._native_stores_registered.get(store_authority) != fingerprint:
+                                self._session.register_object_store(url, config)
+                                self._native_stores_registered[store_authority] = fingerprint
+                        else:
                             self._session.register_object_store(url, config)
-                            self._native_stores_registered[store_authority] = fingerprint
-                    else:
-                        self._session.register_object_store(url, config)
+                            self._native_stores_registered.pop(f"{scheme}://{authority}", None)
             paths = urls
+        else:
+            from pathlib import Path
+
+            paths = [Path(path).absolute().as_uri() for path in paths]
+
+        import pyarrow as pa
+
         self._session.register_listing(
             name,
             paths,
             fmt,
-            ext,
+            "",
             file_schema,
-            partition_schema,
+            pa.schema([]),
             execution=execution,
+            partition_values=partition_values,
         )
 
     def _read_result(self, query: str) -> Relation:

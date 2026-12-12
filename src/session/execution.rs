@@ -1,7 +1,10 @@
 //! Interruptible query planning and physical-execution construction.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
@@ -30,6 +33,36 @@ type PlannedPhysicalQuery = (
     crate::source_progress::QuerySourceProgress,
 );
 
+/// The task context keeps the query token during streaming. Drop discovery metadata
+/// as soon as planning ends, including early returns on errors and cancellation.
+pub(super) struct PlanningGuard<'py> {
+    py: Python<'py>,
+    _active: ActiveQuery,
+    query: Arc<QueryCancellation>,
+}
+
+impl<'py> PlanningGuard<'py> {
+    pub(super) fn new(
+        py: Python<'py>,
+        active: ActiveQuery,
+        query: &Arc<QueryCancellation>,
+    ) -> Self {
+        Self {
+            py,
+            _active: active,
+            query: query.clone(),
+        }
+    }
+}
+
+impl Drop for PlanningGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(snapshot) = self.query.discovery.take() {
+            self.py.detach(move || drop(snapshot));
+        }
+    }
+}
+
 enum Interruptible<T> {
     Ready(T),
     Cancelled,
@@ -46,6 +79,41 @@ pub(super) fn require_sync_runtime_boundary(operation: &str) -> PyResult<()> {
     Ok(())
 }
 
+struct UnparkThread(std::thread::Thread);
+
+impl Wake for UnparkThread {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Polls `future` on this thread until it completes or `timeout` passes. A Tokio timer would
+/// not do: its driver runs on the runtime's workers, and native query work can keep all of them
+/// busy for the whole query.
+fn poll_for<F: Future + Unpin>(
+    rt: &SafeRuntime,
+    future: &mut F,
+    timeout: Duration,
+) -> Option<F::Output> {
+    let _runtime = rt.enter();
+    let waker = Waker::from(Arc::new(UnparkThread(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Poll::Ready(output) = Pin::new(&mut *future).poll(&mut cx) {
+            return Some(output);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 pub(super) fn block_on_interruptible<F, T>(
     py: Python<'_>,
     rt: &SafeRuntime,
@@ -60,13 +128,14 @@ where
     loop {
         let outcome = py.detach(|| {
             crate::query_cancel::with_current(cancellation, || {
-                rt.block_on(async {
+                let mut step = Box::pin(async {
                     tokio::select! {
                         result = &mut future => Interruptible::Ready(result),
                         _ = cancellation.cancelled() => Interruptible::Cancelled,
-                        _ = tokio::time::sleep(crate::query_cancel::POLL_INTERVAL) => Interruptible::CheckSignals,
                     }
-                })
+                });
+                poll_for(rt, &mut step, crate::query_cancel::POLL_INTERVAL)
+                    .unwrap_or(Interruptible::CheckSignals)
             })
         });
         match outcome {
@@ -352,18 +421,21 @@ impl ChowderSession {
         crate::flush_python_graveyard(py);
     }
 
-    pub(super) fn take_execution(
+    pub(super) fn take_execution<'py>(
         &self,
+        py: Python<'py>,
         execution: Option<PyRef<'_, QueryExecution>>,
-    ) -> PyResult<(Arc<QueryCancellation>, ActiveQuery)> {
-        match execution {
-            Some(execution) => execution.take(),
+    ) -> PyResult<(Arc<QueryCancellation>, PlanningGuard<'py>)> {
+        let (query, active) = match execution {
+            Some(execution) => execution.take()?,
             None => {
                 let cancellation = Arc::new(QueryCancellation::new(self.progress_enabled));
                 let active = self.active_queries.register(&cancellation)?;
-                Ok((cancellation, active))
+                (cancellation, active)
             }
-        }
+        };
+        let guard = PlanningGuard::new(py, active, &query);
+        Ok((query, guard))
     }
 
     /// Build one dormant physical execution from an already-bound logical plan. Planning SQL and
@@ -389,8 +461,10 @@ impl ChowderSession {
             let df = DataFrame::new(query_state, logical_plan);
             let used_counted =
                 cancellation.progress_enabled() && logical_uses_counted_udf(df.logical_plan());
-            let task_ctx = Arc::new(df.task_ctx());
+            let task_ctx = df.task_ctx();
             let plan = df.create_physical_plan().await?;
+            // Scans of saved plans may first bind their stores during physical planning.
+            let task_ctx = Arc::new(cancellation.stores.bind_task(task_ctx));
             // Plain tokenizer UDFs see one RecordBatch at a time. The completed physical plan is
             // the authoritative boundary for an exact whole-query denominator; publish it before
             // any stream can activate the counters. Unknown/inexact inputs remain count-ups.
