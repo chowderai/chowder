@@ -184,8 +184,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                     [parts[index]],
                     dataset.schema,
                     dataset.format,
-                    dataset.filesystem,
-                    dataset.partition_expression,
+                    root_partition=dataset.partition_expression,
                 )
             else:
                 subset = parts[index]
@@ -341,7 +340,8 @@ def _native_file_spec(
     if fmt is None:
         return None
     files = [str(f) for f in dataset.files]
-    if not files:
+    # Reading dataset.filesystem can segfault for Arrow’s "<Buffer>" fragments.
+    if not files or "<Buffer>" in files:
         return None
     scheme = _remote_scheme(dataset)
     if scheme is None and dataset.filesystem.type_name != "local":

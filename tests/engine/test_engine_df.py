@@ -1728,6 +1728,42 @@ def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> N
             result.to_arrow_table()
 
 
+@pytest.mark.parametrize("delimiter", [",", "|"])
+def test_parallel_buffer_backed_dataset(delimiter) -> None:
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import sys
+        import chowder
+        import pyarrow as pa
+        import pyarrow.csv as csv
+        import pyarrow.dataset as ds
+
+        fmt = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter=sys.argv[1]))
+        fragments = [
+            fmt.make_fragment(pa.py_buffer(f"id\\n{i}\\n".encode())) for i in range(3)
+        ]
+        data = ds.FileSystemDataset(fragments, pa.schema({"id": pa.int64()}), fmt)
+        with chowder.Engine() as engine:
+            engine._register_dataset("buffers", data)
+            query = engine.sql("SELECT sum(id) AS total FROM buffers")
+            assert "PyGenExec: partitions=3" in query.explain()
+            assert query.to_arrow_table().to_pylist() == [{"total": 3}]
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, delimiter],
+        env={**os.environ, "CHOWDER_TARGET_PARTITIONS": "3"},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("union", [False, True])
 def test_fallback_scan_partitions(tmp_path, monkeypatch, union) -> None:
     import pyarrow.csv as csv
