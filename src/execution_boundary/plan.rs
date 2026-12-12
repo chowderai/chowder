@@ -535,7 +535,6 @@ mod tests {
 
     #[test]
     fn builtin_functions_and_operators_stay_inline() {
-        use datafusion::arrow::datatypes::DataType;
         let input = memory();
         let abs: Arc<dyn PhysicalExpr> = Arc::new(
             ScalarFunctionExpr::try_new(
