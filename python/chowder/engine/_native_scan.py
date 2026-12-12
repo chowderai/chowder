@@ -167,11 +167,13 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
 def _pyarrow_scanner_provider(name: str, scanner: Any) -> PyGenProvider:
     import pyarrow as pa
 
+    from chowder._cancel import raise_if_cancelled
     from chowder._native import PyGenProvider
 
     def scan(hints: ScanHints) -> Iterator[pa.RecordBatch]:
         try:
             for batch in scanner.to_batches():
+                raise_if_cancelled()
                 yield batch if hints.columns is None else batch.select(hints.columns)
         except pa.ArrowInvalid as error:
             if "OneShotFragment was already scanned" not in str(error):
