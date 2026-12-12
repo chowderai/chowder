@@ -123,11 +123,11 @@ def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
 
 
 def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
-    """Stream the original Dataset to preserve its filters and, for remote inputs, its filesystem
-    and credentials. Pass projections and verified partition predicates to PyArrow."""
+    """Scan the selected fragments with the original schema, filesystem and filter."""
     import pyarrow as pa
     import pyarrow.dataset as ds
 
+    from chowder._cancel import raise_if_cancelled
     from chowder._native import PyGenProvider
 
     # A declared data field can have a different physical type in a file.
@@ -145,6 +145,16 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         elif pa.types.is_boolean(dtype):
             columns[field.name] = (dtype, bool)
 
+    options = getattr(dataset, "_scan_options", None)
+    parts: list[Any] = []
+    dataset_filter = None
+    if isinstance(options, dict) and options.keys() <= {"filter"}:
+        dataset_filter = options.get("filter")
+        if type(dataset) is ds.FileSystemDataset and hasattr(dataset, "_get_fragments"):
+            parts = list(dataset._get_fragments(None))
+        elif type(dataset) is ds.UnionDataset:
+            parts = dataset.children
+
     def scan(hints: ScanHints) -> Iterator[Any]:
         predicate = None
         for name, op, value in hints.filters or ():
@@ -157,11 +167,41 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 continue
             condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
             predicate = condition if predicate is None else predicate & condition
-        # Dataset.scanner combines this predicate with any existing Dataset.filter().
-        # A fresh scanner for each scan keeps the input reusable, including in self-joins.
-        yield from dataset.scanner(columns=hints.columns, filter=predicate).to_batches()
+        if hints.partition_count == 1:
+            if hints.limit is not None and parts:
+                yield from dataset.scanner(
+                    columns=hints.columns, filter=predicate, fragment_readahead=1, batch_readahead=0
+                ).to_batches()
+            else:
+                yield from dataset.scanner(columns=hints.columns, filter=predicate).to_batches()
+            return
 
-    return PyGenProvider(dataset.schema, scan, pushdown_cols=list(columns))
+        # Share Arrow's default four-fragment, 128K-row batch budget across scans.
+        for index in range(hints.partition, len(parts), hints.partition_count):
+            raise_if_cancelled()
+            if type(dataset) is ds.FileSystemDataset:
+                subset = ds.FileSystemDataset(
+                    [parts[index]],
+                    dataset.schema,
+                    dataset.format,
+                    dataset.filesystem,
+                    dataset.partition_expression,
+                )
+            else:
+                subset = parts[index]
+            if dataset_filter is not None:
+                subset = subset.filter(dataset_filter)
+            yield from subset.scanner(
+                columns=hints.columns,
+                filter=predicate,
+                fragment_readahead=1,
+                batch_readahead=0,
+                batch_size=32_768,
+            ).to_batches()
+
+    return PyGenProvider(
+        dataset.schema, scan, pushdown_cols=list(columns), max_partitions=max(1, min(4, len(parts)))
+    )
 
 
 def _pyarrow_scanner_provider(name: str, scanner: Any) -> PyGenProvider:

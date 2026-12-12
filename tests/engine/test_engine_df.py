@@ -1728,6 +1728,40 @@ def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> N
             result.to_arrow_table()
 
 
+@pytest.mark.parametrize("union", [False, True])
+def test_fallback_scan_partitions(tmp_path, monkeypatch, union) -> None:
+    import pyarrow.csv as csv
+    import pyarrow.dataset as ds
+
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "3")
+    paths = []
+    for i in range(7):
+        path = tmp_path / f"{i}.csv"
+        path.write_text(f"id|value\n{i}|{i * 2}\n")
+        paths.append(path)
+    fmt = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="|"))
+    data = (
+        ds.dataset([ds.dataset(path, format=fmt) for path in paths])
+        if union
+        else ds.dataset(paths, format=fmt)
+    ).filter(ds.field("id") > 0)
+    with chowder.Engine() as engine:
+        engine._register_dataset("fallback", data)
+        query = engine.sql("SELECT count(*) AS n, sum(value) AS s FROM fallback WHERE id < 6")
+        assert "PyGenExec: partitions=3" in query.explain()
+        for _ in range(2):
+            assert query.to_arrow_table().to_pylist() == [{"n": 5, "s": 30}]
+        assert engine.sql("SELECT count(*) FROM fallback").to_arrow_table()[0][0].as_py() == 6
+        assert "PyGenExec: partitions" not in engine.sql("SELECT * FROM fallback").explain()
+        for predicate in ("", " WHERE id > 1"):
+            limited = engine.sql(f"SELECT id FROM fallback{predicate} LIMIT 1")
+            assert "PyGenExec: partitions" not in limited.explain()
+            assert limited.to_arrow_table().num_rows == 1
+        paths[-1].unlink()
+        with pytest.raises(chowder.SQLExecutionError, match=r"6\.csv"):
+            query.to_arrow_table()
+
+
 @pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
 def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
     import pyarrow.csv as csv

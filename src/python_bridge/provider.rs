@@ -55,6 +55,7 @@ pub(crate) fn project_schema_named(
 pub(crate) struct PyGenProvider {
     schema: SchemaRef,
     factory: Arc<DeferredPy>,
+    max_partitions: usize,
     /// Optional Python `() -> Optional[int]` that cheaply returns the EXACT row count without full
     /// decoding/parsing (metadata probes may read headers or page trees) (e.g. `read_images` = the matching-file count; `read_documents` = the
     /// summed pdfium page count). Consumed ONLY by [`CountStarProbeRule`](crate::count_star), which
@@ -101,6 +102,7 @@ impl PyGenProvider {
         count_probe=None,
         pushdown_cols=None,
         source_phase_id=None,
+        max_partitions=1,
     ))]
     fn new(
         schema: PySchema,
@@ -108,8 +110,10 @@ impl PyGenProvider {
         count_probe: Option<Py<PyAny>>,
         pushdown_cols: Option<Vec<String>>,
         source_phase_id: Option<String>,
+        max_partitions: usize,
     ) -> Self {
         Self {
+            max_partitions,
             schema: schema.into_inner(),
             factory: Arc::new(DeferredPy::decref_only(factory)),
             count_probe: count_probe.map(|probe| Arc::new(DeferredPy::decref_only(probe))),
@@ -216,6 +220,7 @@ impl TableProvider for PyGenProvider {
             PyGenExec::new(
                 out_schema,
                 self.factory.clone(),
+                self.max_partitions,
                 col_names,
                 limit,
                 Arc::new(pushdown),

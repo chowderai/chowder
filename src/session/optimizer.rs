@@ -160,6 +160,12 @@ pub(super) fn build_physical_rules(
     let aggregate_statistics =
         required_position(&physical_rules, |rule| rule.name(), "aggregate_statistics")?;
     physical_rules.insert(aggregate_statistics, Arc::new(ParquetFloatBounds));
+    let output_requirements =
+        required_position(&physical_rules, |rule| rule.name(), "OutputRequirements")?;
+    physical_rules.insert(
+        output_requirements,
+        Arc::new(crate::operators::streaming_repartition::PartitionStreamingScans),
+    );
     // Strip streaming scan repartitioning after EnforceDistribution inserts it.
     // Preserve LIMIT short-circuit without disabling in-memory parallelism.
     let strip_streaming_repartition: PhysRule =
