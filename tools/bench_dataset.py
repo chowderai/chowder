@@ -1,6 +1,7 @@
 """Compare PyArrow dataset scans across builds. Run each format and file count separately."""
 
 import argparse
+import contextlib
 import os
 import resource
 import statistics
@@ -48,10 +49,12 @@ def run(args, root):
     with chowder.Engine() as engine:
         start = time.perf_counter()
         data = ds.dataset(paths, schema=schema, format=args.format)
+        if args.union:
+            data = ds.dataset([data])
         engine._register_dataset("src", data)
         print(
             f"pyarrow={pa.__version__} {args.format} files={args.files} rows={n} "
-            f"registration_ms={(time.perf_counter() - start) * 1000:.2f}"
+            f"union={args.union} replay={args.replay} registration_ms={(time.perf_counter() - start) * 1000:.2f}"
         )
         for expr, expected in [
             ("count(*) FROM src", n),
@@ -62,13 +65,15 @@ def run(args, root):
         ]:
             sql = "SELECT " + expr
             times = []
-            for _ in range(args.repeat + 1):
-                start = time.perf_counter()
-                with engine.sql(sql) as query:
-                    result = query.to_arrow_table()
-                times.append((time.perf_counter() - start) * 1000)
-                assert result.num_rows == 1
-                assert expected is None or result[0][0].as_py() == expected
+            with engine.sql(sql) if args.replay else contextlib.nullcontext() as saved:
+                for _ in range(args.repeat + 1):
+                    start = time.perf_counter()
+                    with contextlib.nullcontext(saved) if args.replay else engine.sql(sql) as query:
+                        result = query.to_arrow_table()
+                    times.append((time.perf_counter() - start) * 1000)
+                    assert result.num_rows == 1
+                    value = result[0][0].as_py()
+                    assert 0 <= value < n if expected is None else value == expected
             plan = engine._session.physical_plan_string(sql)
             scan = next(
                 (
@@ -93,6 +98,8 @@ if __name__ == "__main__":
     parser.add_argument("--files", type=int, default=4)
     parser.add_argument("--rows", type=int, default=1048576)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--replay", action="store_true", help="Time execution of a saved relation")
+    parser.add_argument("--union", action="store_true", help="Wrap files in one union child")
     args = parser.parse_args()
     os.environ["CHOWDER_TARGET_PARTITIONS"] = "4"
     pa.set_cpu_count(4)
