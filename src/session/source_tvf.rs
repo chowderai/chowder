@@ -290,7 +290,7 @@ async fn infer_native_tabular_table(
     source_input: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
     check_glob: bool,
-    options: datafusion::datasource::listing::ListingOptions,
+    mut options: datafusion::datasource::listing::ListingOptions,
     parquet_schemas: &crate::tabular_source::ParquetSchemaMemo,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
     use datafusion::datasource::file_format::parquet::ParquetFormat;
@@ -302,6 +302,13 @@ async fn infer_native_tabular_table(
         // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
             return Ok(None);
+        }
+        if kind == "json"
+            && files
+                .iter()
+                .all(|file| file.location.as_ref().ends_with(".jsonl.gz"))
+        {
+            options.format = gzip_json_format();
         }
         let schema = match options.format.downcast_ref::<ParquetFormat>() {
             Some(parquet) => {
@@ -339,10 +346,20 @@ async fn infer_native_tabular_table(
             discovery_context,
         ))));
     }
+    if kind == "json" && source_input.ends_with(".jsonl.gz") {
+        options.format = gzip_json_format();
+    }
     let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
     Ok(Some(Arc::new(ListingTable::try_new(
         config.infer_schema(state).await?,
     )?)))
+}
+
+fn gzip_json_format() -> Arc<dyn datafusion::datasource::file_format::FileFormat> {
+    use datafusion::datasource::file_format::json::JsonFormat;
+    use datafusion_datasource::file_compression_type::FileCompressionType;
+
+    Arc::new(JsonFormat::default().with_file_compression_type(FileCompressionType::GZIP))
 }
 
 struct ResolvedNativeSource {

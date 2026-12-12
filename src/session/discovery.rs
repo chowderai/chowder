@@ -26,6 +26,7 @@ pub(crate) struct TabularSource {
     // Explicit paths and globs have no extension filter. Keep Parquet's
     // prepared identities separate from the native store's CSV/JSON metadata.
     parquet: bool,
+    json: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,7 @@ impl TabularSource {
             url,
             extensions: None,
             parquet: kind == "parquet",
+            json: kind == "json",
         };
         let mut require_prefix = false;
         if source.url.get_glob().is_none() {
@@ -182,17 +184,28 @@ impl TabularSource {
     }
 
     async fn load(&self, state: &dyn Session, phase: Phase) -> DFResult<Discovery> {
-        let (exists, files) = if self.is_literal() {
+        let (exists, mut files) = if self.is_literal() {
             let store = crate::source_stores::execution_store(state, &self.url.object_store())?;
             match store.head(self.url.prefix()).await {
-                Ok(file) if file.size > 0 => (true, vec![file]),
-                Ok(_) => (true, Vec::new()),
+                Ok(file) => (true, vec![file]),
                 Err(StoreError::NotFound { .. }) => (false, Vec::new()),
                 Err(error) => return Err(error.into()),
             }
         } else {
             list_native_tabular_files(state, &self.url, self.extensions).await?
         };
+        // Validate only matched files, before dropping empty objects from the snapshot.
+        if self.json {
+            for file in &files {
+                if file.size == 0 && file.location.as_ref().ends_with(".jsonl.gz") {
+                    return Err(exec_datafusion_err!(
+                        "invalid gzip header: zero-byte file {}",
+                        file.location
+                    ));
+                }
+            }
+        }
+        files.retain(|file| file.size > 0);
         // Compute cache identities once before publishing the immutable snapshot.
         let files = if self.parquet {
             crate::tabular_source::parquet_objects(&self.url.object_store(), files).await?
@@ -238,7 +251,7 @@ async fn list_native_tabular_files(
     while let Some(file) = files.try_next().await? {
         // A zero-byte directory marker or a file of another format still proves the prefix exists.
         prefix_exists = true;
-        if file.size == 0 {
+        if file.size == 0 && !file.location.as_ref().ends_with(".jsonl.gz") {
             continue;
         }
         let Some(relative) = file.location.as_ref().strip_prefix(url.prefix().as_ref()) else {
