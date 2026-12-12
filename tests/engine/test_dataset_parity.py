@@ -291,3 +291,28 @@ def test_remote_count_reads_only_parquet_footer(moto_s3, s3_responses):
         s3_responses.clear()
         assert query.to_arrow_table()[0][0].as_py() == 262144
         assert 0 < sum(r.body_bytes for r in s3_responses if r.method == "GET") <= 65536
+
+
+def test_skip_only_proven_empty_parquet_fragments(tmp_path, monkeypatch):
+    from chowder.engine import _native_scan
+
+    paths = [str(tmp_path / f"{i}.parquet") for i in range(3)]
+    pq.write_table(pa.table({"x": [1, 2, 3]}), paths[0], row_group_size=1)
+    pq.write_table(pa.table({"x": [1, 9]}), paths[1], write_statistics=False)
+    pq.write_table(pa.table({"x": [1, 9, 3]}), paths[2], row_group_size=1)
+    data = ds.dataset(paths)  # noqa: F841
+    scanners = []
+    original = _native_scan._pyarrow_batches
+
+    def observe(scanner):
+        scanners.append(1)
+        yield from original(scanner)
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", observe)
+    with chowder.Engine() as engine, engine.sql("SELECT sum(x) FROM data WHERE x = 9") as query:
+        assert query.to_arrow_table()[0][0].as_py() == 18
+        assert len(scanners) == 2
+        pq.write_table(pa.table({"x": [9, 9]}), paths[0])
+        scanners.clear()
+        assert query.to_arrow_table()[0][0].as_py() == 36
+        assert len(scanners) == 3
