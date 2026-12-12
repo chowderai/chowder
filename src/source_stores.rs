@@ -6,9 +6,11 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use datafusion::catalog::Session;
 use datafusion::common::Result;
-use datafusion::execution::object_store::ObjectStoreUrl;
+use datafusion::execution::object_store::{ObjectStoreRegistry, ObjectStoreUrl};
 use datafusion::execution::runtime_env::RuntimeEnv;
+use datafusion::execution::TaskContext;
 use object_store::ObjectStore;
+use url::{Position, Url};
 
 #[derive(Default)]
 pub(crate) struct ExecutionStores(Mutex<HashMap<ObjectStoreUrl, Arc<dyn ObjectStore>>>);
@@ -30,6 +32,71 @@ impl ExecutionStores {
         let store = runtime.object_store(origin)?;
         stores.insert(origin.clone(), Arc::clone(&store));
         Ok(store)
+    }
+
+    /// DataFusion opens files lazily using the task's registry. Snapshot only the
+    /// bound origins after planning so every partition uses the discovery client.
+    pub(crate) fn bind_task(&self, task: TaskContext) -> TaskContext {
+        let stores = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stores.is_empty() {
+            return task;
+        }
+        let bound = stores
+            .iter()
+            .map(|(origin, store)| {
+                let url: &Url = origin.as_ref();
+                (url[..Position::BeforePath].to_owned(), Arc::clone(store))
+            })
+            .collect();
+        drop(stores);
+        let runtime = task.runtime_env();
+        task.with_runtime(Arc::new(RuntimeEnv {
+            memory_pool: Arc::clone(&runtime.memory_pool),
+            disk_manager: Arc::clone(&runtime.disk_manager),
+            cache_manager: Arc::clone(&runtime.cache_manager),
+            object_store_registry: Arc::new(TaskStores {
+                bound,
+                session: Arc::clone(&runtime.object_store_registry),
+            }),
+        }))
+    }
+}
+
+struct TaskStores {
+    bound: HashMap<String, Arc<dyn ObjectStore>>,
+    session: Arc<dyn ObjectStoreRegistry>,
+}
+
+impl std::fmt::Debug for TaskStores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskStores")
+            .field("origins", &self.bound.len())
+            .finish()
+    }
+}
+
+impl ObjectStoreRegistry for TaskStores {
+    fn get_store(&self, url: &Url) -> Result<Arc<dyn ObjectStore>> {
+        // Include the username: ABFS uses it for the container.
+        match self.bound.get(&url[..Position::BeforePath]) {
+            Some(store) => Ok(Arc::clone(store)),
+            None => self.session.get_store(url),
+        }
+    }
+
+    fn register_store(
+        &self,
+        url: &Url,
+        store: Arc<dyn ObjectStore>,
+    ) -> Option<Arc<dyn ObjectStore>> {
+        self.session.register_store(url, store)
+    }
+
+    fn deregister_store(&self, url: &Url) -> Result<Arc<dyn ObjectStore>> {
+        self.session.deregister_store(url)
     }
 }
 
@@ -97,6 +164,37 @@ mod tests {
         let weak = Arc::downgrade(&first);
         drop(first);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn task_reads_keep_bound_containers_and_share_unbound_session_resources() {
+        let task = TaskContext::default();
+        let runtime = task.runtime_env();
+        let stores = ExecutionStores::default();
+        let first = ObjectStoreUrl::parse("abfss://one@account.dfs.core.windows.net").unwrap();
+        let second = ObjectStoreUrl::parse("abfss://two@account.dfs.core.windows.net").unwrap();
+        let a: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let b: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        runtime.register_object_store(first.as_ref(), a.clone());
+        stores.resolve(&runtime, &first).unwrap();
+        // The default registry ignores userinfo. The task must preserve both bindings.
+        runtime.register_object_store(second.as_ref(), b.clone());
+        stores.resolve(&runtime, &second).unwrap();
+        let scoped = stores.bind_task(task).runtime_env();
+        let path = Url::parse("abfss://one@account.dfs.core.windows.net/x.csv").unwrap();
+        assert!(Arc::ptr_eq(
+            &scoped.object_store_registry.get_store(&path).unwrap(),
+            &a
+        ));
+        assert!(Arc::ptr_eq(&scoped.object_store(&second).unwrap(), &b));
+        let other = Url::parse("memory://other/").unwrap();
+        runtime.register_object_store(&other, b.clone());
+        assert!(Arc::ptr_eq(
+            &scoped.object_store_registry.get_store(&other).unwrap(),
+            &b
+        ));
+        assert!(Arc::ptr_eq(&runtime.cache_manager, &scoped.cache_manager));
+        assert!(Arc::ptr_eq(&runtime.memory_pool, &scoped.memory_pool));
     }
 
     #[test]

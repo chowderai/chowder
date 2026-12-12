@@ -253,3 +253,40 @@ def test_parquet_execution_keeps_its_store(monkeypatch, replacement, pause):
                 assert _BLOB not in requests
         finally:
             resume.set()
+
+
+@pytest.mark.parametrize(
+    "kind, first, renamed, replacement",
+    [
+        ("csv", b"a\n1\n", b"b\n2\n", b"a\n3\n"),
+        ("json", b'{"a":1}\n', b'{"b":2}\n', b'{"a":3}\n'),
+        (
+            "parquet",
+            _parquet_bytes([1], column="a"),
+            _parquet_bytes([2], column="b"),
+            _parquet_bytes([3], column="a"),
+        ),
+    ],
+)
+def test_lazy_scan_keeps_planning_store_until_next_execution(
+    monkeypatch, kind, first, renamed, replacement
+):
+    # engine.sql plans the first execution. Reading is deferred until the first
+    # poll, so we can force a switch without timing assumptions or worker threads.
+    path = f"/container/folder/values.{kind}"
+    other = path.replace("values", "other")
+    query = f"SELECT * FROM read_{kind}('az://acct.blob.core.windows.net{path}')"
+    with chowder.Engine() as engine, _azure_peer(monkeypatch, {path: first}):
+        saved = engine.sql(query)
+        objects = {path: renamed, other: renamed}
+        with _azure_peer(monkeypatch, objects) as (requests, _):
+            assert engine.sql(query.replace("values", "other")).to_arrow_table().to_pylist() == [
+                {"b": 2}
+            ]
+            assert saved.to_arrow_table().to_pylist() == [{"a": 1}]
+            assert path not in requests
+
+        # A saved relation keeps its schema, but re-executing it binds the current client.
+        with _azure_peer(monkeypatch, {path: replacement}):
+            assert engine.sql(query).to_arrow_table().to_pylist() == [{"a": 3}]
+            assert saved.to_arrow_table().to_pylist() == [{"a": 3}]
