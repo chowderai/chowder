@@ -29,7 +29,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           wheel=false
-          if git diff --quiet --no-renames "$BASE_SHA...$HEAD_SHA" -- \
+          # pyproject.toml requires the README. Keep ordinary documentation edits fast.
+          if [ ! -f README.md ]; then
+            wheel=true
+          elif git diff --quiet --no-renames "$BASE_SHA...$HEAD_SHA" -- \
             .github/workflows/pr-macos-wheel.yml \
             .github/workflows/ci.yml \
             .github/workflows/release-wheels.yml \
