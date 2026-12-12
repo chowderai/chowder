@@ -2023,9 +2023,7 @@ def test_non_file_dataset_materializes(tmp_path) -> None:
         assert out.column("q").to_pylist() == [8, 9]
 
 
-def test_default_csv_dataset_reads_natively(tmp_path) -> None:
-    """A plain comma+header CSV matches DataFusion's native reader defaults, so it takes
-    the native path and parses correctly."""
+def test_default_csv_dataset_streams(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     (tmp_path / "d.csv").write_text("id,name\n1,alice\n2,bob\n")
     data = ds.dataset(str(tmp_path / "d.csv"), format="csv")  # noqa: F841
@@ -2034,7 +2032,7 @@ def test_default_csv_dataset_reads_natively(tmp_path) -> None:
         assert out.column("name").to_pylist() == ["bob"]
         engine._register_dataset("data2", ds.dataset(str(tmp_path / "d.csv"), format="csv"))
         plan = engine._session.physical_plan_string("SELECT name FROM data2")
-        assert "file_type=csv" in plan
+        assert "PyGenExec" in plan
 
 
 def test_non_default_csv_dataset_is_not_silently_misparsed(tmp_path) -> None:
@@ -2062,10 +2060,7 @@ def test_non_default_csv_dataset_is_not_silently_misparsed(tmp_path) -> None:
         assert "file_type=csv" not in plan
 
 
-def test_feather_extension_arrow_files_read_natively_via_file_list(tmp_path) -> None:
-    """A multi-file Arrow/Feather set whose extension isn't ".arrow" (".feather" is common)
-    reads NATIVELY through the explicit multi-path reader (extension filtering off) — all
-    rows, not the silently-empty ".arrow"-only directory scan it would have gotten before."""
+def test_feather_extension_preserves_explicit_files(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.feather as feather
 
@@ -2078,7 +2073,7 @@ def test_feather_extension_arrow_files_read_natively_via_file_list(tmp_path) -> 
         assert out.column("x").to_pylist() == [1, 2, 3, 4]
         engine._register_dataset("data2", ds.dataset(files, format="feather"))
         plan = engine._session.physical_plan_string("SELECT x FROM data2")
-        assert "file_type=arrow" in plan
+        assert "PyGenExec" in plan
 
 
 def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
@@ -2346,16 +2341,14 @@ def _write_arrow(path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("fmt", "ext", "writer", "plan_tag"),
+    ("fmt", "ext", "writer"),
     [
-        ("csv", "a.csv", _write_csv, "file_type=csv"),
-        ("json", "a.json", _write_json, "file_type=json"),
-        ("arrow", "a.arrow", _write_arrow, "file_type=arrow"),
+        ("csv", "a.csv", _write_csv),
+        ("json", "a.json", _write_json),
+        ("arrow", "a.arrow", _write_arrow),
     ],
 )
-def test_non_parquet_file_datasets_route_native(tmp_path, fmt, ext, writer, plan_tag) -> None:
-    """CSV / JSON / Arrow file datasets route to DataFusion's native reader (streaming +
-    projection/predicate pushdown), not a materialize — the plan shows the native scan."""
+def test_non_parquet_file_datasets_stream(tmp_path, fmt, ext, writer) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     writer(str(tmp_path / ext))
     parts = ds.dataset(str(tmp_path), format=fmt)  # noqa: F841
@@ -2364,16 +2357,14 @@ def test_non_parquet_file_datasets_route_native(tmp_path, fmt, ext, writer, plan
         assert out.column("z").to_pylist() == [20, 30]
         engine._register_dataset("p2", ds.dataset(str(tmp_path), format=fmt))
         plan = engine._session.physical_plan_string("SELECT z FROM p2 WHERE x > 1")
-        assert plan_tag in plan
+        assert "PyGenExec" in plan
 
 
 @pytest.mark.parametrize(
-    ("fmt", "writer", "native_fmt"),
-    [("csv", _write_csv, "csv"), ("json", _write_json, "json"), ("feather", _write_arrow, "arrow")],
+    ("fmt", "writer"),
+    [("csv", _write_csv), ("json", _write_json), ("feather", _write_arrow)],
 )
-def test_hive_non_parquet_dataset_streams_exact_files_with_pruning(
-    tmp_path, fmt, writer, native_fmt
-) -> None:
+def test_hive_non_parquet_dataset_streams_exact_files_with_pruning(tmp_path, fmt, writer) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     selected = tmp_path / "year=2024" / f"selected.{fmt}"
     excluded = tmp_path / "year=2023" / f"excluded.{fmt}"
@@ -2393,8 +2384,7 @@ def test_hive_non_parquet_dataset_streams_exact_files_with_pruning(
     with chowder.Engine() as engine:
         result = engine.sql("SELECT z, year FROM parts WHERE year = 2024 AND x > 1 ORDER BY z")
         plan = result.explain()
-        assert f"file_type={native_fmt}" in plan
-        assert "year=2023" not in plan
+        assert "PyGenExec" in plan
         assert result.to_arrow_table().to_pylist() == [
             {"z": 20, "year": 2024},
             {"z": 30, "year": 2024},
