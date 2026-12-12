@@ -125,6 +125,8 @@ def test_manual_row_group_selection(tmp_path, groups):
             groups
         )
         assert engine.sql("SELECT * FROM parts").to_arrow_table().equals(parts.to_table())
+        actual = engine.sql("SELECT x FROM parts WHERE x > 1").to_arrow_table()
+        assert actual.equals(parts.to_table(filter=ds.field("x") > 1))
 
 
 def test_parquet_predicate_only_reaches_compatible_fragments(tmp_path, monkeypatch):
@@ -312,14 +314,17 @@ def test_remote_count_reads_only_parquet_footer(moto_s3, s3_responses):
         assert 0 < sum(r.body_bytes for r in s3_responses if r.method == "GET") <= 65536
 
 
-def test_skip_only_proven_empty_parquet_fragments(tmp_path, monkeypatch):
+@pytest.mark.parametrize("union", [False, True])
+def test_skip_only_proven_empty_parquet_fragments(tmp_path, monkeypatch, union):
     from chowder.engine import _native_scan
 
     paths = [str(tmp_path / f"{i}.parquet") for i in range(3)]
     pq.write_table(pa.table({"x": [1, 2, 3]}), paths[0], row_group_size=1)
     pq.write_table(pa.table({"x": [1, 9]}), paths[1], write_statistics=False)
     pq.write_table(pa.table({"x": [1, 9, 3]}), paths[2], row_group_size=1)
-    data = ds.dataset(paths)  # noqa: F841
+    data = ds.dataset(paths)
+    if union:
+        data = ds.dataset([data])
     scanners = []
     original = _native_scan._pyarrow_batches
 
