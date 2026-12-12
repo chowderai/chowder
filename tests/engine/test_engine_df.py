@@ -1847,10 +1847,20 @@ def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format
         assert 0 < sum(batches_pulled) < 100
 
 
-def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path) -> None:
+def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path, monkeypatch) -> None:
     import pyarrow.csv as csv
     import pyarrow.dataset as ds
+    from chowder.engine import _native_scan
 
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "2")
+    scans = []
+    batches = _native_scan._pyarrow_batches
+
+    def observe(scanner):
+        scans.append(scanner)
+        yield from batches(scanner)
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", observe)
     paths = []
     for year in (2023, 2024):
         folder = tmp_path / f"year={year}"
@@ -1869,6 +1879,10 @@ def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path) -> None:
 
     with chowder.Engine() as engine:
         engine._register_dataset("fallback", dataset)
+        query = engine.sql("SELECT sum(id) FROM fallback WHERE year = 2024")
+        assert "PyGenExec: partitions=2" in query.explain()
+        assert query.to_arrow_table()[0][0].as_py() == 2024
+        assert len(scans) == 1
         result = engine.sql("SELECT id FROM fallback WHERE year = 2024").to_arrow_table()
         assert result.to_pylist() == [{"id": 2024}]
         with pytest.raises(chowder.SQLExecutionError, match="year=2023"):

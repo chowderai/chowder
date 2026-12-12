@@ -122,6 +122,15 @@ def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
     return columns
 
 
+def _pyarrow_batches(scanner: Any, columns: list[str] | None = None) -> Iterator[Any]:
+    from chowder._cancel import raise_if_cancelled
+
+    for batch in scanner.to_batches():
+        # A blocked read can outlive the consumer. Release Arrow before suspending again.
+        raise_if_cancelled()
+        yield batch if columns is None else batch.select(columns)
+
+
 def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     """Scan the selected fragments with the original schema, filesystem and filter."""
     import pyarrow as pa
@@ -155,6 +164,11 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         elif type(dataset) is ds.UnionDataset:
             parts = dataset.children
 
+    def files(fragments: list[Any]) -> Any:
+        return ds.FileSystemDataset(
+            fragments, dataset.schema, dataset.format, root_partition=dataset.partition_expression
+        )
+
     def scan(hints: ScanHints) -> Iterator[Any]:
         predicate = None
         for name, op, value in hints.filters or ():
@@ -168,35 +182,38 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
             predicate = condition if predicate is None else predicate & condition
         if hints.partition_count == 1:
-            if hints.limit is not None and parts:
-                yield from dataset.scanner(
-                    columns=hints.columns, filter=predicate, fragment_readahead=1, batch_readahead=0
-                ).to_batches()
-            else:
-                yield from dataset.scanner(columns=hints.columns, filter=predicate).to_batches()
+            readahead = (
+                {"fragment_readahead": 1, "batch_readahead": 0}
+                if hints.limit is not None and parts
+                else {}
+            )
+            scanner = dataset.scanner(columns=hints.columns, filter=predicate, **readahead)
+            yield from _pyarrow_batches(scanner)
             return
 
+        if dataset_filter is not None:
+            predicate = dataset_filter if predicate is None else dataset_filter & predicate
+        group = parts[hints.partition :: hints.partition_count]
+        if type(dataset) is ds.FileSystemDataset:
+            # Prune the group before creating a scanner for each surviving fragment.
+            fragments = (
+                files(group).get_fragments(filter=predicate) if predicate is not None else group
+            )
+            subsets: Iterator[Any] = (files([fragment]) for fragment in fragments)
+        else:
+            subsets = iter(group)
+
         # Share Arrow's default four-fragment, 128K-row batch budget across scans.
-        for index in range(hints.partition, len(parts), hints.partition_count):
+        for subset in subsets:
             raise_if_cancelled()
-            if type(dataset) is ds.FileSystemDataset:
-                subset = ds.FileSystemDataset(
-                    [parts[index]],
-                    dataset.schema,
-                    dataset.format,
-                    root_partition=dataset.partition_expression,
-                )
-            else:
-                subset = parts[index]
-            if dataset_filter is not None:
-                subset = subset.filter(dataset_filter)
-            yield from subset.scanner(
+            scanner = subset.scanner(
                 columns=hints.columns,
                 filter=predicate,
                 fragment_readahead=1,
                 batch_readahead=0,
                 batch_size=32_768,
-            ).to_batches()
+            )
+            yield from _pyarrow_batches(scanner)
 
     return PyGenProvider(
         dataset.schema, scan, pushdown_cols=list(columns), max_partitions=max(1, min(4, len(parts)))
@@ -206,14 +223,11 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
 def _pyarrow_scanner_provider(name: str, scanner: Any) -> PyGenProvider:
     import pyarrow as pa
 
-    from chowder._cancel import raise_if_cancelled
     from chowder._native import PyGenProvider
 
     def scan(hints: ScanHints) -> Iterator[pa.RecordBatch]:
         try:
-            for batch in scanner.to_batches():
-                raise_if_cancelled()
-                yield batch if hints.columns is None else batch.select(hints.columns)
+            yield from _pyarrow_batches(scanner, hints.columns)
         except pa.ArrowInvalid as error:
             if "OneShotFragment was already scanned" not in str(error):
                 raise

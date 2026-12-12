@@ -1146,3 +1146,59 @@ def test_threaded_scanner_stops_after_interrupted_first_read() -> None:
             release.set()
         # Another engine call would flush deferred generators and mask the bug.
         assert not drained.wait(1), "scanner drained its input after interruption"
+
+
+@pytest.mark.parametrize("files", [1, 6])
+def test_interrupt_stops_blocked_pyarrow_file_reads(monkeypatch, files) -> None:
+    import io
+
+    import pyarrow.csv as csv
+    import pyarrow.dataset as ds
+    import pyarrow.fs as fs
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "2")
+    entered = threading.Event()
+    release = threading.Event()
+    drained = threading.Event()
+    content = b"id|v\n" + b"1|2\n" * 1_000_000
+
+    class BlockedFile(io.BytesIO):
+        def read(self, size=-1):
+            entered.set()
+            assert release.wait(10)
+            chunk = super().read(size)
+            if self.tell() == len(content):
+                drained.set()
+            return chunk
+
+    class Store(MemoryFileSystem):
+        def isfile(self, path):
+            return True
+
+        def open(self, path, *args, **kwargs):
+            return BlockedFile(content)
+
+    store = fs.PyFileSystem(fs.FSSpecHandler(Store(skip_instance_cache=True)))
+    fmt = ds.CsvFileFormat(
+        parse_options=csv.ParseOptions(delimiter="|"),
+        default_fragment_scan_options=ds.CsvFragmentScanOptions(
+            read_options=csv.ReadOptions(block_size=16384)
+        ),
+    )
+    fragments = [
+        fmt.make_fragment(f"{i}.csv", filesystem=store, file_size=len(content))
+        for i in range(files)
+    ]
+    data = ds.FileSystemDataset(fragments, pa.schema({"id": pa.int64(), "v": pa.int64()}), fmt)
+    with chowder.Engine() as engine, ThreadPoolExecutor(max_workers=1) as pool:
+        engine._register_dataset("src", data)
+        task = pool.submit(lambda: engine.sql("SELECT sum(id) FROM src").to_arrow_table())
+        try:
+            assert entered.wait(5)
+            engine.interrupt()
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=2)
+        finally:
+            release.set()
+        assert not drained.wait(1), "PyArrow read through EOF after cancellation"
