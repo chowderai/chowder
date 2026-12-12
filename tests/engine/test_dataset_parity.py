@@ -119,3 +119,51 @@ def test_manual_row_group_selection(tmp_path, groups):
     parts = ds.FileSystemDataset([fragment], pa.schema({"x": pa.int64()}), fmt, local)
     with chowder.Engine() as engine:
         assert engine.sql("SELECT * FROM parts").to_arrow_table().equals(parts.to_table())
+
+
+def test_parquet_predicate_only_reaches_compatible_fragments(tmp_path, monkeypatch):
+    from chowder.engine import _native_scan
+
+    first, second = tmp_path / "one.parquet", tmp_path / "two.parquet"
+    pq.write_table(pa.table({"x": [1, 2, None, 4]}), first, row_group_size=2)
+    pq.write_table(pa.table({"x": ["1", "02", "3"]}), second)
+    parts = ds.dataset([str(first), str(second)], schema=pa.schema({"x": pa.int64()}))  # noqa: F841
+    seen = []
+    original = _native_scan._pyarrow_batches
+
+    def observe(scanner):
+        for batch in original(scanner):
+            seen.extend(batch.column(0).to_pylist())
+            yield batch
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", observe)
+    with chowder.Engine() as engine:
+        query = engine.sql("SELECT x FROM parts WHERE x = 2")
+        assert "FilterExec" in query.explain()
+        assert query.to_arrow_table().column("x").to_pylist() == [2, 2]
+    # The first fragment filters in Arrow. The second casts before DataFusion
+    # checks the predicate, retaining the match expressed as "02".
+    assert seen == [2, 1, 2, 3]
+
+
+def test_filter_preserves_parquet_conversion_errors(tmp_path):
+    path = tmp_path / "part.parquet"
+    pq.write_table(pa.table({"id": [1, 2], "x": [1.5, 2.0]}), path)
+    parts = ds.dataset(path, schema=pa.schema({"id": pa.int64(), "x": pa.int64()}))  # noqa: F841
+    with chowder.Engine() as engine, pytest.raises(chowder.SQLExecutionError, match="ArrowInvalid"):
+        engine.sql("SELECT x FROM parts WHERE id=2").to_arrow_table()
+
+
+def test_prune_remote_parquet_row_groups(moto_s3, s3_responses):
+    client, store = moto_s3
+    out = pa.BufferOutputStream()
+    pq.write_table(pa.table({"id": range(262144), "val": range(262144)}), out, row_group_size=32768)
+    payload = out.getvalue().to_pybytes()
+    client.put_object(Bucket="docs", Key="select/a.parquet", Body=payload)
+    data = ds.dataset(["docs/select/a.parquet"], filesystem=store, format="parquet")  # noqa: F841
+    with chowder.Engine() as engine:
+        s3_responses.clear()
+        query = engine.sql("SELECT val FROM data WHERE id >= 262140 ORDER BY val")
+        assert not s3_responses
+        assert query.to_arrow_table().column("val").to_pylist() == list(range(262140, 262144))
+        assert sum(r.body_bytes for r in s3_responses if r.method == "GET") < len(payload) // 2

@@ -131,21 +131,6 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     from chowder._cancel import raise_if_cancelled
     from chowder._native import PyGenProvider
 
-    # A declared data field can have a different physical type in a file.
-    # Leave those comparisons to DataFusion after PyArrow applies schema casts.
-    partition_columns = _dataset_partition_filter_columns(dataset)
-    columns: dict[str, tuple[Any, type]] = {}
-    for field in dataset.schema:
-        if field.name not in partition_columns:
-            continue
-        dtype = field.type
-        if pa.types.is_integer(dtype):
-            columns[field.name] = (dtype, int)
-        elif pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
-            columns[field.name] = (dtype, str)
-        elif pa.types.is_boolean(dtype):
-            columns[field.name] = (dtype, bool)
-
     options = getattr(dataset, "_scan_options", None)
     parts: list[Any] = []
     dataset_filter = None
@@ -166,6 +151,22 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         and isinstance(dataset.format, ds.ParquetFileFormat)
         and dataset.partitioning is not None
     )
+
+    # For plain Parquet, only pass SQL comparisons to Arrow after verifying
+    # physical types at execution. Other datasets keep partition-only pruning.
+    check_schema = refresh and not options and not len(dataset.partitioning.schema)
+    partition_columns = _dataset_partition_filter_columns(dataset)
+    columns: dict[str, tuple[Any, type]] = {}
+    for field in dataset.schema:
+        if not check_schema and field.name not in partition_columns:
+            continue
+        dtype = field.type
+        if pa.types.is_integer(dtype):
+            columns[field.name] = (dtype, int)
+        elif pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
+            columns[field.name] = (dtype, str)
+        elif pa.types.is_boolean(dtype):
+            columns[field.name] = (dtype, bool)
 
     def files(fragments: list[Any]) -> Any:
         return ds.FileSystemDataset(
@@ -197,23 +198,28 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         if dataset_filter is not None:
             predicate = dataset_filter if predicate is None else dataset_filter & predicate
         group = parts[hints.partition :: hints.partition_count]
-        if type(dataset) is ds.FileSystemDataset:
-            # Prune the group before creating a scanner for each surviving fragment.
-            fragments = (
-                files(group).get_fragments(filter=predicate) if predicate is not None else group
-            )
-            subsets: Iterator[Any] = (
-                files([copy(fragment) if refresh else fragment]) for fragment in fragments
-            )
-        else:
-            subsets = iter(group)
+        # Partition pruning must happen before opening any fragment. A data
+        # predicate cannot be used here because Arrow can cast columns on read.
+        fragments = iter(group)
+        if type(dataset) is ds.FileSystemDataset and predicate is not None and not check_schema:
+            fragments = files(group).get_fragments(filter=predicate)
 
         # Share Arrow's default four-fragment, 128K-row batch budget across scans.
-        for subset in subsets:
+        for part in fragments:
             raise_if_cancelled()
+            scan_filter = predicate
+            if type(dataset) is ds.FileSystemDataset:
+                fragment = copy(part) if refresh else part
+                if check_schema and predicate is not None:
+                    if not fragment.physical_schema.equals(dataset.schema):
+                        scan_filter = None
+                    raise_if_cancelled()
+                subset = files([fragment])
+            else:
+                subset = part
             scanner = subset.scanner(
                 columns=hints.columns,
-                filter=predicate,
+                filter=scan_filter,
                 fragment_readahead=1,
                 batch_readahead=0,
                 batch_size=32_768,
