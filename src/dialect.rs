@@ -535,10 +535,12 @@ pub(crate) async fn plan_query(
         // receives a DataFrame. Bind its runtime here and retain the shared catalog.
         let state = crate::session::prepare_query_state(ctx.state(), execution);
         let runtime = execution.stores.bind_runtime(state.runtime_env());
+        let planner = Arc::new(crate::session::CtasPlanner::new(&state));
         let session_id = state.session_id().to_owned();
         let state =
             datafusion::execution::session_state::SessionStateBuilder::new_from_existing(state)
                 .with_session_id(session_id)
+                .with_query_planner(planner)
                 .with_runtime_env(runtime)
                 .build();
         // There is no query stream yet to convert native operator panics into execution errors.

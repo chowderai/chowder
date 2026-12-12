@@ -13,7 +13,7 @@ mod media_flight;
 mod optimizer;
 mod python;
 mod source_tvf;
-pub(crate) use discovery::{TabularDiscovery, TabularSource};
+pub(crate) use discovery::{CtasPlanner, TabularDiscovery, TabularSource};
 mod stream;
 
 pub(crate) use ai_udf::{

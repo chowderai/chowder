@@ -944,6 +944,7 @@ mod tabular_directory_metadata_tests {
         lists: AtomicUsize,
         allow_heads: bool,
         stall_first_list: bool,
+        snapshot: std::sync::OnceLock<std::sync::Weak<Vec<ObjectMeta>>>,
         listed: Option<Vec<ObjectMeta>>,
     }
 
@@ -980,6 +981,12 @@ mod tabular_directory_metadata_tests {
                     });
                 }
             } else {
+                if let Some(snapshot) = self.snapshot.get() {
+                    assert!(
+                        snapshot.upgrade().is_none(),
+                        "discovery survived until CTAS read data"
+                    );
+                }
                 self.gets.fetch_add(1, Ordering::Relaxed);
             }
             self.inner.get_opts(path, opts).await
@@ -1064,12 +1071,62 @@ mod tabular_directory_metadata_tests {
         // The saved selector and query token can outlive the planning snapshot.
         let weak = Arc::downgrade(&files);
         drop((files, again));
-        query.discovery.clear();
+        Python::initialize();
+        Python::attach(|py| {
+            let active = Arc::new(crate::session::lifecycle::ActiveQueries::default());
+            let guard = crate::session::execution::PlanningGuard::new(
+                py,
+                active.register(&query).unwrap(),
+                &query,
+            );
+            assert!(weak.upgrade().is_some());
+            drop(guard);
+        });
         assert!(weak.upgrade().is_none());
         let next = Arc::new(crate::query_cancel::QueryCancellation::default());
         let state = crate::session::prepare_query_state(ctx.state(), &next);
         source.discover(&state).await.unwrap();
         assert_eq!(store.lists.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn ctas_releases_shared_discovery_before_the_first_data_read() {
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        let ctx = SessionContext::new();
+        let store = Arc::new(CountedStore::default());
+        store
+            .inner
+            .put(&Path::from("folder/data.csv"), payload("csv").into())
+            .await
+            .unwrap();
+        ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
+        let query = Arc::new(crate::query_cancel::QueryCancellation::default());
+        let state = crate::session::prepare_query_state(ctx.state(), &query);
+        let url = parse_native_listing_url("memory://bucket/folder/").unwrap();
+        let (source, files) = TabularSource::bind(&state, "csv", url).await.unwrap();
+        store.snapshot.set(Arc::downgrade(&files)).unwrap();
+        drop(files);
+        ctx.register_table(
+            "parts",
+            Arc::new(crate::tabular_source::TabularTable::new(
+                Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)])),
+                source,
+                native_file_format("csv").unwrap(),
+                1,
+                "parts".into(),
+            )),
+        )
+        .unwrap();
+        let sql = "CREATE TABLE captured AS SELECT * FROM parts UNION ALL SELECT * FROM parts";
+        crate::dialect::plan_query(&ctx, sql, &query, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(store.lists.load(Ordering::Relaxed), 1);
+        assert!(store.gets.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            ctx.table("captured").await.unwrap().count().await.unwrap(),
+            2
+        );
     }
 
     #[tokio::test]

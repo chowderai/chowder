@@ -35,14 +35,31 @@ type PlannedPhysicalQuery = (
 
 /// The task context keeps the query token during streaming. Drop discovery metadata
 /// as soon as planning ends, including early returns on errors and cancellation.
-pub(super) struct PlanningGuard {
+pub(super) struct PlanningGuard<'py> {
+    py: Python<'py>,
     _active: ActiveQuery,
     query: Arc<QueryCancellation>,
 }
 
-impl Drop for PlanningGuard {
+impl<'py> PlanningGuard<'py> {
+    pub(super) fn new(
+        py: Python<'py>,
+        active: ActiveQuery,
+        query: &Arc<QueryCancellation>,
+    ) -> Self {
+        Self {
+            py,
+            _active: active,
+            query: query.clone(),
+        }
+    }
+}
+
+impl Drop for PlanningGuard<'_> {
     fn drop(&mut self) {
-        self.query.discovery.clear();
+        if let Some(snapshot) = self.query.discovery.take() {
+            self.py.detach(move || drop(snapshot));
+        }
     }
 }
 
@@ -404,10 +421,11 @@ impl ChowderSession {
         crate::flush_python_graveyard(py);
     }
 
-    pub(super) fn take_execution(
+    pub(super) fn take_execution<'py>(
         &self,
+        py: Python<'py>,
         execution: Option<PyRef<'_, QueryExecution>>,
-    ) -> PyResult<(Arc<QueryCancellation>, PlanningGuard)> {
+    ) -> PyResult<(Arc<QueryCancellation>, PlanningGuard<'py>)> {
         let (query, active) = match execution {
             Some(execution) => execution.take()?,
             None => {
@@ -416,13 +434,8 @@ impl ChowderSession {
                 (cancellation, active)
             }
         };
-        Ok((
-            query.clone(),
-            PlanningGuard {
-                _active: active,
-                query,
-            },
-        ))
+        let guard = PlanningGuard::new(py, active, &query);
+        Ok((query, guard))
     }
 
     /// Build one dormant physical execution from an already-bound logical plan. Planning SQL and

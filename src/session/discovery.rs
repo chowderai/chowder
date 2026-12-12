@@ -2,11 +2,17 @@
 //! A saved logical plan retains the selector. Each later execution gets new cells.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use datafusion::catalog::Session;
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
 use datafusion::datasource::listing::ListingTableUrl;
+use datafusion::execution::context::QueryPlanner;
+use datafusion::execution::session_state::SessionState;
+use datafusion::logical_expr::LogicalPlan;
+use datafusion::physical_plan::ExecutionPlan;
 use futures::TryStreamExt;
 use object_store::{Error as StoreError, ObjectMeta, ObjectStoreExt};
 use tokio::sync::OnceCell;
@@ -38,8 +44,44 @@ impl TabularDiscovery {
         cells.entry(source.clone()).or_default().clone()
     }
 
-    pub(super) fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    pub(super) fn take(&self) -> Option<impl Send + 'static> {
+        let mut cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (!cells.is_empty()).then(|| std::mem::take(&mut *cells))
+    }
+}
+
+/// DataFusion plans and collects CTAS in one call. Only the outer planner
+/// can release discovery safely, since sibling scans may share a listing.
+#[derive(Debug)]
+pub(crate) struct CtasPlanner {
+    inner: Arc<dyn QueryPlanner + Send + Sync>,
+    started: AtomicBool,
+}
+
+impl CtasPlanner {
+    pub(crate) fn new(state: &SessionState) -> Self {
+        Self {
+            inner: Arc::clone(state.query_planner()),
+            started: AtomicBool::new(false),
+        }
+    }
+}
+
+#[async_trait]
+impl QueryPlanner for CtasPlanner {
+    async fn create_physical_plan(
+        &self,
+        plan: &LogicalPlan,
+        state: &SessionState,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let outermost = !self.started.swap(true, Ordering::Relaxed);
+        let result = self.inner.create_physical_plan(plan, state).await;
+        if outermost {
+            if let Some(query) = crate::query_cancel::from_config(state.config_options()) {
+                drop(query.discovery.take());
+            }
+        }
+        result
     }
 }
 
