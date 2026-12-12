@@ -531,10 +531,17 @@ pub(crate) async fn plan_query(
     let plan = crate::sql_types::normalize_describe(build_query_plan(ctx, query).await?)?;
     if matches!(&plan, LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(_))) {
         on_eager_execution()?;
-        // DataFusion collects the input here, before any query stream exists, so a panic in a
-        // native operator is caught here as an execution error. Keep its execution context in
-        // the task config while registering the table through the shared catalog.
+        // DataFusion collects CTAS inside execute_logical_plan, before Chowder
+        // receives a DataFrame. Bind its runtime here and retain the shared catalog.
         let state = crate::session::prepare_query_state(ctx.state(), execution);
+        let runtime = execution.stores.bind_runtime(state.runtime_env());
+        let session_id = state.session_id().to_owned();
+        let state =
+            datafusion::execution::session_state::SessionStateBuilder::new_from_existing(state)
+                .with_session_id(session_id)
+                .with_runtime_env(runtime)
+                .build();
+        // There is no query stream yet to convert native operator panics into execution errors.
         let ctx = SessionContext::new_with_state(state);
         return futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(execute_plan(
             &ctx, plan,

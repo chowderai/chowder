@@ -6,6 +6,7 @@ not needed. Selecting the exact ordinal keeps the file whole."""
 from __future__ import annotations
 
 import gc
+import threading
 from pathlib import Path
 
 import chowder
@@ -20,7 +21,6 @@ from tests._progress_stubs import recording_reporter
 
 @pytest.mark.parametrize("cooperative", [False, True])
 def test_text_discovery_cancellation_does_not_wait_for_callback(monkeypatch, tmp_path, cooperative):
-    import threading
 
     from chowder._cancel import is_cancelled
     from chowder.engine._backends import SourceRegistry
@@ -422,6 +422,7 @@ def test_read_text_registers_normalized_fully_qualified_azure_store(monkeypatch)
             return 0
 
     engine = object.__new__(Engine)
+    engine._store_lock = threading.Lock()
     engine._native_stores_registered = {}
     engine._session = RecordingSession()
     monkeypatch.setattr(_backends, "_resolve_remote_config", lambda _uri: {})

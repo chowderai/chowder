@@ -137,10 +137,13 @@ impl std::fmt::Debug for SourceStoreRegistry {
     }
 }
 
+pub(crate) fn is_azure_scheme(scheme: &str) -> bool {
+    matches!(scheme, "az" | "azure" | "abfs" | "abfss" | "adl")
+}
+
 fn azure_container_authority(url: &Url) -> Option<&str> {
-    (matches!(url.scheme(), "az" | "azure" | "abfs" | "abfss" | "adl")
-        && !url.username().is_empty())
-    .then(|| &url[..Position::BeforePath])
+    (is_azure_scheme(url.scheme()) && !url.username().is_empty())
+        .then(|| &url[..Position::BeforePath])
 }
 
 impl ObjectStoreRegistry for SourceStoreRegistry {
@@ -371,7 +374,7 @@ pub(crate) fn build_object_store_with_probe(
             }))
         }
         // Mirror engine/_backends._AZURE_SCHEMES so every routed Azure spelling is accepted.
-        "az" | "abfs" | "abfss" | "adl" | "azure" => {
+        scheme if is_azure_scheme(scheme) => {
             let configure = cloud_builder_factory!(MicrosoftAzureBuilder, AzureConfigKey);
             let builder = configure();
             let unsigned = CloudConnector::Unsigned(Cloud::Azure, denied);

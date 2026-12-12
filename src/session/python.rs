@@ -241,6 +241,7 @@ impl ChowderSession {
             // registered object stores so inference reads through the same stores a scan would.
             infer_handle: infer_rt.handle().clone(),
             runtime_env: ctx.runtime_env(),
+            parquet_schemas: Default::default(),
         });
         // Every reader uses the same registration seam. SourceBuilder owns the distinction
         // between modality processing and DataFusion/native file providers.
@@ -786,10 +787,26 @@ impl ChowderSession {
             let authority = &parsed[..Position::BeforePath];
             let store =
                 crate::object_store_env::build_object_store(parsed.scheme(), authority, &config)?;
-            self.ctx
-                .register_object_store(&parsed, crate::source_io::source_store(store));
+            self.ctx.register_object_store(
+                &parsed,
+                crate::source_io::source_store(parsed.scheme(), store),
+            );
             Ok(())
         })
+    }
+
+    /// Snapshot the client while Python still owns the registration lock.
+    fn bind_object_store(&self, url: &str, execution: &QueryExecution) -> PyResult<()> {
+        use datafusion::execution::object_store::ObjectStoreUrl;
+        let parsed = Url::parse(url).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let origin = ObjectStoreUrl::parse(&parsed[..url::Position::BeforePath])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        execution
+            .cancellation()
+            .stores
+            .resolve(&self.ctx.runtime_env(), &origin)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(())
     }
 
     fn deregister_table(&self, name: String) -> PyResult<()> {
