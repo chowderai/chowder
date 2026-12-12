@@ -789,3 +789,21 @@ def test_remote_parquet_counts_refresh_after_binding(moto_s3, literal_first: boo
         sql = f"CREATE TABLE t AS {first} UNION ALL {second}"
         engine._session.sql(sql, None, lambda: put(replacement))
         assert engine.sql("SELECT n FROM t").to_arrow_table().column("n").to_pylist() == [3, 3]
+
+
+@pytest.mark.parametrize("kind", ["parquet", "csv", "json"])
+@pytest.mark.parametrize("partitions", [1, 3])
+def test_native_file_groups_follow_execution_session(tmp_path, monkeypatch, kind, partitions):
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", str(partitions))
+    for i in range(6):
+        _write(tmp_path / f"{i}.{kind}", kind, [i, i + 1])
+    source = f"read_{kind}('{tmp_path}/*.{kind}')"
+    with chowder.Engine() as engine:
+        with engine.sql(f"SELECT sum(v) FROM {source}") as query:
+            assert f"file_groups={{{partitions} group" in query.explain()
+            assert query.to_arrow_table()[0][0].as_py() == 36
+            _write(tmp_path / f"new.{kind}", kind, [7])
+            assert query.to_arrow_table()[0][0].as_py() == 43
+        with engine.sql(f"SELECT v FROM {source} LIMIT 1") as limited:
+            assert "file_groups={1 group" in limited.explain()
+            assert limited.to_arrow_table().num_rows == 1
