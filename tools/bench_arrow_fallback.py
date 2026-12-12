@@ -38,7 +38,7 @@ def measure_pulls() -> None:
             nonlocal pulls
             for i in range(10_000):
                 pulls += 1
-                yield pa.record_batch({"id": [i]})
+                yield pa.record_batch([pa.array([i])], names=["id"])
 
         scanner = ds.Scanner.from_batches(
             batches(), schema=pa.schema({"id": pa.int64()}), use_threads=threaded, batch_readahead=0

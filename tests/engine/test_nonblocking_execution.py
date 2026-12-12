@@ -547,7 +547,7 @@ def test_partitioned_generator_interrupt_closes_each_stream(monkeypatch):
     entered = [threading.Event(), threading.Event()]
     closed = [threading.Event(), threading.Event()]
     release = threading.Event()
-    batch = pa.record_batch({"id": [1]})
+    batch = pa.record_batch([pa.array([1])], names=["id"])
 
     def factory(hints):
         assert hints.partition_count == 2
