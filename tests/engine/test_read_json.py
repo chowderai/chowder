@@ -363,11 +363,12 @@ def test_read_json_gzip_glob(tmp_path: Path, entry_point: str, suffix: str) -> N
         record = json.dumps(row) + "\n"
         path.write_bytes(gzip.compress(record.encode("utf-8")))
 
+    pattern = f"{tmp_path}/*.jsonl.{suffix}"
     with chowder.Engine() as engine:
         if entry_point == "sql":
-            tbl = engine.sql(f"SELECT * FROM read_json('{tmp_path}/*.jsonl.{suffix}')").to_arrow_table()
+            tbl = engine.sql(f"SELECT * FROM read_json('{pattern}')").to_arrow_table()
         else:
-            tbl = engine.read_json(f"{tmp_path}/*.jsonl.{suffix}").to_arrow_table()
+            tbl = engine.read_json(pattern).to_arrow_table()
 
     assert sorted(tbl.to_pylist(), key=lambda row: row["id"]) == rows
     assert _types(tbl) == {"id": "int64", "event": "string"}

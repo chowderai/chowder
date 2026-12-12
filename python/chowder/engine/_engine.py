@@ -1479,8 +1479,8 @@ class Engine:
         ``SELECT * FROM read_json('glob')``. This is DataFusion's **native** JSON reader: each JSON
         object is a row and **each key becomes a typed column** (types inferred; nested objects →
         struct columns, arrays → list columns), with projection / predicate / ``LIMIT`` pushdown.
-        ``.json`` and ``.jsonl`` are both read as NDJSON (one JSON value per line). For gzip-compressed
-        NDJSON, pass a file such as ``events.jsonl.gz`` or a gzip-only glob such as
+        ``.json`` and ``.jsonl`` are both read as NDJSON (one JSON value per line).
+        For gzip-compressed NDJSON, pass ``events.jsonl.gz`` or a gzip-only glob such as
         ``logs/*.jsonl.gz``. A glob matching no files is an empty result; a malformed JSON record
         raises. ``pattern`` may be a ``str`` or any path-like, a glob or a single file."""
         self._check_open()
