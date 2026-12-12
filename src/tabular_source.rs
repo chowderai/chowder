@@ -469,30 +469,6 @@ pub(crate) async fn parquet_objects(
     Ok(files)
 }
 
-pub(crate) async fn can_reuse_parquet_objects(
-    origin: &ObjectStoreUrl,
-    files: &[ObjectMeta],
-) -> Result<bool> {
-    if files.is_empty() {
-        return Ok(false);
-    }
-    if !origin.as_str().starts_with("file:") {
-        // Remote Parquet readers condition every range on this identity.
-        return Ok(files
-            .iter()
-            .all(|file| strong_object_identity(file).is_some()));
-    }
-    for chunk in files.chunks(256) {
-        let tokens = local_tokens(chunk).await?;
-        if chunk.iter().zip(tokens).any(|(file, token)| {
-            token.is_none_or(|(_, identity)| Some(&identity) != file.e_tag.as_ref())
-        }) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 // Bound the blocking work that can outlive cancellation.
 async fn local_tokens(files: &[ObjectMeta]) -> Result<Vec<Option<(u64, String)>>> {
     let paths: Vec<_> = files.iter().map(|file| file.location.clone()).collect();

@@ -63,9 +63,9 @@ def test_saved_native_discovery_io(
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
-@pytest.mark.parametrize("directory", [False, True], ids=["literal", "directory"])
+@pytest.mark.parametrize("selection", ["literal", "directory", "glob"])
 def test_shared_discovery_per_planning_phase(
-    moto_s3, s3_responses: list[S3Response], kind, directory
+    moto_s3, s3_responses: list[S3Response], kind, selection
 ):
     """Two references share discovery, but a later execution must discover again."""
     client, _ = moto_s3
@@ -83,7 +83,7 @@ def test_shared_discovery_per_planning_phase(
         client.put_object(Bucket="docs", Key=key, Body=body)
 
     write(1)
-    source = "shared/" if directory else key
+    source = {"literal": key, "directory": "shared/", "glob": f"shared/*.{kind}"}[selection]
     sql = f"SELECT v FROM read_{kind}('s3://docs/{source}')"
     with chowder.Engine() as engine:
         s3_responses.clear()
@@ -94,9 +94,9 @@ def test_shared_discovery_per_planning_phase(
                 s3_responses.clear()
             assert relation.to_arrow_table().column("v").to_pylist() == [value, value]
             discovery = [r.method for r in s3_responses if r.method in {"LIST", "HEAD"}]
-            # Only remote Parquet pins reads to the bind-time validators.
-            phases = 2 if value == 1 and kind != "parquet" else 1
-            assert discovery == (["LIST"] if directory else ["HEAD"]) * phases
+            pinned = selection == "literal" and kind == "parquet"
+            phases = 2 if value == 1 and not pinned else 1
+            assert discovery == (["HEAD"] if selection == "literal" else ["LIST"]) * phases
 
 
 def test_discovery_keeps_filters_and_globs_distinct(moto_s3, s3_responses: list[S3Response]):

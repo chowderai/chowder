@@ -723,3 +723,42 @@ def test_parquet_in_place_rewrite_between_bind_and_scan(tmp_path: Path) -> None:
         sql = f"CREATE TABLE t AS SELECT count(*) AS n FROM read_parquet('{path}')"
         engine._session.sql(sql, None, rewrite)
         assert engine.sql("SELECT n FROM t").to_arrow_table().to_pylist() == [{"n": 4}]
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+@pytest.mark.parametrize("direct_glob", [False, True], ids=["directory", "glob"])
+@pytest.mark.parametrize("placeholder", [False, True], ids=["new", "empty"])
+def test_parquet_published_between_bind_and_scan(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    remote: bool,
+    direct_glob: bool,
+    placeholder: bool,
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+
+    def publish(name: str, body: bytes) -> None:
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"parts/{name}", Body=body)
+        else:
+            staging = tmp_path / "staging.tmp"
+            staging.write_bytes(body)
+            staging.replace(tmp_path / name)
+
+    publish("a.parquet", _parquet_bytes([1]))
+    if placeholder:
+        publish("b.parquet", b"")
+    second = _parquet_bytes([2])
+    directory = "s3://docs/parts/" if remote else f"{tmp_path}/"
+    glob = f"{directory}*.parquet"
+    direct, saved = (glob, directory) if direct_glob else (directory, glob)
+    with chowder.Engine() as engine:
+        engine.sql(f"CREATE VIEW parts AS SELECT v FROM read_parquet('{saved}')").close()
+        sql = f"""
+            CREATE TABLE t AS
+            SELECT 'direct' AS src, v FROM read_parquet('{direct}')
+            UNION ALL SELECT 'view' AS src, v FROM parts
+        """
+        engine._session.sql(sql, None, lambda: publish("b.parquet", second))
+        rows = engine.sql("SELECT src, v FROM t ORDER BY src, v").to_arrow_table()
+    assert rows.to_pylist() == [{"src": src, "v": v} for src in ("direct", "view") for v in (1, 2)]

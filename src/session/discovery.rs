@@ -172,13 +172,15 @@ impl TabularSource {
             if phase == Phase::Bind || snapshot.phase == Phase::Scan {
                 return Ok(snapshot.clone());
             }
-            // A scan must not use bind-time byte ranges or statistics with new contents.
-            if self.parquet
-                && crate::tabular_source::can_reuse_parquet_objects(
-                    &self.url.object_store(),
-                    &snapshot.files,
-                )
-                .await?
+            // A version pin covers a single object, never a directory or glob's membership.
+            if self.is_literal()
+                && self.parquet
+                && self.url.scheme() != "file"
+                && snapshot
+                    .files
+                    .first()
+                    .and_then(crate::object_version::strong_object_identity)
+                    .is_some()
             {
                 snapshot.phase = Phase::Scan;
                 return Ok(snapshot.clone());
