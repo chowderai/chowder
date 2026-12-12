@@ -13,6 +13,18 @@ Please complete this step before your code contribution can be merged.
 
 ## Engineering principles
 
+### Simplicity and performance
+
+- Eliminate unnecessary work before optimizing the remaining steps.
+- Reuse existing execution paths and upstream library features when they
+  meet the requirements.
+- Explain what correctness issue or measured performance bottleneck justifies
+  added complexity.
+- For performance changes, benchmark representative workloads before and
+  after the change. Report the results and investigate regressions.
+- Verify that optimizations preserve query results and the streaming
+  guarantees below.
+
 ### Streaming and memory
 
 Chowder is a streaming-first query engine. Preserve incremental execution,
