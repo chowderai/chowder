@@ -200,7 +200,15 @@ def _dataset_scan(
 
     # For plain Parquet, only pass SQL comparisons to Arrow after verifying
     # physical types at execution. Other datasets keep partition-only pruning.
-    check_schema = refresh and not options and not len(dataset.partitioning.schema)
+    check_schema = (
+        parquet
+        and not options
+        and (
+            not len(dataset.partitioning.schema)
+            if refresh
+            else dataset.partition_expression.equals(ds.scalar(True))
+        )
+    )
     partition_columns = _dataset_partition_filter_columns(dataset, parts)
     columns: dict[str, tuple[Any, type]] = {}
     for field in dataset.schema:
@@ -287,7 +295,10 @@ def _dataset_scan(
             scan_filter = predicate
             if check_schema and predicate is not None:
                 fragment = chunk[0]
-                compatible = fragment.physical_schema.equals(dataset.schema)
+                # Union children can lose their partitioning descriptor.
+                # Never infer physical column semantics for virtual constants.
+                plain = refresh or fragment.partition_expression.equals(ds.scalar(True))
+                compatible = plain and fragment.physical_schema.equals(dataset.schema)
                 raise_if_cancelled()
                 if not compatible:
                     scan_filter = None
