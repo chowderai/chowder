@@ -261,3 +261,33 @@ def test_parallel_csv_paused_after_one_batch(monkeypatch):
         assert not ahead.wait(0.15)
     finally:
         batches.close()
+
+
+def test_parquet_empty_projection_preserves_rows_and_refreshes(tmp_path):
+    path = tmp_path / "repeat.parquet"
+    pq.write_table(pa.table({"x": range(40001)}), path)
+    data = ds.dataset([str(path)] * 5)
+    assert data.to_table().num_rows == 200005
+    filtered = data.filter(ds.field("x") < 2)  # noqa: F841
+    with chowder.Engine() as engine, engine.sql("SELECT count(*) FROM data") as count:
+        assert count.to_arrow_table()[0][0].as_py() == 200005
+        assert engine.sql("SELECT 1 FROM data").to_arrow_table().num_rows == 200005
+        assert engine.sql("SELECT 1 FROM data LIMIT 3").to_arrow_table().num_rows == 3
+        assert engine.sql("SELECT count(*) FROM filtered").to_arrow_table()[0][0].as_py() == 10
+        pq.write_table(pa.table({"x": range(39)}), path, row_group_size=10)
+        assert count.to_arrow_table()[0][0].as_py() == 195
+        pq.write_table(pa.table({"x": pa.array([], type=pa.int64())}), path)
+        assert count.to_arrow_table()[0][0].as_py() == 0
+
+
+def test_remote_count_reads_only_parquet_footer(moto_s3, s3_responses):
+    client, store = moto_s3
+    out = pa.BufferOutputStream()
+    pq.write_table(pa.table({"x": range(262144)}), out, row_group_size=32768)
+    payload = out.getvalue().to_pybytes()
+    client.put_object(Bucket="docs", Key="counts/a.parquet", Body=payload)
+    data = ds.dataset(["docs/counts/a.parquet"], filesystem=store, format="parquet")  # noqa: F841
+    with chowder.Engine() as engine, engine.sql("SELECT count(*) FROM data") as query:
+        s3_responses.clear()
+        assert query.to_arrow_table()[0][0].as_py() == 262144
+        assert 0 < sum(r.body_bytes for r in s3_responses if r.method == "GET") <= 65536
