@@ -306,6 +306,10 @@ class LocalModelManager:
     def close(self) -> None: ...
 
 class ScanHints:
+    @property
+    def partition(self) -> int: ...
+    @property
+    def partition_count(self) -> int: ...
     def __init__(
         self,
         columns: list[str] | None = None,
@@ -335,6 +339,7 @@ class PyGenProvider:
         count_probe: Callable[[], int | None] | None = None,
         pushdown_cols: list[str] | None = None,
         source_phase_id: str | None = None,
+        max_partitions: int = 1,
     ) -> None: ...
     def with_gpu_stage(
         self,

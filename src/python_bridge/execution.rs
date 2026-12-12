@@ -32,6 +32,10 @@ use crate::{query_cancel, source_progress};
 /// per scan).
 #[pyclass(name = "ScanHints", module = "chowder._native", frozen)]
 pub(crate) struct ScanHints {
+    #[pyo3(get)]
+    partition: usize,
+    #[pyo3(get)]
+    partition_count: usize,
     /// The projected column names (mechanism #2), or `None` for all columns.
     #[pyo3(get)]
     columns: Option<Vec<String>>,
@@ -63,6 +67,8 @@ impl ScanHints {
         filters: Option<Py<PyAny>>,
     ) -> Self {
         Self {
+            partition: 0,
+            partition_count: 1,
             columns,
             limit,
             budget,
@@ -184,6 +190,7 @@ impl PyScanProgress {
 pub(crate) struct PyGenExec {
     schema: SchemaRef,
     factory: Arc<DeferredPy>,
+    max_partitions: usize,
     col_names: Option<Vec<String>>,
     limit: Option<usize>,
     /// Pushed structural predicates on cheap metadata columns (`col <cmp> literal`), forwarded to the
@@ -208,6 +215,7 @@ impl PyGenExec {
     pub(super) fn new(
         schema: SchemaRef,
         factory: Arc<DeferredPy>,
+        max_partitions: usize,
         col_names: Option<Vec<String>>,
         limit: Option<usize>,
         filters: Arc<Vec<PushdownFilter>>,
@@ -222,6 +230,7 @@ impl PyGenExec {
         Self {
             schema,
             factory,
+            max_partitions,
             col_names,
             limit,
             filters,
@@ -231,6 +240,22 @@ impl PyGenExec {
             stage_probe: None,
             props,
         }
+    }
+
+    pub(crate) fn partitioned(&self, target: usize) -> Option<Self> {
+        let count = target.min(self.max_partitions);
+        if count <= 1 || self.limit.is_some() {
+            return None;
+        }
+        let props = self
+            .props
+            .as_ref()
+            .clone()
+            .with_partitioning(Partitioning::UnknownPartitioning(count));
+        Some(Self {
+            props: Arc::new(props),
+            ..self.clone()
+        })
     }
 
     /// This scan, running on the remote GPU stage `stage` (or none), with its cache probe.
@@ -281,16 +306,20 @@ impl DisplayAs for PyGenExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
         // Surface the pushed structural predicates so `EXPLAIN` proves pushdown happened (a stable,
         // chowder-owned marker for tests — a bare `PyGenExec` means nothing was pushed).
-        if self.filters.is_empty() {
-            write!(f, "PyGenExec")
-        } else {
+        let partitions = self.props.partitioning.partition_count();
+        write!(f, "PyGenExec")?;
+        if partitions > 1 {
+            write!(f, ": partitions={partitions}")?;
+        }
+        if !self.filters.is_empty() {
             let preds: Vec<String> = self
                 .filters
                 .iter()
                 .map(|(name, op, sv)| format!("{name}{op}{sv}"))
                 .collect();
-            write!(f, "PyGenExec: pushdown=[{}]", preds.join(", "))
+            write!(f, ": pushdown=[{}]", preds.join(", "))?;
         }
+        Ok(())
     }
 }
 
@@ -322,7 +351,7 @@ impl ExecutionPlan for PyGenExec {
 
     fn execute(
         &self,
-        _partition: usize,
+        partition: usize,
         ctx: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         let schema = self.schema.clone();
@@ -354,6 +383,8 @@ impl ExecutionPlan for PyGenExec {
                 let hints = Py::new(
                     py,
                     ScanHints {
+                        partition,
+                        partition_count: self.props.partitioning.partition_count(),
                         columns: col_names,
                         limit,
                         budget: budget.as_ref().map(|h| h.clone_ref(py)),

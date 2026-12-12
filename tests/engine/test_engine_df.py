@@ -1728,6 +1728,76 @@ def test_sql_streams_one_shot_scanner_lazily_and_rejects_reuse(use_threads) -> N
             result.to_arrow_table()
 
 
+@pytest.mark.parametrize("delimiter", [",", "|"])
+def test_parallel_buffer_backed_dataset(delimiter) -> None:
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import sys
+        import chowder
+        import pyarrow as pa
+        import pyarrow.csv as csv
+        import pyarrow.dataset as ds
+
+        fmt = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter=sys.argv[1]))
+        fragments = [
+            fmt.make_fragment(pa.py_buffer(f"id\\n{i}\\n".encode())) for i in range(3)
+        ]
+        data = ds.FileSystemDataset(fragments, pa.schema({"id": pa.int64()}), fmt)
+        with chowder.Engine() as engine:
+            engine._register_dataset("buffers", data)
+            query = engine.sql("SELECT sum(id) AS total FROM buffers")
+            assert "PyGenExec: partitions=3" in query.explain()
+            assert query.to_arrow_table().to_pylist() == [{"total": 3}]
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, delimiter],
+        env={**os.environ, "CHOWDER_TARGET_PARTITIONS": "3"},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("union", [False, True])
+def test_fallback_scan_partitions(tmp_path, monkeypatch, union) -> None:
+    import pyarrow.csv as csv
+    import pyarrow.dataset as ds
+
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "3")
+    paths = []
+    for i in range(7):
+        path = tmp_path / f"{i}.csv"
+        path.write_text(f"id|value\n{i}|{i * 2}\n")
+        paths.append(path)
+    fmt = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="|"))
+    data = (
+        ds.dataset([ds.dataset(path, format=fmt) for path in paths])
+        if union
+        else ds.dataset(paths, format=fmt)
+    ).filter(ds.field("id") > 0)
+    with chowder.Engine() as engine:
+        engine._register_dataset("fallback", data)
+        query = engine.sql("SELECT count(*) AS n, sum(value) AS s FROM fallback WHERE id < 6")
+        assert "PyGenExec: partitions=3" in query.explain()
+        for _ in range(2):
+            assert query.to_arrow_table().to_pylist() == [{"n": 5, "s": 30}]
+        assert engine.sql("SELECT count(*) FROM fallback").to_arrow_table()[0][0].as_py() == 6
+        assert "PyGenExec: partitions" not in engine.sql("SELECT * FROM fallback").explain()
+        for predicate in ("", " WHERE id > 1"):
+            limited = engine.sql(f"SELECT id FROM fallback{predicate} LIMIT 1")
+            assert "PyGenExec: partitions" not in limited.explain()
+            assert limited.to_arrow_table().num_rows == 1
+        paths[-1].unlink()
+        with pytest.raises(chowder.SQLExecutionError, match=r"6\.csv"):
+            query.to_arrow_table()
+
+
 @pytest.mark.parametrize("format_name", ["custom-csv", "orc"])
 def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format_name) -> None:
     import pyarrow.csv as csv
@@ -1777,10 +1847,20 @@ def test_file_dataset_fallback_streams_and_short_circuits_limit(tmp_path, format
         assert 0 < sum(batches_pulled) < 100
 
 
-def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path) -> None:
+def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path, monkeypatch) -> None:
     import pyarrow.csv as csv
     import pyarrow.dataset as ds
+    from chowder.engine import _native_scan
 
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "2")
+    scans = []
+    batches = _native_scan._pyarrow_batches
+
+    def observe(scanner):
+        scans.append(scanner)
+        yield from batches(scanner)
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", observe)
     paths = []
     for year in (2023, 2024):
         folder = tmp_path / f"year={year}"
@@ -1799,6 +1879,10 @@ def test_partitioned_file_dataset_fallback_prunes_before_read(tmp_path) -> None:
 
     with chowder.Engine() as engine:
         engine._register_dataset("fallback", dataset)
+        query = engine.sql("SELECT sum(id) FROM fallback WHERE year = 2024")
+        assert "PyGenExec: partitions=2" in query.explain()
+        assert query.to_arrow_table()[0][0].as_py() == 2024
+        assert len(scans) == 1
         result = engine.sql("SELECT id FROM fallback WHERE year = 2024").to_arrow_table()
         assert result.to_pylist() == [{"id": 2024}]
         with pytest.raises(chowder.SQLExecutionError, match="year=2023"):

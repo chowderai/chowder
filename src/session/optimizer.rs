@@ -84,7 +84,14 @@ pub(super) fn build_physical_rules(
         )
         .for_file_scans(),
     );
-    let physical_rules = datafusion::physical_optimizer::optimizer::PhysicalOptimizer::new().rules;
+    let mut physical_rules =
+        datafusion::physical_optimizer::optimizer::PhysicalOptimizer::new().rules;
+    let output_requirements =
+        required_position(&physical_rules, |rule| rule.name(), "OutputRequirements")?;
+    physical_rules.insert(
+        output_requirements,
+        Arc::new(crate::operators::streaming_repartition::PartitionStreamingScans),
+    );
     // Strip streaming scan repartitioning after EnforceDistribution inserts it.
     // Preserve LIMIT short-circuit without disabling in-memory parallelism.
     let strip_streaming_repartition: PhysRule =

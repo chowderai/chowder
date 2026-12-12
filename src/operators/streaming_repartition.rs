@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use datafusion::common::tree_node::{Transformed, TreeNode};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::Result as DFResult;
 use datafusion::config::ConfigOptions;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
@@ -94,6 +94,47 @@ impl PhysicalOptimizerRule for StripStreamingRepartitionRule {
 
     fn name(&self) -> &str {
         "chowder_strip_streaming_repartition"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// Split independent sources before distribution is enforced. A filter may
+/// prevent a LIMIT reaching the provider, so also check the consuming plan.
+#[derive(Debug)]
+pub(crate) struct PartitionStreamingScans;
+
+impl PhysicalOptimizerRule for PartitionStreamingScans {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        // Keep direct consumers demand-driven, including readers abandoned after one batch.
+        if is_streaming_scan(&plan) {
+            return Ok(plan);
+        }
+        let target = config.execution.target_partitions;
+        Ok(plan
+            .transform_down(|node| {
+                if node.is::<GlobalLimitExec>() || node.is::<LocalLimitExec>() {
+                    return Ok(Transformed::new(node, false, TreeNodeRecursion::Jump));
+                }
+                match node
+                    .downcast_ref::<crate::PyGenExec>()
+                    .and_then(|scan| scan.partitioned(target))
+                {
+                    Some(scan) => Ok(Transformed::yes(Arc::new(scan) as Arc<dyn ExecutionPlan>)),
+                    None => Ok(Transformed::no(node)),
+                }
+            })?
+            .data)
+    }
+
+    fn name(&self) -> &str {
+        "chowder_partition_streaming_scans"
     }
 
     fn schema_check(&self) -> bool {

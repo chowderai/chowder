@@ -540,3 +540,39 @@ def test_panic_while_creating_a_table_is_an_ordinary_error():
         with pytest.raises(chowder.SQLPlanningError, match="panicked"):
             engine.sql(f"CREATE TABLE demo AS {select}").to_arrow_table()
         assert engine.sql("SELECT 1 AS x").to_arrow_table().column("x").to_pylist() == [1]
+
+
+def test_partitioned_generator_interrupt_closes_each_stream(monkeypatch):
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "2")
+    entered = [threading.Event(), threading.Event()]
+    closed = [threading.Event(), threading.Event()]
+    release = threading.Event()
+    batch = pa.record_batch([pa.array([1])], names=["id"])
+
+    def factory(hints):
+        assert hints.partition_count == 2
+        try:
+            yield batch
+            entered[hints.partition].set()
+            assert release.wait(10)
+            yield batch
+        finally:
+            closed[hints.partition].set()
+
+    with chowder.Engine() as engine, ThreadPoolExecutor(max_workers=1) as pool:
+        engine._session.register_table(
+            "src", PyGenProvider(batch.schema, factory, max_partitions=2)
+        )
+        task = pool.submit(lambda: engine.sql("SELECT sum(id) FROM src").to_arrow_table())
+        try:
+            assert all(event.wait(5) for event in entered)
+            engine.interrupt()
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=3)
+        finally:
+            release.set()
+        deadline = time.monotonic() + 3
+        while not all(event.is_set() for event in closed) and time.monotonic() < deadline:
+            engine.sql("SELECT 1").to_arrow_table()
+            time.sleep(0.01)
+        assert all(event.is_set() for event in closed)
