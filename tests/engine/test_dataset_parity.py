@@ -121,6 +121,9 @@ def test_manual_row_group_selection(tmp_path, groups):
     fragment = fmt.make_fragment(str(path), filesystem=local, row_groups=groups)
     parts = ds.FileSystemDataset([fragment], pa.schema({"x": pa.int64()}), fmt, local)
     with chowder.Engine() as engine:
+        assert engine.sql("SELECT count(*) FROM parts").to_arrow_table()[0][0].as_py() == 2 * len(
+            groups
+        )
         assert engine.sql("SELECT * FROM parts").to_arrow_table().equals(parts.to_table())
 
 
