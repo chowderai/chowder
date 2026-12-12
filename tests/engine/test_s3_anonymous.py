@@ -442,8 +442,6 @@ def test_versioned_public_objects_keep_current_object_permissions(
 def test_signed_parquet_reads_need_only_current_object_permission(
     versioned_s3_peer, monkeypatch, query, expected
 ):
-    """A caller allowed ``s3:GetObject`` but not ``s3:GetObjectVersion`` reads the current
-    object of a versioned bucket. Reads are validated by ETag, not by version ID."""
     versioned_s3_peer.signed_version_reads = False
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ACCESS")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRET")

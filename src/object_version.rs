@@ -105,8 +105,7 @@ enum SourceReads {
     Azure,
     /// Use strong ETags for anonymous current-object discovery.
     CurrentObject,
-    /// Upstream helpers without base GetOptions inherit these listed identities. Reads of any
-    /// other object are refused.
+    /// Reject unlisted paths and apply the listed validators to each read.
     Pinned(HashMap<Path, ObjectMeta>),
 }
 
@@ -171,8 +170,6 @@ pub(crate) fn version_pinned_store(
     version_pinned_objects(inner, [meta])
 }
 
-/// Like [`version_pinned_store`], for several listed objects: each read is pinned to the
-/// identity its object was listed with.
 pub(crate) fn version_pinned_objects(
     inner: Arc<dyn ObjectStore>,
     metas: impl IntoIterator<Item = ObjectMeta>,

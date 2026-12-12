@@ -98,7 +98,6 @@ pub(super) struct SourceBuilder {
     /// The session's `RuntimeEnv` (its object-store registry), so `read_json`'s inference state
     /// reads through the same stores a scan would.
     pub(super) runtime_env: Arc<RuntimeEnv>,
-    /// Parquet schemas this engine already inferred, reused while their files are unchanged.
     pub(super) parquet_schemas: Arc<crate::tabular_source::ParquetSchemaMemo>,
 }
 
@@ -241,7 +240,7 @@ fn build_native_listing_table(
         .build();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let cancellation = crate::query_cancel::current();
-    // Carry this execution's bindings onto the independent inference runtime.
+    // The inference runtime does not inherit the caller's thread-local execution.
     let state = match &cancellation {
         Some(query) => super::prepare_query_state(state, query),
         None => state,
@@ -310,7 +309,6 @@ async fn infer_native_tabular_table(
             return Ok(None);
         }
         let schema = match options.format.downcast_ref::<ParquetFormat>() {
-            // Through the footer cache that statistics and scans use, so each footer is read once.
             Some(parquet) => {
                 crate::tabular_source::infer_parquet_schema(
                     state,
@@ -1447,8 +1445,7 @@ mod tabular_directory_metadata_tests {
         }
 
         for kind in ["csv", "json", "parquet"] {
-            // Projected scans must start without a statistics pass over all 20k
-            // objects, even when statistics collection is enabled.
+            // Planning this projection must not issue per-file requests.
             let ctx = SessionContext::new();
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let files = (0..20_000)
@@ -1588,8 +1585,7 @@ mod tabular_parquet_statistics_tests {
     use super::{native_file_format, parse_native_listing_url, TabularSource};
     use crate::tabular_source::TabularTable;
 
-    /// A valid Parquet file with row groups `[1, 1]` and `[2, NULL]`, where only the first row
-    /// group carries column statistics. Writers may omit them for any column chunk.
+    /// Only the first row group has statistics, making the column look constant.
     fn partially_described_file(path: &std::path::Path) {
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
         let properties = WriterProperties::builder()
@@ -1641,7 +1637,6 @@ mod tabular_parquet_statistics_tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    /// Each query's values, row by row and column by column.
     async fn answers(collect_statistics: bool, path: &std::path::Path) -> Vec<Vec<Option<i64>>> {
         let ctx = SessionContext::new_with_config(
             SessionConfig::new().with_collect_statistics(collect_statistics),
@@ -1683,9 +1678,6 @@ mod tabular_parquet_statistics_tests {
         out
     }
 
-    /// Statistics are a shortcut: a scan with them returns the same rows and aggregates as one
-    /// without. Summarizing these footers as DataFusion does treats the second row group as
-    /// holding no values, so `SELECT v` returned four 1s, `count(v)` 4 and `max(v)` 1.
     #[tokio::test]
     async fn incomplete_row_group_statistics_do_not_change_results() {
         let dir =
