@@ -64,7 +64,6 @@ pub(crate) struct TabularTable {
     schema: SchemaRef,
     source: TabularSource,
     format: Arc<dyn FileFormat>,
-    target_partitions: usize,
     discovery_context: String,
 }
 
@@ -73,14 +72,12 @@ impl TabularTable {
         schema: SchemaRef,
         source: TabularSource,
         format: Arc<dyn FileFormat>,
-        target_partitions: usize,
         discovery_context: String,
     ) -> Self {
         Self {
             schema,
             source,
             format,
-            target_partitions,
             discovery_context,
         }
     }
@@ -203,7 +200,14 @@ impl TableProvider for TabularTable {
             .cloned()
             .map(PartitionedFile::from)
             .collect();
-        let groups = FileGroup::new(files).split_files(self.target_partitions);
+        // Use the executing session, not the defaults of the schema inference
+        // session. Keep a pushed LIMIT on one reader to avoid speculative I/O.
+        let partitions = if limit.is_some() {
+            1
+        } else {
+            state.config_options().execution.target_partitions
+        };
+        let groups = FileGroup::new(files).split_files(partitions.min(selected));
         let statistics = Statistics::new_unknown(&self.schema).with_num_rows(rows);
         let source = self
             .format

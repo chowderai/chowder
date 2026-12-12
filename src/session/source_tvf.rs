@@ -335,7 +335,6 @@ async fn infer_native_tabular_table(
             schema,
             source,
             options.format,
-            options.target_partitions,
             discovery_context,
         ))));
     }
@@ -1116,7 +1115,6 @@ mod tabular_directory_metadata_tests {
                 Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)])),
                 source,
                 native_file_format("csv").unwrap(),
-                1,
                 "parts".into(),
             )),
         )
@@ -1403,7 +1401,6 @@ mod tabular_directory_metadata_tests {
                     schema.clone(),
                     source,
                     native_file_format(kind).unwrap(),
-                    4,
                     format!("read_{kind}('memory://bucket/folder/')"),
                 )),
             )
@@ -1581,7 +1578,7 @@ mod tabular_parquet_statistics_tests {
             .infer_schema(&ctx.state(), &store, &files)
             .await
             .unwrap();
-        let table = TabularTable::new(schema, source, format, 4, "read_parquet".into());
+        let table = TabularTable::new(schema, source, format, "read_parquet".into());
         ctx.register_table("t", Arc::new(table)).unwrap();
         let mut out = Vec::new();
         for sql in [
