@@ -198,3 +198,66 @@ def test_filtered_limit_opens_only_needed_csv_files(target):
         assert opened == []
         assert query.to_arrow_table().to_pylist() == [{"x": target}]
         assert opened == list(range(target + 1))
+
+
+def test_parallel_files_share_scanners_without_losing_duplicates(tmp_path, monkeypatch):
+    from chowder.engine import _native_scan
+
+    monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "4")
+    path = tmp_path / "repeat.parquet"
+    pq.write_table(pa.table({"x": [1, 2]}), path)
+    data = ds.dataset([str(path)] * 133)
+    assert data.to_table().num_rows == 266
+    scans = []
+    original = _native_scan._pyarrow_batches
+
+    def record(scanner):
+        scans.append(1)
+        yield from original(scanner)
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", record)
+    with chowder.Engine() as engine:
+        engine._register_dataset("src", data)
+        with engine.sql("SELECT sum(x) FROM src") as query:
+            assert query.to_arrow_table()[0][0].as_py() == 133 * 3
+            assert 4 < len(scans) < 133
+            pq.write_table(pa.table({"x": [3, 4, 5]}), path, row_group_size=1)
+            assert query.to_arrow_table()[0][0].as_py() == 133 * 12
+
+
+def test_parallel_csv_paused_after_one_batch(monkeypatch):
+    import io
+    import threading
+    from types import SimpleNamespace
+
+    from chowder import _native
+    from chowder.engine import _native_scan
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    ahead = threading.Event()
+    payload = b"x\n" + b"1\n" * 50000
+
+    class Store(MemoryFileSystem):
+        def isfile(self, path):
+            return True
+
+        def open(self, path, *args, **kwargs):
+            if path.strip("/") != "0.csv":
+                ahead.set()
+            return io.BytesIO(payload)
+
+    store = fs.PyFileSystem(fs.FSSpecHandler(Store(skip_instance_cache=True)))
+    fmt = ds.CsvFileFormat(read_options=csv.ReadOptions(block_size=16384))
+    parts = [
+        fmt.make_fragment(f"{i}.csv", filesystem=store, file_size=len(payload)) for i in range(32)
+    ]
+    data = ds.FileSystemDataset(parts, pa.schema({"x": pa.int64()}), fmt, store)
+    # Pause one partition without depending on the executor's scheduling.
+    monkeypatch.setattr(_native, "PyGenProvider", lambda schema, scan, **kw: scan)
+    scan = _native_scan._pyarrow_dataset_provider(data)
+    batches = scan(SimpleNamespace(columns=["x"], filters=[], partition=0, partition_count=4))
+    try:
+        assert next(batches).num_rows > 0
+        assert not ahead.wait(0.15)
+    finally:
+        batches.close()
