@@ -171,6 +171,14 @@ evaluates the remaining SQL. For Parquet, reopening fragments on each run can
 cost extra metadata requests on object storage. Use `read_parquet` for native
 SQL file discovery, versioned footer reuse and SQL predicate pruning.
 
+Saved queries over discovered Parquet datasets reopen the selected files on
+each execution. For manually assembled fragments and `replace_schema()`,
+Chowder preserves the selection Arrow exposes at first use. An unread whole
+file can grow on replay. If a prior read has populated row-group IDs, Arrow
+cannot distinguish them from an explicit subset. Those IDs stay fixed, even
+when the file gains groups. Pass a fresh dataset to select all groups again.
+An explicit empty selection stays empty.
+
 SQL reads a PyArrow `Scanner` lazily with the caller's filter and projection. A
 dataset-backed scanner can run again. Create a fresh `Scanner.from_batches` for
 each scan of a one-shot source.
