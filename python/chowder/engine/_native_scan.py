@@ -225,6 +225,20 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         batch_size = 32_768
         for chunk in batched(fragments, width):
             raise_if_cancelled()
+            # Only freshly discovered whole files have a footer count that
+            # describes the selection. Manual row groups stay on the scanner.
+            if refresh and predicate is None and hints.columns == [] and hints.limit is None:
+                rows = 0
+                for part in chunk:
+                    raise_if_cancelled()
+                    rows += part.metadata.num_rows
+                for start in range(0, rows, batch_size):
+                    raise_if_cancelled()
+                    size = min(batch_size, rows - start)
+                    empty = pa.Array.from_buffers(pa.struct([]), size, [None])
+                    yield pa.RecordBatch.from_struct_array(empty)
+                continue
+
             scan_filter = predicate
             if is_file:
                 if check_schema and predicate is not None:
@@ -250,17 +264,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 batch_readahead=0,
                 batch_size=batch_size,
             )
-            # Empty projections need cardinality, even outside COUNT(*).
-            # Let Arrow read fresh Parquet footers for one group at a time.
-            if refresh and predicate is None and hints.columns == [] and hints.limit is None:
-                rows = scanner.count_rows()
-                for start in range(0, rows, batch_size):
-                    raise_if_cancelled()
-                    size = min(batch_size, rows - start)
-                    empty = pa.Array.from_buffers(pa.struct([]), size, [None])
-                    yield pa.RecordBatch.from_struct_array(empty)
-            else:
-                yield from _pyarrow_batches(scanner)
+            yield from _pyarrow_batches(scanner)
 
     return PyGenProvider(
         dataset.schema, scan, pushdown_cols=list(columns), max_partitions=max(1, min(4, len(parts)))
