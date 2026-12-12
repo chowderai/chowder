@@ -164,6 +164,32 @@ Supported remote data sources include:
 
 See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
+When you query a PyArrow file dataset, PyArrow reads the selected fragments
+with your schema, filesystem and format options. Chowder requests the columns
+needed by the query and forwards supported partition filters. DataFusion
+evaluates the remaining SQL.
+
+**Keep files stable while using a PyArrow dataset or scanner.** Arrow can
+retain file metadata and row-group selections across reads. After any file
+or partition change, construct a new dataset (including any union children
+or metadata manifest) and issue a new SQL query. Reusing an old dataset or
+saved relation after replacement can return stale or incomplete results.
+Chowder cannot reliably detect these changes.
+
+For example, refresh a Python input after publishing a new generation of files.
+
+```python
+import pyarrow.dataset as ds
+
+parts = ds.dataset("reports", format="parquet")
+with engine.sql("SELECT sum(amount) FROM parts") as result:
+    total = result.to_arrow_table()
+```
+
+For queries that need fresh file discovery on each execution, use native
+SQL readers such as `read_parquet`. They support version-aware footer reuse
+and predicate pruning.
+
 SQL reads a PyArrow `Scanner` lazily with the caller's filter and projection. A
 dataset-backed scanner can run again. Create a fresh `Scanner.from_batches` for
 each scan of a one-shot source.
