@@ -11,6 +11,7 @@ use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::Result as DFResult;
 use datafusion::config::ConfigOptions;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::aggregates::AggregateExec;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::coop::CooperativeExec;
 use datafusion::physical_plan::filter::FilterExec;
@@ -112,23 +113,35 @@ impl PhysicalOptimizerRule for PartitionStreamingScans {
         plan: Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        // Keep direct consumers demand-driven, including readers abandoned after one batch.
-        if is_streaming_scan(&plan) {
-            return Ok(plan);
-        }
+        // Require positive evidence of exhaustive demand on a single unary
+        // path. Never speculate below a window, union, limit or unknown node.
         let target = config.execution.target_partitions;
+        let mut exhaustive = false;
         Ok(plan
             .transform_down(|node| {
-                if node.is::<GlobalLimitExec>() || node.is::<LocalLimitExec>() {
-                    return Ok(Transformed::new(node, false, TreeNodeRecursion::Jump));
+                if node.fetch().is_none() {
+                    if let Some(aggregate) = node.downcast_ref::<AggregateExec>() {
+                        if aggregate.group_expr().is_empty() && aggregate.limit_options().is_none()
+                        {
+                            exhaustive = true;
+                            return Ok(Transformed::no(node));
+                        }
+                    } else if node.is::<ProjectionExec>()
+                        || node.is::<FilterExec>()
+                        || node.is::<CooperativeExec>()
+                        || node.is::<CoalescePartitionsExec>()
+                    {
+                        return Ok(Transformed::no(node));
+                    } else if exhaustive {
+                        if let Some(scan) = node
+                            .downcast_ref::<crate::PyGenExec>()
+                            .and_then(|scan| scan.partitioned(target))
+                        {
+                            return Ok(Transformed::yes(Arc::new(scan) as Arc<dyn ExecutionPlan>));
+                        }
+                    }
                 }
-                match node
-                    .downcast_ref::<crate::PyGenExec>()
-                    .and_then(|scan| scan.partitioned(target))
-                {
-                    Some(scan) => Ok(Transformed::yes(Arc::new(scan) as Arc<dyn ExecutionPlan>)),
-                    None => Ok(Transformed::no(node)),
-                }
+                Ok(Transformed::new(node, false, TreeNodeRecursion::Jump))
             })?
             .data)
     }

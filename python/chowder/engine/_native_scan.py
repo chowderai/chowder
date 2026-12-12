@@ -181,7 +181,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 continue
             condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
             predicate = condition if predicate is None else predicate & condition
-        if hints.partition_count == 1:
+        if not parts or (hints.partition_count == 1 and type(dataset) is ds.UnionDataset):
             readahead = (
                 {"fragment_readahead": 1, "batch_readahead": 0}
                 if hints.limit is not None and parts
