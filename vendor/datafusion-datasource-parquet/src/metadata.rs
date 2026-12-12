@@ -516,6 +516,11 @@ fn min_max_aggregate_data_type(input_type: &DataType) -> &DataType {
     }
 }
 
+// CHOWDER PATCH: Parquet excludes signed NaNs from bounds and cannot prove their absence.
+pub(crate) fn usable_bounds(data_type: &DataType) -> bool {
+    !min_max_aggregate_data_type(data_type).is_floating()
+}
+
 fn create_max_min_accs(
     schema: &Schema,
 ) -> (Vec<Option<MaxAccumulator>>, Vec<Option<MinAccumulator>>) {
@@ -598,15 +603,18 @@ fn summarize_column_statistics(
     stats_converter: &StatisticsConverter,
     row_groups_metadata: &[RowGroupMetaData],
 ) -> Result<()> {
-    let max_values = stats_converter.row_group_maxes(row_groups_metadata)?;
-    let min_values = stats_converter.row_group_mins(row_groups_metadata)?;
+    if !usable_bounds(stats_converter.arrow_field().data_type())
+        || !usable_bounds(logical_file_schema.field(logical_schema_index).data_type())
+    {
+        accumulators.max_accs[logical_schema_index] = None;
+        accumulators.min_accs[logical_schema_index] = None;
+    }
     let null_counts = stats_converter.row_group_null_counts(row_groups_metadata)?;
-    let is_max_value_exact_stat =
-        stats_converter.row_group_is_max_value_exact(row_groups_metadata)?;
-    let is_min_value_exact_stat =
-        stats_converter.row_group_is_min_value_exact(row_groups_metadata)?;
 
     if let Some(max_acc) = &mut accumulators.max_accs[logical_schema_index] {
+        let max_values = stats_converter.row_group_maxes(row_groups_metadata)?;
+        let is_max_value_exact_stat =
+            stats_converter.row_group_is_max_value_exact(row_groups_metadata)?;
         max_acc.update_batch(&[Arc::clone(&max_values)])?;
 
         // handle the common special case when all row groups have exact statistics
@@ -624,6 +632,9 @@ fn summarize_column_statistics(
     }
 
     if let Some(min_acc) = &mut accumulators.min_accs[logical_schema_index] {
+        let min_values = stats_converter.row_group_mins(row_groups_metadata)?;
+        let is_min_value_exact_stat =
+            stats_converter.row_group_is_min_value_exact(row_groups_metadata)?;
         min_acc.update_batch(&[Arc::clone(&min_values)])?;
 
         // handle the common special case when all row groups have exact statistics

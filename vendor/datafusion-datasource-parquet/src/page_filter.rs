@@ -551,8 +551,12 @@ impl<'a> PagesPruningStatistics<'a> {
         Some(vec)
     }
 }
+// CHOWDER PATCH: Withhold incomplete float bounds.
 impl PruningStatistics for PagesPruningStatistics<'_> {
     fn min_values(&self, _column: &datafusion_common::Column) -> Option<ArrayRef> {
+        if !crate::metadata::usable_bounds(self.converter.arrow_field().data_type()) {
+            return None;
+        }
         match self.converter.data_page_mins(
             self.column_index,
             self.offset_index,
@@ -567,6 +571,9 @@ impl PruningStatistics for PagesPruningStatistics<'_> {
     }
 
     fn max_values(&self, _column: &datafusion_common::Column) -> Option<ArrayRef> {
+        if !crate::metadata::usable_bounds(self.converter.arrow_field().data_type()) {
+            return None;
+        }
         match self.converter.data_page_maxes(
             self.column_index,
             self.offset_index,

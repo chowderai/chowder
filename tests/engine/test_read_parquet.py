@@ -313,6 +313,17 @@ def test_external_parquet_float_extrema_match_row_scan(tmp_path: Path, dtype, si
     assert all(math.isnan(row[nan]) and math.copysign(1.0, row[nan]) == sign for row in results)
 
 
+def test_parquet_nan_keeps_integer_and_null_pruning(tmp_path: Path) -> None:
+    path = tmp_path / "values.parquet"
+    table = pa.table({"i": range(6), "v": [math.nan, 1.5, None, None, 1.5, math.nan]})
+    _write(path, table, row_group_size=2)
+    query = f"SELECT i FROM read_parquet('{path}') WHERE i >= 2 AND v > 10"
+    with chowder.Engine() as engine:
+        assert engine.sql(query).to_arrow_table().column("i").to_pylist() == [5]
+        plan = engine.sql(f"EXPLAIN ANALYZE {query}").to_arrow_table()
+    assert "row_groups_pruned_statistics=3 total → 1 matched" in plan.column("plan")[0].as_py()
+
+
 def test_external_parquet_integer_extrema_and_count_still_use_footer(tmp_path: Path) -> None:
     path = tmp_path / "values.parquet"
     _write(path, pa.table({"f": [math.nan, 1.0, 2.0], "i": [3, None, 2]}))

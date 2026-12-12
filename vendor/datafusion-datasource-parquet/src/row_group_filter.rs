@@ -480,17 +480,20 @@ impl<'a> RowGroupPruningStatistics<'a> {
     }
 }
 
+// CHOWDER PATCH: Withhold incomplete float bounds.
 impl PruningStatistics for RowGroupPruningStatistics<'_> {
     fn min_values(&self, column: &Column) -> Option<ArrayRef> {
         self.statistics_converter(column)
-            .and_then(|c| Ok(c.row_group_mins(self.metadata_iter())?))
             .ok()
+            .filter(|c| crate::metadata::usable_bounds(c.arrow_field().data_type()))
+            .and_then(|c| c.row_group_mins(self.metadata_iter()).ok())
     }
 
     fn max_values(&self, column: &Column) -> Option<ArrayRef> {
         self.statistics_converter(column)
-            .and_then(|c| Ok(c.row_group_maxes(self.metadata_iter())?))
             .ok()
+            .filter(|c| crate::metadata::usable_bounds(c.arrow_field().data_type()))
+            .and_then(|c| c.row_group_maxes(self.metadata_iter()).ok())
     }
 
     fn num_containers(&self) -> usize {
