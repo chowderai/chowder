@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import operator
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import copy
 from functools import cache
 from itertools import batched
@@ -126,11 +126,26 @@ def _pyarrow_batches(scanner: Any, columns: list[str] | None = None) -> Iterator
 
 def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     """Scan the selected fragments with the original schema, filesystem and filter."""
+    from chowder._native import PyGenProvider
+
+    batches, columns, partitions = _dataset_scan(dataset)
+
+    def scan(hints: ScanHints) -> Iterator[Any]:
+        return batches(hints, hints.partition, hints.partition_count)
+
+    return PyGenProvider(
+        dataset.schema, scan, pushdown_cols=columns, max_partitions=min(4, max(1, partitions))
+    )
+
+
+def _dataset_scan(
+    dataset: Any,
+) -> tuple[Callable[[ScanHints, int, int], Iterator[Any]], list[str], int]:
+    """Build a replayable batch factory, supported filter columns and partition bound."""
     import pyarrow as pa
     import pyarrow.dataset as ds
 
     from chowder._cancel import raise_if_cancelled
-    from chowder._native import PyGenProvider
 
     options = getattr(dataset, "_scan_options", None)
     parts: list[Any] = []
@@ -140,7 +155,22 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         if type(dataset) is ds.FileSystemDataset and hasattr(dataset, "_get_fragments"):
             parts = list(dataset._get_fragments(None))
         elif type(dataset) is ds.UnionDataset:
-            parts = dataset.children
+            children = dataset.children
+            if children and all(child.schema.equals(dataset.schema) for child in children):
+                # Arrow has unified the schemas. Apply the union filter once to
+                # each child, and partition children only at this level.
+                if dataset_filter is not None:
+                    children = [child.filter(dataset_filter) for child in children]
+                if len(children) == 1:
+                    return _dataset_scan(children[0])
+                scans = [_dataset_scan(child)[0] for child in children]
+
+                def union(hints: ScanHints, partition: int, count: int) -> Iterator[Any]:
+                    for child_scan in scans[partition::count]:
+                        raise_if_cancelled()
+                        yield from child_scan(hints, 0, 1)
+
+                return union, [], len(scans)
 
     # Scanning a Parquet fragment populates its row-group selection. Reusing it
     # after file replacement can silently drop new groups, even with cache_metadata=False.
@@ -190,7 +220,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             fragments, dataset.schema, dataset.format, root_partition=dataset.partition_expression
         )
 
-    def scan(hints: ScanHints) -> Iterator[Any]:
+    def scan(hints: ScanHints, partition: int, count: int) -> Iterator[Any]:
         predicate = None
         for name, op, value in hints.filters or ():
             dtype, expected = columns[name]
@@ -202,26 +232,18 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 continue
             condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
             predicate = condition if predicate is None else predicate & condition
-        # A residual SQL predicate can hide LIMIT from the provider. For known
-        # file fragments, use the same one-fragment scanner even with one
-        # partition. Keep opaque datasets and serial unions on the caller's scan.
-        if not parts or (hints.partition_count == 1 and type(dataset) is ds.UnionDataset):
-            readahead = (
-                {"fragment_readahead": 1, "batch_readahead": 0}
-                if hints.limit is not None and parts
-                else {}
-            )
-            scanner = dataset.scanner(columns=hints.columns, filter=predicate, **readahead)
+        if not parts:
+            scanner = dataset.scanner(columns=hints.columns, filter=predicate)
             yield from _pyarrow_batches(scanner)
             return
 
         if dataset_filter is not None:
             predicate = dataset_filter if predicate is None else dataset_filter & predicate
-        group = parts[hints.partition :: hints.partition_count]
+        group = parts[partition::count]
         # Partition pruning must happen before opening any fragment. A data
         # predicate cannot be used here because Arrow can cast columns on read.
         fragments = iter(group)
-        if type(dataset) is ds.FileSystemDataset and predicate is not None and not check_schema:
+        if predicate is not None and not check_schema:
             if parquet and not refresh:
                 # Keep the original identity for the saved selection.
                 fragments = (
@@ -245,8 +267,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
 
         # Direct streams and LIMIT stay serial. Amortize scanner setup only
         # for parallel file scans without per-fragment filter decisions.
-        is_file = type(dataset) is ds.FileSystemDataset
-        width = 32 if is_file and hints.partition_count > 1 and predicate is None else 1
+        width = 32 if count > 1 and predicate is None else 1
         batch_size = 32_768
         for chunk in batched(fragments, width):
             raise_if_cancelled()
@@ -265,20 +286,17 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 continue
 
             scan_filter = predicate
-            if is_file:
-                if check_schema and predicate is not None:
-                    fragment = chunk[0]
-                    compatible = fragment.physical_schema.equals(dataset.schema)
-                    raise_if_cancelled()
-                    if not compatible:
-                        scan_filter = None
-                    elif fragment.subset(filter=predicate).num_row_groups == 0:
-                        # Arrow already has the footer. Avoid starting a scanner
-                        # when its statistics rule out every row group.
-                        continue
-                subset = files(list(chunk))
-            else:
-                subset = chunk[0]
+            if check_schema and predicate is not None:
+                fragment = chunk[0]
+                compatible = fragment.physical_schema.equals(dataset.schema)
+                raise_if_cancelled()
+                if not compatible:
+                    scan_filter = None
+                elif fragment.subset(filter=predicate).num_row_groups == 0:
+                    # Arrow already has the footer. Avoid starting a scanner
+                    # when its statistics rule out every row group.
+                    continue
+            subset = files(list(chunk))
             scanner = subset.scanner(
                 columns=hints.columns,
                 filter=scan_filter,
@@ -291,9 +309,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             )
             yield from _pyarrow_batches(scanner)
 
-    return PyGenProvider(
-        dataset.schema, scan, pushdown_cols=list(columns), max_partitions=max(1, min(4, len(parts)))
-    )
+    return scan, list(columns), len(parts)
 
 
 def _pyarrow_scanner_provider(name: str, scanner: Any) -> PyGenProvider:
