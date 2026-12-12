@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -18,11 +18,57 @@ use datafusion::physical_plan::{
 use pyo3::exceptions::{PyStopIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3_arrow::PyRecordBatch;
+use tokio_util::sync::CancellationToken;
 
 use super::cancellation::{with_python_query_cancel, PythonQueryCancel};
 use super::finalization::DeferredPy;
 use super::pushdown::{pushdown_filters_to_py, PushdownFilter};
+use crate::query_cancel::ExecutionResource;
 use crate::{query_cancel, source_progress};
+
+/// A suspended iterator belongs to the query, even while DataFusion still
+/// owns its stream. A poll temporarily takes it out, never holding the lock
+/// across Python. Retirement closes admission without waiting for blocked I/O.
+#[derive(Default)]
+struct SourceIterator {
+    idle: Mutex<Option<DeferredPy>>,
+    retired: CancellationToken,
+}
+
+impl SourceIterator {
+    fn park(&self, py: Python<'_>, mut iterator: DeferredPy) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.retired.is_cancelled() {
+            *idle = Some(iterator);
+            return;
+        }
+        // The consumer may already have flushed deferred references. This
+        // poll just returned, so it is safe to close on the attached worker.
+        drop(idle);
+        if let Err(err) = iterator.finalize(py) {
+            err.write_unraisable(py, None);
+        }
+    }
+}
+
+impl ExecutionResource for SourceIterator {
+    fn stop(&self) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        // Dropping DeferredPy only enqueues it for the attached drain exit.
+        drop(idle.take());
+        self.retired.cancel();
+    }
+
+    fn retired(&self) -> CancellationToken {
+        self.retired.clone()
+    }
+}
+
+impl Drop for SourceIterator {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 /// The per-scan hints handed to a producer factory as ONE object — so a NEW hint is a new field
 /// here, never a change to the factory's arity. A producer that ignores a hint is untouched when the
@@ -374,117 +420,120 @@ impl ExecutionPlan for PyGenExec {
         // Pass one ScanHints object carrying projection, LIMIT, dynamic budget, structural
         // filters and optional progress binding. Producers may bound their work; the
         // executor still enforces LIMIT and FilterExec rechecks inexact predicates.
-        let (generator, python_cancel): (Py<PyAny>, Option<PythonQueryCancel>) =
-            Python::attach(|py| -> PyResult<_> {
-                let python_cancel = cancellation
-                    .as_ref()
-                    .map(|cancellation| PythonQueryCancel::new(py, cancellation.clone()))
-                    .transpose()?;
-                let hints = Py::new(
-                    py,
-                    ScanHints {
-                        partition,
-                        partition_count: self.props.partitioning.partition_count(),
-                        columns: col_names,
-                        limit,
-                        budget: budget.as_ref().map(|h| h.clone_ref(py)),
-                        filters: if filters.is_empty() {
-                            None
-                        } else {
-                            Some(pushdown_filters_to_py(py, &filters)?)
-                        },
-                        progress: progress
-                            .as_ref()
-                            .map(|run| {
-                                Py::new(
-                                    py,
-                                    PyScanProgress {
-                                        run: run.run().clone(),
-                                    },
-                                )
-                            })
-                            .transpose()?,
-                    },
-                )?;
-                let gen = with_python_query_cancel(py, python_cancel.as_ref(), || {
-                    factory.bind(py).call1((hints,))
-                })?;
-                Ok((gen.unbind(), python_cancel))
-            })
-            .map_err(|e| {
-                Python::attach(|py| {
-                    if let Some(cause) = query_cancel::PythonCancellation::from_pyerr(py, &e) {
-                        exec_datafusion_err!("{}", cause.marker())
+        let source = Arc::new(SourceIterator::default());
+        if let Some(query) = &cancellation {
+            query.register_resource(source.clone());
+        }
+        let python_cancel: Option<PythonQueryCancel> = Python::attach(|py| -> PyResult<_> {
+            if source.retired.is_cancelled() {
+                return Ok(None);
+            }
+            let python_cancel = cancellation
+                .as_ref()
+                .map(|cancellation| PythonQueryCancel::new(py, cancellation.clone()))
+                .transpose()?;
+            let hints = Py::new(
+                py,
+                ScanHints {
+                    partition,
+                    partition_count: self.props.partitioning.partition_count(),
+                    columns: col_names,
+                    limit,
+                    budget: budget.as_ref().map(|h| h.clone_ref(py)),
+                    filters: if filters.is_empty() {
+                        None
                     } else {
-                        exec_datafusion_err!("chowder native factory failed: {e}")
-                    }
-                })
+                        Some(pushdown_filters_to_py(py, &filters)?)
+                    },
+                    progress: progress
+                        .as_ref()
+                        .map(|run| {
+                            Py::new(
+                                py,
+                                PyScanProgress {
+                                    run: run.run().clone(),
+                                },
+                            )
+                        })
+                        .transpose()?,
+                },
+            )?;
+            let gen = with_python_query_cancel(py, python_cancel.as_ref(), || {
+                factory.bind(py).call1((hints,))
             })?;
+            source.park(py, DeferredPy::close_if_present(gen.unbind()));
+            Ok(python_cancel)
+        })
+        .map_err(|e| {
+            Python::attach(|py| {
+                if let Some(cause) = query_cancel::PythonCancellation::from_pyerr(py, &e) {
+                    exec_datafusion_err!("{}", cause.marker())
+                } else {
+                    exec_datafusion_err!("chowder native factory failed: {e}")
+                }
+            })
+        })?;
 
-        // Lazy unfold: pull one batch per poll. On EVERY way out — LIMIT short-circuit, producer
-        // exhaustion, producer error, or an abandoned reader — the `DeferredPy` is dropped, which
-        // DEFERS the generator's close to the graveyard (reclaimed at a safe point: drain exit / the
-        // next `sql()` head). `gen_close` is therefore NEVER run mid-poll or mid-GC — only at those
-        // safe points. (The producer's own `finally` still runs at natural exhaustion, so a fully
-        // drained scan's cleanup is prompt; the deferral only delays the close of a *suspended*
-        // generator — a LIMIT short-circuit or an abandoned reader.) See PYTHON_GRAVEYARD.
         let stream = futures::stream::unfold(
-            (
-                Some(DeferredPy::close_if_present(generator)),
-                0usize,
-                python_cancel,
-            ),
-            move |(maybe_gen, emitted, python_cancel)| {
+            (source, 0usize, python_cancel),
+            move |(source, emitted, python_cancel)| {
                 let progress = progress.clone();
                 async move {
-                    let gen = maybe_gen?;
                     if let Some(l) = limit {
                         if emitted >= l {
                             return None;
                         }
                     }
                     let result: Option<Result<RecordBatch>> = Python::attach(|py| {
+                        let gen = source
+                            .idle
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()?;
                         let g = gen.bind(py);
-                        match with_python_query_cancel(py, python_cancel.as_ref(), || {
-                            g.call_method0("__next__")
-                        }) {
-                            // `extract` does an Arrow C-Data import that can PANIC (not
-                            // Err) on an under-aligned buffer; this poll runs inside the
-                            // C-stream FFI callback (not unwind-guarded), so an escaping
-                            // panic would abort the interpreter — contain it as an error.
-                            Ok(obj) => {
-                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    obj.extract::<PyRecordBatch>()
-                                })) {
-                                    Ok(Ok(rb)) => Some(Ok(rb.into_inner())),
-                                    Ok(Err(e)) => {
-                                        Some(Err(exec_datafusion_err!("batch convert: {e}")))
+                        let result =
+                            match with_python_query_cancel(py, python_cancel.as_ref(), || {
+                                g.call_method0("__next__")
+                            }) {
+                                // `extract` does an Arrow C-Data import that can PANIC (not
+                                // Err) on an under-aligned buffer; this poll runs inside the
+                                // C-stream FFI callback (not unwind-guarded), so an escaping
+                                // panic would abort the interpreter — contain it as an error.
+                                Ok(obj) => {
+                                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                                        || obj.extract::<PyRecordBatch>(),
+                                    )) {
+                                        Ok(Ok(rb)) => Some(Ok(rb.into_inner())),
+                                        Ok(Err(e)) => {
+                                            Some(Err(exec_datafusion_err!("batch convert: {e}")))
+                                        }
+                                        Err(_) => Some(Err(exec_datafusion_err!(
+                                            "batch convert panicked (misaligned Arrow buffer?)"
+                                        ))),
                                     }
-                                    Err(_) => Some(Err(exec_datafusion_err!(
-                                        "batch convert panicked (misaligned Arrow buffer?)"
-                                    ))),
                                 }
-                            }
-                            Err(e) => {
-                                if e.is_instance_of::<PyStopIteration>(py) {
-                                    None
-                                } else if let Some(cause) =
-                                    query_cancel::PythonCancellation::from_pyerr(py, &e)
-                                {
-                                    Some(Err(exec_datafusion_err!("{}", cause.marker())))
-                                } else if let Some(remote) =
-                                    crate::session::remote_status_of(py, &e)
-                                {
-                                    // A remote refusal raised through a Python source stays one
-                                    // structured error rather than the generator's text.
-                                    Some(Err(datafusion::error::DataFusionError::External(
-                                        Box::new(remote),
-                                    )))
-                                } else {
-                                    Some(Err(exec_datafusion_err!("generator: {e}")))
+                                Err(e) => {
+                                    if e.is_instance_of::<PyStopIteration>(py) {
+                                        None
+                                    } else if let Some(cause) =
+                                        query_cancel::PythonCancellation::from_pyerr(py, &e)
+                                    {
+                                        Some(Err(exec_datafusion_err!("{}", cause.marker())))
+                                    } else if let Some(remote) =
+                                        crate::session::remote_status_of(py, &e)
+                                    {
+                                        // A remote refusal raised through a Python source stays one
+                                        // structured error rather than the generator's text.
+                                        Some(Err(datafusion::error::DataFusionError::External(
+                                            Box::new(remote),
+                                        )))
+                                    } else {
+                                        Some(Err(exec_datafusion_err!("generator: {e}")))
+                                    }
                                 }
-                            }
-                        }
+                            };
+                        source.park(py, gen);
+                        result
                     });
                     match result {
                         Some(Ok(batch)) => {
@@ -496,9 +545,12 @@ impl ExecutionPlan for PyGenExec {
                                 // downstream LIMIT into an ambiguous query close.
                                 progress.observe_emitted(next_emitted);
                             }
-                            Some((Ok(batch), (Some(gen), next_emitted, python_cancel)))
+                            Some((Ok(batch), (source, next_emitted, python_cancel)))
                         }
-                        Some(Err(e)) => Some((Err(e), (None, emitted, python_cancel))),
+                        Some(Err(e)) => {
+                            source.stop();
+                            Some((Err(e), (source, emitted, python_cancel)))
+                        }
                         None => None,
                     }
                 }
