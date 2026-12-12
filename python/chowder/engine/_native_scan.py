@@ -7,6 +7,7 @@ import operator
 import sys
 from collections.abc import Iterator
 from functools import cache
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -206,31 +207,38 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         if type(dataset) is ds.FileSystemDataset and predicate is not None and not check_schema:
             fragments = files(group).get_fragments(filter=predicate)
 
-        # Share Arrow's default four-fragment, 128K-row batch budget across scans.
-        for part in fragments:
+        # Reopen discovered paths lazily. A copy can inherit stale row groups.
+        if refresh:
+            fragments = (
+                part.format.make_fragment(
+                    part.path,
+                    filesystem=part.filesystem,
+                    partition_expression=part.partition_expression,
+                )
+                for part in fragments
+            )
+
+        # Direct streams and LIMIT stay serial. Amortize scanner setup only
+        # for parallel file scans without per-fragment filter decisions.
+        is_file = type(dataset) is ds.FileSystemDataset
+        width = 32 if is_file and hints.partition_count > 1 and predicate is None else 1
+        for chunk in batched(fragments, width):
             raise_if_cancelled()
             scan_filter = predicate
-            if type(dataset) is ds.FileSystemDataset:
-                fragment = part
-                if refresh:
-                    # A shallow copy inherits row-group IDs when the caller
-                    # has already read the file. Reopen the exact selection
-                    # with Arrow, retaining its original format and store.
-                    fragment = part.format.make_fragment(
-                        part.path,
-                        filesystem=part.filesystem,
-                        partition_expression=part.partition_expression,
-                    )
+            if is_file:
                 if check_schema and predicate is not None:
-                    if not fragment.physical_schema.equals(dataset.schema):
+                    if not chunk[0].physical_schema.equals(dataset.schema):
                         scan_filter = None
                     raise_if_cancelled()
-                subset = files([fragment])
+                subset = files(list(chunk))
             else:
-                subset = part
+                subset = chunk[0]
             scanner = subset.scanner(
                 columns=hints.columns,
                 filter=scan_filter,
+                # Parallel scans already have a worker per partition. A
+                # second pool can decode the whole chunk while paused.
+                use_threads=width == 1,
                 fragment_readahead=1,
                 batch_readahead=0,
                 batch_size=32_768,
