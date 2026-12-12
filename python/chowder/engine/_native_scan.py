@@ -1,13 +1,4 @@
-"""In-scope object → native scan-spec helpers for :class:`chowder.engine._engine.Engine`.
-
-Given an object captured from the caller's scope (a pyarrow ``Dataset`` / ``Scanner``, an
-Arrow-C frame, a pandas DataFrame, …), decide whether DataFusion can scan it **natively** — a
-``ListingTable`` with projection/predicate pushdown, partition pruning, and streaming — and produce
-the file-spec for it, else convert through the object's own Arrow interface. Pure functions (no
-``Engine`` state); :meth:`Engine._autocapture_scope` and :meth:`Engine._register_dataset` are the
-consumers. Module-level imports stay light (the heavy pyarrow/os bits load lazily inside each
-function); see ``python/chowder/engine/_engine.py``.
-"""
+"""Bridge caller-owned datasets, scanners and Arrow exporters to DataFusion."""
 
 from __future__ import annotations
 
@@ -15,6 +6,7 @@ import logging
 import operator
 import sys
 from collections.abc import Iterator
+from copy import copy
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +26,7 @@ def _to_arrow_table(obj: Any) -> Any:
     - a ``__arrow_c_stream__`` frame (polars, pandas-3, duckdb, …) → :meth:`_register_capsule`
       (re-exported per scan, never snapshotted);
     - a ``pa.RecordBatchReader`` → :meth:`_register_reader` (one-shot, ``LIMIT`` short-circuits);
-    - a pyarrow file ``Dataset`` → :meth:`_register_dataset` (native pushdown).
+    - a pyarrow file ``Dataset`` → :meth:`_register_dataset` (streaming projection).
 
     The pandas conversion is required by our supported pandas>=2.0 dependency range, not an old
     Chowder execution mode. Materialization is not necessarily small; streaming-capable inputs
@@ -75,7 +67,7 @@ def _dataset_has_scan_options(dataset: Any) -> bool:
     if ds is None or not isinstance(dataset, ds.Dataset):
         return False
     # PyArrow stores Dataset.filter() here. Only a known empty value is safe
-    # to replace with a native scan over the files.
+    # to materialize as an unfiltered in-memory table.
     options = getattr(dataset, "_scan_options", None)
     if isinstance(options, dict):
         return bool(options)
@@ -164,6 +156,17 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         elif type(dataset) is ds.UnionDataset:
             parts = dataset.children
 
+    # Scanning a Parquet fragment populates its row-group selection. Reusing it
+    # after file replacement can silently drop new groups, even with cache_metadata=False.
+    # Isolate discovery-created fragments per scan. A manually assembled dataset has
+    # no partitioning object and may carry explicit (even empty) row-group subsets.
+    refresh = (
+        type(dataset) is ds.FileSystemDataset
+        and bool(parts)
+        and isinstance(dataset.format, ds.ParquetFileFormat)
+        and dataset.partitioning is not None
+    )
+
     def files(fragments: list[Any]) -> Any:
         return ds.FileSystemDataset(
             fragments, dataset.schema, dataset.format, root_partition=dataset.partition_expression
@@ -181,7 +184,7 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 continue
             condition = _ARROW_COMPARISONS[op](ds.field(name), literal)
             predicate = condition if predicate is None else predicate & condition
-        if hints.partition_count == 1:
+        if hints.partition_count == 1 and not refresh:
             readahead = (
                 {"fragment_readahead": 1, "batch_readahead": 0}
                 if hints.limit is not None and parts
@@ -199,7 +202,9 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             fragments = (
                 files(group).get_fragments(filter=predicate) if predicate is not None else group
             )
-            subsets: Iterator[Any] = (files([fragment]) for fragment in fragments)
+            subsets: Iterator[Any] = (
+                files([copy(fragment) if refresh else fragment]) for fragment in fragments
+            )
         else:
             subsets = iter(group)
 
@@ -264,97 +269,3 @@ def _exports_zero_copy(obj: Any) -> bool:
     addrs = [b.address if b else 0 for col in first.columns for b in col.buffers()]
     other = [b.address if b else 0 for col in second.columns for b in col.buffers()]
     return addrs == other
-
-
-# pyarrow ``FileSystem.type_name`` → object-store URL scheme. pyarrow names the GCS
-# backend ``gcs`` and the Azure backend ``abfs``; object_store registers them under
-# ``gs``/``az``. Other remote backends use the original PyArrow filesystem.
-_REMOTE_SCHEMES = {"s3": "s3", "gcs": "gs", "abfs": "az"}
-
-
-def _remote_scheme(dataset: Any) -> str | None:
-    """The object-store URL scheme (``s3``/``gs``/``az``) for a remote-backed pyarrow
-    dataset, or ``None`` if it's on the local filesystem (routed via local paths) or a
-    remote backend Chowder scans through PyArrow."""
-    type_name = getattr(getattr(dataset, "filesystem", None), "type_name", None)
-    if not isinstance(type_name, str) or type_name == "local":
-        return None
-    return _REMOTE_SCHEMES.get(type_name)
-
-
-def _fs_isfile(filesystem: Any, path: str) -> bool:
-    """Is ``path`` a regular file? Over the local FS (``filesystem is None``) or a
-    pyarrow remote ``filesystem``."""
-    if filesystem is None:
-        import os.path
-
-        return os.path.isfile(path)
-    import pyarrow.fs as pafs
-
-    return bool(filesystem.get_file_info(path).type == pafs.FileType.File)
-
-
-def _native_file_spec(
-    dataset: Any,
-) -> tuple[list[str], str | None, str, Any, Any] | None:
-    """Return paths, scheme, format, file schema, and optional partition values.
-
-    Native scans use the dataset's explicit files. Remote paths are bare object keys
-    until the caller adds the scheme and registers the object store.
-    """
-
-    import pyarrow as pa
-    import pyarrow.dataset as ds
-
-    if not isinstance(dataset, ds.FileSystemDataset) or not isinstance(
-        dataset.format, ds.ParquetFileFormat
-    ):
-        return None
-    fmt = "parquet"
-    files = [str(f) for f in dataset.files]
-    # Reading dataset.filesystem can segfault for Arrow’s "<Buffer>" fragments.
-    if not files or "<Buffer>" in files:
-        return None
-    scheme = _remote_scheme(dataset)
-    if scheme is None and dataset.filesystem.type_name != "local":
-        return None
-
-    partitioning = dataset.partitioning
-    if partitioning is None or not len(partitioning.schema):
-        filesystem = dataset.filesystem if scheme is not None else None
-        if not _fs_isfile(filesystem, files[0]):
-            return None
-        return files, scheme, fmt, dataset.schema, None
-
-    if not isinstance(partitioning, ds.HivePartitioning):
-        return None
-    if scheme is not None and len({path.split("/", 1)[0] for path in files}) != 1:
-        return None
-    # Use Arrow's interpretation of Hive values (including escaping and nulls) and
-    # keep each value attached to its exact fragment. No directory is reopened.
-    partition_names = partitioning.schema.names
-    file_field_count = len(dataset.schema) - len(partition_names)
-    if dataset.schema.names[file_field_count:] != partition_names:
-        return None
-    fragments = list(dataset.get_fragments())
-    if [fragment.path for fragment in fragments] != files:
-        return None
-    keys = [ds.get_partition_keys(fragment.partition_expression) for fragment in fragments]
-    expected_keys = set(partition_names)
-    if any(key.keys() != expected_keys for key in keys):
-        return None
-    partition_fields = list(dataset.schema)[file_field_count:]
-    try:
-        values = pa.RecordBatch.from_arrays(
-            [
-                pa.array([key[field.name] for key in keys], type=field.type)
-                for field in partition_fields
-            ],
-            schema=pa.schema(partition_fields),
-        )
-    except (pa.ArrowException, TypeError, ValueError):
-        return None
-    file_schema = pa.schema(
-        list(dataset.schema)[:file_field_count], metadata=dataset.schema.metadata
-    )
-    return files, scheme, fmt, file_schema, values

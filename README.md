@@ -164,6 +164,13 @@ Supported remote data sources include:
 
 See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
+When you query a PyArrow file dataset, PyArrow reads the selected fragments
+with your schema, filesystem and format options. Chowder requests the columns
+needed by the query and forwards supported partition filters. DataFusion
+evaluates the remaining SQL. For Parquet, reopening fragments on each run can
+cost extra metadata requests on object storage. Use `read_parquet` for native
+SQL file discovery, versioned footer reuse and SQL predicate pruning.
+
 SQL reads a PyArrow `Scanner` lazily with the caller's filter and projection. A
 dataset-backed scanner can run again. Create a fresh `Scanner.from_batches` for
 each scan of a one-shot source.
