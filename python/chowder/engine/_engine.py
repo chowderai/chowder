@@ -34,7 +34,6 @@ from chowder.engine._native_scan import (
     _dataset_has_scan_options,
     _exports_zero_copy,
     _is_pyarrow_dataset,
-    _native_file_spec,
     _pyarrow_dataset_provider,
     _pyarrow_scanner_provider,
     _to_arrow_table,
@@ -784,9 +783,8 @@ class Engine:
         **In-scope tables (DuckDB-style).** A table name in ``query`` that isn't a
         chowder function resolves to a same-named ``pa.Table`` / ``pl.DataFrame`` /
         ``pd.DataFrame`` / ``RecordBatchReader`` / same-engine ``Relation`` / any
-        Arrow-C-stream frame / pyarrow file ``Dataset`` (Parquet/CSV/JSON/Arrow — native
-        projection + predicate + partition pushdown) in the **caller's local or global scope** —
-        register-free::
+        Arrow-C-stream frame / PyArrow ``Dataset`` or ``Scanner`` in the **caller's
+        local or global scope** — register-free::
 
             orders = pl.DataFrame(...)
             engine.sql("SELECT * FROM read_documents('*.pdf') d "
@@ -987,7 +985,7 @@ class Engine:
             self._register_native_source_stores(query, execution=execution)
             raise_if_cancelled()
             if scope is not None:
-                leases, has_one_shot = self._autocapture_scope(query, scope, execution=execution)
+                leases, has_one_shot = self._autocapture_scope(query, scope)
             else:
                 leases, has_one_shot = [], False
             try:
@@ -1222,9 +1220,7 @@ class Engine:
         execution = self._session.begin_query()
         return str(self._session.physical_plan_string_for(plan, execution))
 
-    def _autocapture_scope(
-        self, query: str, scope: Any, *, execution: _QueryExecution
-    ) -> tuple[list[str], bool]:
+    def _autocapture_scope(self, query: str, scope: Any) -> tuple[list[str], bool]:
         """Register any table ``query`` references that matches a table-like object in
         ``scope``'s locals/globals (locals win). Returns ``(captured table names,
         whether any was a one-shot reader)``. The flag propagates whether the resulting relation
@@ -1273,9 +1269,7 @@ class Engine:
                         "cannot be queried as a table"
                     )
                 elif _is_pyarrow_dataset(obj):
-                    reg: Callable[[], None] = partial(
-                        self._register_dataset, name, obj, execution=execution
-                    )
+                    reg: Callable[[], None] = partial(self._register_dataset, name, obj)
                 elif isinstance(obj, pa.RecordBatchReader):
                     reg = partial(self._register_reader, name, obj)
                     has_one_shot = True
@@ -1371,88 +1365,20 @@ class Engine:
 
         self._session.register_table(name, PyGenProvider(schema, factory))
 
-    def _register_dataset(
-        self, name: str, dataset: Any, *, execution: _QueryExecution | None = None
-    ) -> None:
-        """Register a PyArrow ``Dataset`` or ``Scanner`` under ``name``. Eligible file-backed
-        datasets use their explicit file list with the native reader, including Hive-partitioned
-        datasets and curated subsets. The native reader supports projection, predicate pushdown,
-        streaming, and partition pruning.
-        A ``FileSystemDataset`` streams through PyArrow when ineligible for the native reader.
-        Unions, filtered datasets, and caller-built scanners stream through PyArrow with their
-        original scan options.
-        Other inputs are materialized as Arrow tables."""
+    def _register_dataset(self, name: str, dataset: Any) -> None:
+        """Let Arrow interpret the caller's schema, fragments, options and filesystem."""
         import pyarrow.dataset as ds
 
         if isinstance(dataset, ds.Scanner):
-            self._session.register_table(name, _pyarrow_scanner_provider(name, dataset))
-            return
-        # A Dataset's own filter is part of the input. Scan the original object
-        # before considering file-only registration.
-        if _dataset_has_scan_options(dataset):
-            self._session.register_table(name, _pyarrow_dataset_provider(dataset))
-            return
-        spec = _native_file_spec(dataset)
-        if spec is None:
-            if isinstance(dataset, (ds.FileSystemDataset, ds.UnionDataset)):
-                self._session.register_table(name, _pyarrow_dataset_provider(dataset))
-            else:
-                self._register_named(name, dataset.to_table())
-            return
-        paths, scheme, fmt, file_schema, partition_values = spec
-        if scheme is not None:
-            # Encode the raw object keys as URLs and register the object store once
-            # per distinct bucket authority (the Rust side keys the store by `scheme://bucket`).
-            # Credentials are resolved the same way as the document path (botocore's chain for s3,
-            # see _resolve_remote_config) and passed EXPLICITLY — so a ~/.aws profile reaches the
-            # tabular reader too, not just env creds.
-            from urllib.parse import quote
-
-            from chowder.engine._backends import _resolve_remote_config
-
-            urls = [
-                f"{scheme}://{authority}/{quote(key, safe='/')}"
-                for authority, key in (path.split("/", 1) for path in paths)
-            ]
-            seen: set[str] = set()
-            for url, key in zip(urls, paths, strict=True):
-                authority = key.split("/", 1)[0]
-                if authority not in seen:
-                    seen.add(authority)
-                    with self._s3_access.scope(f"dataset {name}"):
-                        config = _resolve_remote_config(url)
-                    config = {
-                        key: value for key, value in config.items() if key != "chowder_s3_reader"
-                    }
-                    # Other backends can refresh credentials from files the fingerprint omits.
-                    with self._store_lock:
-                        if scheme == "s3":
-                            store_authority = f"{scheme}://{authority}"
-                            fingerprint = _config_fingerprint(config, scheme=scheme)
-                            if self._native_stores_registered.get(store_authority) != fingerprint:
-                                self._session.register_object_store(url, config)
-                                self._native_stores_registered[store_authority] = fingerprint
-                        else:
-                            self._session.register_object_store(url, config)
-                            self._native_stores_registered.pop(f"{scheme}://{authority}", None)
-            paths = urls
+            provider = _pyarrow_scanner_provider(name, dataset)
+        elif isinstance(
+            dataset, (ds.FileSystemDataset, ds.UnionDataset)
+        ) or _dataset_has_scan_options(dataset):
+            provider = _pyarrow_dataset_provider(dataset)
         else:
-            from pathlib import Path
-
-            paths = [Path(path).absolute().as_uri() for path in paths]
-
-        import pyarrow as pa
-
-        self._session.register_listing(
-            name,
-            paths,
-            fmt,
-            "",
-            file_schema,
-            pa.schema([]),
-            execution=execution,
-            partition_values=partition_values,
-        )
+            self._register_named(name, dataset.to_table())
+            return
+        self._session.register_table(name, provider)
 
     def _read_result(self, query: str) -> Relation:
         """Run an internally generated SELECT and retain its precise relational return type."""
