@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use datafusion::arrow::datatypes::DataType;
-use datafusion::catalog::{view::ViewTable, MemorySchemaProvider, TableProvider};
+use datafusion::catalog::{view::ViewTable, MemorySchemaProvider};
 use datafusion::common::{exec_datafusion_err, Result as DFResult};
 use datafusion::execution::context::SessionContext;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
@@ -13,7 +13,7 @@ use datafusion::prelude::SessionConfig;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
-use pyo3_arrow::{PyRecordBatch, PyRecordBatchReader, PySchema};
+use pyo3_arrow::{PyRecordBatchReader, PySchema};
 use url::Url;
 
 use crate::udf_progress::UdfProgress;
@@ -651,28 +651,10 @@ impl ChowderSession {
         })
     }
 
-    /// Register `paths` under `name` via DataFusion's NATIVE `ListingTable` for `format`
-    /// (`parquet` / `csv` / `json` / `arrow`) — projection + predicate pushdown (row-group
-    /// pruning for Parquet, any `Expr`), `LIMIT` short-circuit, streaming, and **partition
-    /// pruning** when filtering on a partition column.
-    ///
-    /// One method for every shape (the Python router picks `paths`/`file_extension`):
-    /// - a **single file** or an **explicit file list** (whole directory OR a curated subset
-    ///   — `ds.dataset([f1, f2])`): the URLs point straight at files, so pass
-    ///   `file_extension=""` (nothing to filter);
-    /// - an **explicit partitioned file list**: add a `partition_values` row per file with
-    ///   the typed partition columns. Partition filters can prune before any file access;
-    /// - a **hive-partitioned root**: `paths=[dir]` + a non-empty `partition_schema` whose
-    ///   fields become the path-derived partition columns, with `file_extension` filtering the
-    ///   directory scan.
-    ///
-    /// `file_schema` is the physical (in-file) Arrow schema. Going through `ListingTable`
-    /// directly (rather than the `register_{parquet,csv,json,arrow}` convenience wrappers,
-    /// which build one internally anyway) means `file_extension` is honored for **every**
-    /// format — including Arrow/Feather, whose `ArrowReadOptions` had no extension knob — so
-    /// a non-`.arrow` Feather set needs no special-casing.
+    /// Register native file URLs or directories (including Hugging Face shards).
+    /// Caller-owned PyArrow datasets use their own scanner and filesystem.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (name, paths, format, file_extension, file_schema, partition_schema, execution=None, *, partition_values=None))]
+    #[pyo3(signature = (name, paths, format, file_extension, file_schema, partition_schema, execution=None))]
     fn register_listing(
         &self,
         py: Python<'_>,
@@ -683,7 +665,6 @@ impl ChowderSession {
         file_schema: PySchema,
         partition_schema: PySchema,
         execution: Option<PyRef<'_, QueryExecution>>,
-        partition_values: Option<PyRecordBatch>,
     ) -> PyResult<()> {
         require_sync_runtime_boundary("register a file-backed table")?;
         use datafusion::datasource::listing::{
@@ -691,7 +672,6 @@ impl ChowderSession {
         };
 
         let fs = file_schema.into_inner();
-        let partition_values = partition_values.map(PyRecordBatch::into_inner);
         let part_cols: Vec<(String, DataType)> = partition_schema
             .into_inner()
             .fields()
@@ -723,28 +703,18 @@ impl ChowderSession {
             // The shared format authority — same construction (incl. CSV `has_header`) the native
             // read_json/read_csv TVF uses, so the two can't drift.
             let file_format = native_file_format(&format)?;
-            let table: Arc<dyn TableProvider> = if let Some(partitions) = partition_values {
-                Arc::new(crate::tabular_source::PartitionedFileTable::try_new(
-                    fs,
-                    urls,
-                    partitions,
-                    file_format,
-                )?)
+            let options = ListingOptions::new(file_format)
+                .with_file_extension(file_extension)
+                .with_table_partition_cols(part_cols);
+            let base = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
+            // An empty file schema requests inference (e.g. for Hugging Face shard URLs).
+            let config = if fs.fields().is_empty() {
+                let state = self.ctx.state();
+                base.infer_schema(&state).await?
             } else {
-                let options = ListingOptions::new(file_format)
-                    .with_file_extension(file_extension)
-                    .with_table_partition_cols(part_cols);
-                let base =
-                    ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
-                // An empty file schema requests inference (e.g. for Hugging Face shard URLs).
-                let config = if fs.fields().is_empty() {
-                    let state = self.ctx.state();
-                    base.infer_schema(&state).await?
-                } else {
-                    base.with_schema(fs)
-                };
-                Arc::new(ListingTable::try_new(config)?)
+                base.with_schema(fs)
             };
+            let table = Arc::new(ListingTable::try_new(config)?);
             if cancellation.is_cancelled() {
                 return Ok(());
             }
