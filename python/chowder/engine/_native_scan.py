@@ -278,13 +278,17 @@ def _dataset_scan(
         batch_size = 32_768
         for chunk in batched(fragments, width):
             raise_if_cancelled()
-            # Only freshly discovered whole files have a footer count that
-            # describes the selection. Manual row groups stay on the scanner.
-            if refresh and predicate is None and hints.columns == [] and hints.limit is None:
+            if parquet and predicate is None and hints.columns == [] and hints.limit is None:
                 rows = 0
                 for part in chunk:
                     raise_if_cancelled()
-                    rows += part.metadata.num_rows
+                    # Fragment.count_rows() can return the whole file for a subset.
+                    # Recheck coverage on every execution, including replay.
+                    footer = part.metadata
+                    if refresh or part.num_row_groups == footer.num_row_groups:
+                        rows += footer.num_rows
+                    else:
+                        rows += sum(group.num_rows for group in part.row_groups)
                 for start in range(0, rows, batch_size):
                     raise_if_cancelled()
                     size = min(batch_size, rows - start)
