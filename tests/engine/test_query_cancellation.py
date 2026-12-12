@@ -1158,14 +1158,21 @@ def test_interrupt_stops_blocked_pyarrow_file_reads(monkeypatch, files) -> None:
     from fsspec.implementations.memory import MemoryFileSystem
 
     monkeypatch.setenv("CHOWDER_TARGET_PARTITIONS", "2")
-    entered = threading.Event()
+    entered = threading.Condition()
+    blocked: set[str] = set()
     release = threading.Event()
     drained = threading.Event()
     content = b"id|v\n" + b"1|2\n" * 1_000_000
 
     class BlockedFile(io.BytesIO):
+        def __init__(self, path):
+            super().__init__(content)
+            self.path = path
+
         def read(self, size=-1):
-            entered.set()
+            with entered:
+                blocked.add(self.path)
+                entered.notify_all()
             assert release.wait(10)
             chunk = super().read(size)
             if self.tell() == len(content):
@@ -1177,7 +1184,7 @@ def test_interrupt_stops_blocked_pyarrow_file_reads(monkeypatch, files) -> None:
             return True
 
         def open(self, path, *args, **kwargs):
-            return BlockedFile(content)
+            return BlockedFile(path)
 
     store = fs.PyFileSystem(fs.FSSpecHandler(Store(skip_instance_cache=True)))
     fmt = ds.CsvFileFormat(
@@ -1195,7 +1202,8 @@ def test_interrupt_stops_blocked_pyarrow_file_reads(monkeypatch, files) -> None:
         engine._register_dataset("src", data)
         task = pool.submit(lambda: engine.sql("SELECT sum(id) FROM src").to_arrow_table())
         try:
-            assert entered.wait(5)
+            with entered:
+                assert entered.wait_for(lambda: len(blocked) >= min(files, 2), timeout=5)
             engine.interrupt()
             with pytest.raises(chowder.QueryCancelledError):
                 task.result(timeout=2)
