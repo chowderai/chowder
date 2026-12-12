@@ -64,7 +64,9 @@ def test_saved_native_discovery_io(
 
 @pytest.mark.parametrize("kind", ["csv", "json", "parquet"])
 @pytest.mark.parametrize("directory", [False, True], ids=["literal", "directory"])
-def test_discover_once_per_execution(moto_s3, s3_responses: list[S3Response], kind, directory):
+def test_shared_discovery_per_planning_phase(
+    moto_s3, s3_responses: list[S3Response], kind, directory
+):
     """Two references share discovery, but a later execution must discover again."""
     client, _ = moto_s3
     key = f"shared/data.{kind}"
@@ -92,7 +94,9 @@ def test_discover_once_per_execution(moto_s3, s3_responses: list[S3Response], ki
                 s3_responses.clear()
             assert relation.to_arrow_table().column("v").to_pylist() == [value, value]
             discovery = [r.method for r in s3_responses if r.method in {"LIST", "HEAD"}]
-            assert discovery == (["LIST"] if directory else ["HEAD"])
+            # Only remote Parquet pins reads to the bind-time validators.
+            phases = 2 if value == 1 and kind != "parquet" else 1
+            assert discovery == (["LIST"] if directory else ["HEAD"]) * phases
 
 
 def test_discovery_keeps_filters_and_globs_distinct(moto_s3, s3_responses: list[S3Response]):
@@ -111,4 +115,4 @@ def test_discovery_keeps_filters_and_globs_distinct(moto_s3, s3_responses: list[
         """
         s3_responses.clear()
         assert engine.sql(sql).to_arrow_table().column("v").to_pylist() == [1, 1, 2, 2, 3]
-        assert sum(r.method == "LIST" for r in s3_responses) == 4
+        assert sum(r.method == "LIST" for r in s3_responses) == 8

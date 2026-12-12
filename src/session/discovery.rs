@@ -15,7 +15,7 @@ use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::ExecutionPlan;
 use futures::TryStreamExt;
 use object_store::{Error as StoreError, ObjectMeta, ObjectStoreExt};
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex as AsyncMutex;
 
 /// ListingTableUrl includes the origin, prefix and glob. Directory filters distinguish
 /// formats, and a literal HEAD is distinct from listing a bare prefix at the same URL.
@@ -28,18 +28,27 @@ pub(crate) struct TabularSource {
     parquet: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Bind,
+    Scan,
+}
+
 #[derive(Clone)]
 struct Discovery {
+    phase: Phase,
     // A zero-byte object or a directory with no matching files still exists.
     exists: bool,
     files: Arc<Vec<ObjectMeta>>,
 }
 
+type DiscoveryCell = Arc<AsyncMutex<Option<Discovery>>>;
+
 #[derive(Default)]
-pub(crate) struct TabularDiscovery(Mutex<HashMap<TabularSource, Arc<OnceCell<Discovery>>>>);
+pub(crate) struct TabularDiscovery(Mutex<HashMap<TabularSource, DiscoveryCell>>);
 
 impl TabularDiscovery {
-    fn cell(&self, source: &TabularSource) -> Arc<OnceCell<Discovery>> {
+    fn cell(&self, source: &TabularSource) -> DiscoveryCell {
         let mut cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
         cells.entry(source.clone()).or_default().clone()
     }
@@ -101,7 +110,7 @@ impl TabularSource {
         if source.url.get_glob().is_none() {
             let url = &source.url;
             if !url.is_collection() {
-                let file = source.lookup(state).await?;
+                let file = source.lookup(state, Phase::Bind).await?;
                 if file.exists {
                     return Ok((source, file.files));
                 }
@@ -126,7 +135,7 @@ impl TabularSource {
             }
             source.extensions = Some(extensions);
         }
-        let listing = source.lookup(state).await?;
+        let listing = source.lookup(state, Phase::Bind).await?;
         if require_prefix && !listing.exists {
             return Err(exec_datafusion_err!(
                 "file not found: {}",
@@ -137,7 +146,7 @@ impl TabularSource {
     }
 
     pub(crate) async fn discover(&self, state: &dyn Session) -> DFResult<Arc<Vec<ObjectMeta>>> {
-        let result = self.lookup(state).await?;
+        let result = self.lookup(state, Phase::Scan).await?;
         if self.is_literal() && !result.exists {
             return Err(exec_datafusion_err!(
                 "file not found: {}",
@@ -151,17 +160,37 @@ impl TabularSource {
         self.extensions.is_none() && self.url.get_glob().is_none()
     }
 
-    async fn lookup(&self, state: &dyn Session) -> DFResult<Discovery> {
+    async fn lookup(&self, state: &dyn Session, phase: Phase) -> DFResult<Discovery> {
         let Some(query) = crate::query_cancel::from_config(state.config_options()) else {
             // Standalone DataFusion sessions have no Chowder execution boundary.
-            return self.load(state).await;
+            return self.load(state, phase).await;
         };
         let cell = query.discovery.cell(self);
-        // No map lock across I/O. Dropping a cancelled initializer leaves the cell empty.
-        cell.get_or_try_init(|| self.load(state)).await.cloned()
+        // Serialize only this selector. A cancelled refresh can be retried.
+        let mut cached = cell.lock().await;
+        if let Some(snapshot) = cached.as_mut() {
+            if phase == Phase::Bind || snapshot.phase == Phase::Scan {
+                return Ok(snapshot.clone());
+            }
+            // A scan must not use bind-time byte ranges or statistics with new contents.
+            if self.parquet
+                && crate::tabular_source::can_reuse_parquet_objects(
+                    &self.url.object_store(),
+                    &snapshot.files,
+                )
+                .await?
+            {
+                snapshot.phase = Phase::Scan;
+                return Ok(snapshot.clone());
+            }
+        }
+        *cached = None;
+        let result = self.load(state, phase).await?;
+        *cached = Some(result.clone());
+        Ok(result)
     }
 
-    async fn load(&self, state: &dyn Session) -> DFResult<Discovery> {
+    async fn load(&self, state: &dyn Session, phase: Phase) -> DFResult<Discovery> {
         let (exists, files) = if self.is_literal() {
             let store = crate::source_stores::execution_store(state, &self.url.object_store())?;
             match store.head(self.url.prefix()).await {
@@ -180,6 +209,7 @@ impl TabularSource {
             files
         };
         Ok(Discovery {
+            phase,
             exists,
             files: Arc::new(files),
         })

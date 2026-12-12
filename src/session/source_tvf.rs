@@ -1064,7 +1064,7 @@ mod tabular_directory_metadata_tests {
         assert_eq!(store.lists.load(Ordering::Relaxed), 1);
         drop(first);
         let (source, files) = waiter.await.unwrap();
-        let again = source.discover(&state).await.unwrap();
+        let (_, again) = bind().await.unwrap();
         assert!(Arc::ptr_eq(&files, &again));
         assert_eq!(store.lists.load(Ordering::Relaxed), 2);
 
@@ -1104,8 +1104,12 @@ mod tabular_directory_metadata_tests {
         let state = crate::session::prepare_query_state(ctx.state(), &query);
         let url = parse_native_listing_url("memory://bucket/folder/").unwrap();
         let (source, files) = TabularSource::bind(&state, "csv", url).await.unwrap();
-        store.snapshot.set(Arc::downgrade(&files)).unwrap();
+        let bound = Arc::downgrade(&files);
         drop(files);
+        let scan = source.discover(&state).await.unwrap();
+        assert!(bound.upgrade().is_none());
+        store.snapshot.set(Arc::downgrade(&scan)).unwrap();
+        drop(scan);
         ctx.register_table(
             "parts",
             Arc::new(crate::tabular_source::TabularTable::new(
@@ -1121,7 +1125,7 @@ mod tabular_directory_metadata_tests {
         crate::dialect::plan_query(&ctx, sql, &query, || Ok(()))
             .await
             .unwrap();
-        assert_eq!(store.lists.load(Ordering::Relaxed), 1);
+        assert_eq!(store.lists.load(Ordering::Relaxed), 2);
         assert!(store.gets.load(Ordering::Relaxed) > 0);
         assert_eq!(
             ctx.table("captured").await.unwrap().count().await.unwrap(),

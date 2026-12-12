@@ -456,43 +456,81 @@ pub(crate) async fn parquet_objects(
     if !origin.as_str().starts_with("file:") {
         return Ok(files);
     }
-    // Bound the blocking work that can outlive cancellation.
     for chunk in files.chunks_mut(256) {
-        let paths: Vec<_> = chunk.iter().map(|file| file.location.clone()).collect();
-        let tokens = tokio::task::spawn_blocking(move || {
-            let fs = object_store::local::LocalFileSystem::new();
-            paths
-                .iter()
-                .map(|path| local_cache_token(&fs, path))
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(|err| datafusion::error::DataFusionError::External(Box::new(err)))?;
+        let tokens = local_tokens(chunk).await?;
         for (file, token) in chunk.iter_mut().zip(tokens) {
-            file.e_tag = token;
+            // Size and identity must describe the same stat, even if listing raced a rewrite.
+            file.e_tag = token.map(|(size, identity)| {
+                file.size = size;
+                identity
+            });
         }
     }
     Ok(files)
 }
 
+pub(crate) async fn can_reuse_parquet_objects(
+    origin: &ObjectStoreUrl,
+    files: &[ObjectMeta],
+) -> Result<bool> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    if !origin.as_str().starts_with("file:") {
+        // Remote Parquet readers condition every range on this identity.
+        return Ok(files
+            .iter()
+            .all(|file| strong_object_identity(file).is_some()));
+    }
+    for chunk in files.chunks(256) {
+        let tokens = local_tokens(chunk).await?;
+        if chunk.iter().zip(tokens).any(|(file, token)| {
+            token.is_none_or(|(_, identity)| Some(&identity) != file.e_tag.as_ref())
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Bound the blocking work that can outlive cancellation.
+async fn local_tokens(files: &[ObjectMeta]) -> Result<Vec<Option<(u64, String)>>> {
+    let paths: Vec<_> = files.iter().map(|file| file.location.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        let fs = object_store::local::LocalFileSystem::new();
+        paths
+            .iter()
+            .map(|path| local_cache_token(&fs, path))
+            .collect()
+    })
+    .await
+    .map_err(|err| datafusion::error::DataFusionError::External(Box::new(err)))
+}
+
 #[cfg(unix)]
-fn local_cache_token(fs: &object_store::local::LocalFileSystem, path: &Path) -> Option<String> {
+fn local_cache_token(
+    fs: &object_store::local::LocalFileSystem,
+    path: &Path,
+) -> Option<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(fs.path_to_filesystem(path).ok()?).ok()?;
-    Some(format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        m.dev(),
-        m.ino(),
+    Some((
         m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec()
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.size(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec()
+        ),
     ))
 }
 
 #[cfg(not(unix))]
-fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Option<String> {
+fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Option<(u64, String)> {
     None
 }
 
