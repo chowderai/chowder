@@ -167,3 +167,31 @@ def test_prune_remote_parquet_row_groups(moto_s3, s3_responses):
         assert not s3_responses
         assert query.to_arrow_table().column("val").to_pylist() == list(range(262140, 262144))
         assert sum(r.body_bytes for r in s3_responses if r.method == "GET") < len(payload) // 2
+
+
+@pytest.mark.parametrize("target", [0, 1])
+def test_filtered_limit_opens_only_needed_csv_files(target):
+    import io
+
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    opened = []
+
+    class Store(MemoryFileSystem):
+        def isfile(self, path):
+            return True
+
+        def open(self, path, *args, **kwargs):
+            index = int(path.strip("/").split(".")[0])
+            opened.append(index)
+            return io.BytesIO(f"x\n{index}\n".encode())
+
+    store = fs.PyFileSystem(fs.FSSpecHandler(Store(skip_instance_cache=True)))
+    fmt = ds.CsvFileFormat()
+    fragments = [fmt.make_fragment(f"{i}.csv", filesystem=store, file_size=4) for i in range(4)]
+    parts = ds.FileSystemDataset(fragments, pa.schema({"x": pa.int64()}), fmt, store)  # noqa: F841
+    with chowder.Engine() as engine:
+        query = engine.sql(f"SELECT x FROM parts WHERE x = {target} LIMIT 1")
+        assert opened == []
+        assert query.to_arrow_table().to_pylist() == [{"x": target}]
+        assert opened == list(range(target + 1))
