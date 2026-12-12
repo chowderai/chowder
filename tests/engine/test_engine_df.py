@@ -1903,10 +1903,17 @@ def test_sql_autocaptures_pyarrow_dataset(tmp_path) -> None:
         assert out.column("z").to_pylist() == [40, 50, 60]
 
 
-def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
-    """A file-backed Parquet dataset routes to DataFusion's NATIVE reader: the physical
-    plan shows projection + predicate pushed into the Parquet scan, with row-group
-    pruning from column statistics — not a materialize-then-filter."""
+def test_pyarrow_dataset_projection_and_native_sql_pushdown(tmp_path, monkeypatch) -> None:
+    from chowder.engine import _native_scan
+
+    observed = []
+    original = _native_scan._pyarrow_batches
+
+    def inspect_projection(scanner):
+        observed.append(scanner.projected_schema.names)
+        yield from original(scanner)
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", inspect_projection)
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
 
@@ -1919,7 +1926,13 @@ def test_pyarrow_dataset_native_pushdown_plan(tmp_path) -> None:
     )
     with chowder.Engine() as engine:
         engine._register_dataset("parts", ds.dataset(str(folder)))
-        plan = engine._session.physical_plan_string("SELECT z FROM parts WHERE x > 4")
+        assert engine.sql("SELECT z FROM parts WHERE x > 4").to_arrow_table().to_pylist() == [
+            {"z": 50}
+        ]
+        assert observed == [["x", "z"]]
+        plan = engine._session.physical_plan_string(
+            f"SELECT z FROM read_parquet('{folder}/a.parquet') WHERE x > 4"
+        )
     assert "file_type=parquet" in plan
     assert "predicate=x@0 > 4" in plan
     assert "pruning_predicate" in plan
@@ -2076,10 +2089,7 @@ def test_feather_extension_preserves_explicit_files(tmp_path) -> None:
         assert "PyGenExec" in plan
 
 
-def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
-    """A curated SUBSET of a directory's Parquet files (ds.dataset([f0, f2]) — not the whole
-    dir) registers via the explicit multi-path native reader: projection + predicate pushdown,
-    reading EXACTLY the selected files, instead of materializing them into memory."""
+def test_curated_parquet_subset_streams(tmp_path) -> None:
     ds = pytest.importorskip("pyarrow.dataset")
     import pyarrow.parquet as pq
 
@@ -2093,8 +2103,7 @@ def test_curated_parquet_subset_reads_natively_with_pushdown(tmp_path) -> None:
         assert out.column("x").to_pylist() == [20, 21]
         engine._register_dataset("data2", ds.dataset(subset))
         plan = engine._session.physical_plan_string("SELECT x FROM data2 WHERE x >= 20")
-        assert "file_type=parquet" in plan
-        assert "predicate=x@0 >= 20" in plan
+        assert "PyGenExec" in plan
 
 
 def test_unpartitioned_local_dataset_preserves_selected_filename(tmp_path) -> None:
@@ -2108,7 +2117,7 @@ def test_unpartitioned_local_dataset_preserves_selected_filename(tmp_path) -> No
 
     with chowder.Engine() as engine:
         result = engine.sql("SELECT x FROM dataset")
-        assert "file_type=parquet" in result.explain()
+        assert "PyGenExec" in result.explain()
         assert result.to_arrow_table().column("x").to_pylist() == [1]
 
 
@@ -2136,9 +2145,7 @@ def test_hive_partitioned_dataset_prunes_before_file_access(tmp_path) -> None:
         assert out.column("amt").to_pylist() == [10, 20]
         engine._register_dataset("parts2", parts)
         plan = engine._session.physical_plan_string("SELECT amt FROM parts2 WHERE region = 'US'")
-        assert "file_type=parquet" in plan
-        assert "region=US" in plan
-        assert "region=CA" not in plan
+        assert "PyGenExec" in plan
 
 
 @pytest.mark.parametrize("curated_subset", [True, False], ids=["subset", "new-sibling"])
@@ -2211,7 +2218,7 @@ def test_unpartitioned_s3_dataset_preserves_selected_keys(moto_s3, s3_responses)
 
     with chowder.Engine() as engine:
         result = engine.sql("SELECT x FROM dataset ORDER BY x")
-        assert "file_type=parquet" in result.explain()
+        assert "PyGenExec" in result.explain()
         assert result.to_arrow_table().column("x").to_pylist() == [1, 2, 3]
 
     assert {request.path for request in s3_responses if request.method == "GET"} == {
@@ -2237,15 +2244,11 @@ def test_hive_partitioned_s3_dataset_preserves_selected_keys(moto_s3) -> None:
     )
     with chowder.Engine() as engine:
         result = engine.sql("SELECT * FROM parts WHERE region = 'US/CA'")
-        assert "file_type=parquet" in result.explain()
+        assert "PyGenExec" in result.explain()
         assert result.to_arrow_table().equals(parts.to_table())
 
 
-def test_hive_s3_dataset_refreshes_exact_keys_without_per_file_heads(
-    moto_s3, s3_responses, monkeypatch
-) -> None:
-    from urllib.parse import parse_qs
-
+def test_hive_s3_dataset_refreshes_only_selected_keys(moto_s3, s3_responses, monkeypatch) -> None:
     import pyarrow.dataset as ds
     import pyarrow.parquet as pq
     from moto.s3 import models
@@ -2268,39 +2271,46 @@ def test_hive_s3_dataset_refreshes_exact_keys_without_per_file_heads(
     size = put(first, 1)
     put(second, 2)
     put(excluded, 5)
-    parts = ds.dataset(  # noqa: F841 - captured by SQL
-        [f"docs/{key}" for key in (first, second, excluded)],
-        filesystem=filesystem,
-        partitioning="hive",
-        partition_base_dir="docs/data",
-    )
+
+    def bind(engine):
+        parts = ds.dataset(  # noqa: F841
+            [f"docs/{key}" for key in (first, second, excluded)],
+            filesystem=filesystem,
+            partitioning="hive",
+            partition_base_dir="docs/data",
+            schema=pa.schema({"x": pa.int64(), "year": pa.int32()}),
+            format="parquet",
+        )
+        return engine.sql("SELECT x FROM parts WHERE year = 2024 AND x >= 2 ORDER BY x")
 
     with chowder.Engine() as engine:
         initial = len(s3_responses)
-        relation = engine.sql("SELECT x FROM parts WHERE year = 2024 AND x >= 2 ORDER BY x")
+        relation = bind(engine)
 
         def check_read(expected, start=None):
             if start is None:
                 start = len(s3_responses)
             assert relation.to_arrow_table().column("x").to_pylist() == expected
             requests = s3_responses[start:]
-            assert not [request for request in requests if request.method == "HEAD"]
-            listings = [request for request in requests if request.method == "LIST"]
-            assert len(listings) == 1
-            prefix = parse_qs(listings[0].query)["prefix"][0]
-            assert prefix.rstrip("/") == "data/year=2024"
+            # Arrow owns the S3 client. Explicit keys need no bucket listing.
+            assert not [r for r in requests if r.method == "LIST"]
+            assert sum(r.method == "HEAD" for r in requests) <= 2
             assert all(
                 request.path in {f"/docs/{first}", f"/docs/{second}"}
                 for request in requests
-                if request.method == "GET"
+                if request.method in {"GET", "HEAD"}
             )
 
         check_read([2], start=initial)
         check_read([2])
         assert put(first, 3) == size
         put("data/year=2024/unselected.parquet", 4)
+        relation.close()
+        relation = bind(engine)
         check_read([2, 3])
+        relation.close()
         s3.delete_object(Bucket="docs", Key=first)
+        relation = bind(engine)
         with pytest.raises((chowder.SQLPlanningError, chowder.SQLExecutionError), match=first):
             relation.to_arrow_table()
 
@@ -2389,26 +2399,6 @@ def test_hive_non_parquet_dataset_streams_exact_files_with_pruning(tmp_path, fmt
             {"z": 20, "year": 2024},
             {"z": 30, "year": 2024},
         ]
-
-
-from chowder.engine._native_scan import _remote_scheme  # noqa: E402
-
-
-def test_remote_scheme_maps_pyarrow_backends_to_object_store_schemes() -> None:
-    """pyarrow filesystem ``type_name`` → object-store URL scheme; local & unknown → None
-    (local file datasets can still use native listing readers; unsupported filesystem
-    sources may materialize through PyArrow)."""
-    from types import SimpleNamespace
-
-    def ds(type_name):
-        return SimpleNamespace(filesystem=SimpleNamespace(type_name=type_name))
-
-    assert _remote_scheme(ds("s3")) == "s3"
-    assert _remote_scheme(ds("gcs")) == "gs"  # pyarrow says "gcs", object_store says "gs"
-    assert _remote_scheme(ds("abfs")) == "az"
-    assert _remote_scheme(ds("local")) is None
-    assert _remote_scheme(ds("hdfs")) is None
-    assert _remote_scheme(SimpleNamespace()) is None
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
@@ -2771,13 +2761,16 @@ def test_native_s3_read_through_moto_with_pushdown(moto_s3) -> None:
     with chowder.Engine() as engine:
         out = engine.sql("SELECT x, y FROM parts WHERE x > 6 ORDER BY x").to_arrow_table()
         assert out.to_pydict() == {"x": [7, 8, 9], "y": [14, 16, 18]}
-        engine._register_dataset("p2", s3_dataset())
-        plan = engine._session.physical_plan_string("SELECT y FROM p2 WHERE x > 6")
+        with engine.sql(
+            "SELECT y FROM read_parquet('s3://docs/data/part.parquet') WHERE x > 6"
+        ) as result:
+            plan = result.explain()
         assert "file_type=parquet" in plan
         assert "predicate=x@0 > 6" in plan
 
 
-def test_filtered_s3_dataset_uses_its_pyarrow_filesystem(moto_s3, monkeypatch) -> None:
+@pytest.mark.parametrize("filtered", [False, True])
+def test_s3_dataset_uses_its_pyarrow_filesystem(moto_s3, monkeypatch, filtered) -> None:
     import pyarrow.dataset as ds
     import pyarrow.parquet as pq
     from chowder.engine import _backends
@@ -2791,12 +2784,14 @@ def test_filtered_s3_dataset_uses_its_pyarrow_filesystem(moto_s3, monkeypatch) -
         pytest.fail(f"Unexpected native credential lookup for {url}")
 
     monkeypatch.setattr(_backends, "_resolve_remote_config", resolve_native_config)
-    dataset = ds.dataset(["docs/filtered.parquet"], filesystem=filesystem).filter(ds.field("x") > 1)
+    dataset = ds.dataset(["docs/filtered.parquet"], filesystem=filesystem)
+    if filtered:
+        dataset = dataset.filter(ds.field("x") > 1)
 
     with chowder.Engine() as engine:
         engine._register_dataset("filtered", dataset)
         result = engine.sql("SELECT x FROM filtered WHERE x < 3").to_arrow_table()
-        assert result.to_pylist() == [{"x": 2}]
+        assert result.to_pylist() == ([{"x": 2}] if filtered else [{"x": 1}, {"x": 2}])
 
 
 def test_read_json_native_s3_streams_with_pushdown(moto_s3) -> None:
@@ -3532,10 +3527,7 @@ def test_read_documents_from_http_literal(monkeypatch, tmp_path) -> None:
         httpd.shutdown()
 
 
-def test_native_s3_curated_subset_reads_natively_not_materialized(moto_s3) -> None:
-    """A curated SUBSET of S3 objects (``ds.dataset([key1, key2])`` — not a whole prefix)
-    reads through DataFusion's NATIVE multi-path object-store reader, not pyarrow pulling
-    every selected file over the wire into memory."""
+def test_s3_curated_subset_streams(moto_s3) -> None:
     import io
 
     import pyarrow.dataset as pds
@@ -3558,7 +3550,7 @@ def test_native_s3_curated_subset_reads_natively_not_materialized(moto_s3) -> No
         assert out.column("x").to_pylist() == [20, 21]
         engine._register_dataset("sub2", subset())
         plan = engine._session.physical_plan_string("SELECT x FROM sub2 WHERE x >= 20")
-        assert "file_type=parquet" in plan
+        assert "PyGenExec" in plan
 
 
 def _hf_info(

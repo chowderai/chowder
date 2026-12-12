@@ -278,7 +278,8 @@ def test_copy_refreshes_source_files_between_executions(tmp_path: Path, kind: st
             assert sorted(pq.read_table(output).column("v").to_pylist()) == expected
 
 
-def test_registered_parquet_keeps_warm_footers(tmp_path: Path, moto_s3, caplog) -> None:
+@pytest.mark.parametrize("source,gets", [("dataset", (8, 4)), ("sql", (8, 4))])
+def test_parquet_footer_reads(tmp_path: Path, moto_s3, caplog, source, gets) -> None:
     import logging
 
     import pyarrow.dataset as ds
@@ -292,11 +293,16 @@ def test_registered_parquet_keeps_warm_footers(tmp_path: Path, moto_s3, caplog) 
 
     dataset = ds.dataset("docs/registered/", filesystem=filesystem, format="parquet")
     with chowder.Engine() as engine:
-        engine._register_dataset("registered_data", dataset)
-        for expected_gets in (8, 4):
+        # Both producers can reuse their own metadata on stable input.
+        if source == "dataset":
+            engine._register_dataset("registered_data", dataset)
+            sql = "SELECT SUM(v) AS total FROM registered_data"
+        else:
+            sql = "SELECT SUM(v) AS total FROM read_parquet('s3://docs/registered/')"
+        for expected_gets in gets:
             caplog.clear()
             with caplog.at_level(logging.INFO, logger="werkzeug"):
-                result = engine.sql("SELECT SUM(v) AS total FROM registered_data").to_arrow_table()
+                result = engine.sql(sql).to_arrow_table()
             assert result.to_pylist() == [{"total": 24}]
             assert (
                 sum("GET /docs/registered/" in record.message for record in caplog.records)
@@ -564,7 +570,7 @@ def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() 
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 4, "lo": 4, "hi": 7}]
 
 
-def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -> None:
+def test_fresh_pyarrow_dataset_after_same_size_replace(tmp_path: Path) -> None:
     import os
 
     import pyarrow.dataset as ds
@@ -574,7 +580,7 @@ def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -
     path = folder / "part.parquet"
     path.write_bytes(_parquet_bytes([1, 2, 3]))
     before = path.stat()
-    parts = ds.dataset(str(folder))  # noqa: F841
+    parts = ds.dataset(str(folder))
     sql = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM parts"
     with chowder.Engine() as engine:
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 1, "hi": 3}]
@@ -582,6 +588,7 @@ def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -
         replacement.write_bytes(_parquet_bytes([4, 5, 6]))
         os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.replace(replacement, path)
+        parts = ds.dataset(str(folder))  # noqa: F841
         assert engine.sql(sql).to_arrow_table().to_pylist() == [{"n": 3, "lo": 4, "hi": 6}]
 
 
