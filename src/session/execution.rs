@@ -409,8 +409,10 @@ impl ChowderSession {
             let df = DataFrame::new(query_state, logical_plan);
             let used_counted =
                 cancellation.progress_enabled() && logical_uses_counted_udf(df.logical_plan());
-            let task_ctx = Arc::new(df.task_ctx());
+            let task_ctx = df.task_ctx();
             let plan = df.create_physical_plan().await?;
+            // Scans of saved plans may first bind their stores during physical planning.
+            let task_ctx = Arc::new(cancellation.stores.bind_task(task_ctx));
             // Plain tokenizer UDFs see one RecordBatch at a time. The completed physical plan is
             // the authoritative boundary for an exact whole-query denominator; publish it before
             // any stream can activate the counters. Unknown/inexact inputs remain count-ups.
