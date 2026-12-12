@@ -541,7 +541,13 @@ pub(crate) async fn plan_query(
                 .with_session_id(session_id)
                 .with_runtime_env(runtime)
                 .build();
-        return execute_plan(&SessionContext::new_with_state(state), plan).await;
+        // There is no query stream yet to convert native operator panics into execution errors.
+        let ctx = SessionContext::new_with_state(state);
+        return futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(execute_plan(
+            &ctx, plan,
+        )))
+        .await
+        .unwrap_or_else(|payload| Err(crate::execution_boundary::panic_error(payload.as_ref())));
     }
     execute_plan(ctx, plan).await
 }
