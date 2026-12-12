@@ -176,6 +176,7 @@ pub(crate) struct QueryCancellation {
     /// unregisters after planning and registers again on first pull, while progress must retain one
     /// identity across that boundary.
     execution_id: u64,
+    pub(crate) discovery: crate::session::TabularDiscovery,
     /// Per-execution AI counters. Keeping them beside (not conceptually inside) cancellation lets
     /// both scheduler-safe carriers share one lifecycle without using session-global baselines.
     progress: Arc<crate::udf_progress::UdfProgress>,
@@ -210,6 +211,7 @@ impl QueryCancellation {
     pub(crate) fn new(progress_enabled: bool) -> Self {
         let signal = CancellationToken::new();
         Self {
+            discovery: Default::default(),
             stores: Default::default(),
             execution_id: NEXT_EXECUTION_ID.fetch_add(1, Ordering::Relaxed),
             progress: Arc::new(crate::udf_progress::UdfProgress::new(progress_enabled)),

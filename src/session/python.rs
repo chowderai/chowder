@@ -400,7 +400,7 @@ impl ChowderSession {
         // `reclaim_generators` below for prompt release. Both entry points are GIL-held and outside
         // a GC clear phase. Cheap no-op when nothing was deferred.
         self.reclaim_deferred_python(py);
-        let (cancellation, planning) = self.take_execution(execution)?;
+        let (cancellation, planning) = self.take_execution(py, execution)?;
         let result = (|| {
             // Logical planning and eager statements use the real session so DDL and SET/RESET keep
             // their ordinary persistent semantics. Read-only results retain the already-bound plan
@@ -455,7 +455,7 @@ impl ChowderSession {
         require_sync_runtime_boundary("execute a nested Chowder query")?;
         self.reclaim_deferred_python(py);
         let logical_plan = plan.logical_plan.clone();
-        let (cancellation, planning) = self.take_execution(execution)?;
+        let (cancellation, planning) = self.take_execution(py, execution)?;
         let result =
             self.execute_logical_plan(py, self.ctx.state(), logical_plan, true, &cancellation);
         drop(planning);
@@ -502,7 +502,7 @@ impl ChowderSession {
     /// nested `Runtime::block_on`.
     fn physical_plan_string(&self, py: Python<'_>, query: String) -> PyResult<String> {
         require_sync_runtime_boundary("plan a nested Chowder query")?;
-        let (cancellation, planning) = self.take_execution(None)?;
+        let (cancellation, planning) = self.take_execution(py, None)?;
         let result = (|| {
             let built = block_on_interruptible(py, &self.rt, &cancellation, async {
                 let planned =
@@ -530,7 +530,7 @@ impl ChowderSession {
     ) -> PyResult<String> {
         require_sync_runtime_boundary("plan a nested Chowder query")?;
         let logical_plan = plan.logical_plan.clone();
-        let (cancellation, planning) = self.take_execution(execution)?;
+        let (cancellation, planning) = self.take_execution(py, execution)?;
         let result = (|| {
             let built = block_on_interruptible(
                 py,
@@ -701,7 +701,7 @@ impl ChowderSession {
         // Public SQL preflight lends its existing authority; standalone registration owns an
         // ordinary active scope. Do not consume the preflight token before sql() receives it.
         let standalone = if execution.is_none() {
-            Some(self.take_execution(None)?)
+            Some(self.take_execution(py, None)?)
         } else {
             None
         };

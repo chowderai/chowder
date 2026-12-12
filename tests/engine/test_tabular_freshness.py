@@ -649,3 +649,136 @@ def test_count_over_limited_parquet(tmp_path: Path, limit: int, offset: int, exp
         sql = f"SELECT * FROM read_parquet('{tmp_path}/') LIMIT {limit} OFFSET {offset}"
         count = engine.sql(f"SELECT count(*) AS n FROM ({sql})")
         assert count.to_arrow_table().to_pylist() == [{"n": expected}]
+
+
+@pytest.mark.parametrize("case", ["scan", "filter", "count"])
+def test_parquet_replaced_between_bind_and_scan(tmp_path: Path, case: str) -> None:
+    path = tmp_path / "data.parquet"
+
+    def write(values: list[int]) -> None:
+        replacement = path.with_suffix(".tmp")
+        pq.write_table(
+            pa.table({"v": values}),
+            replacement,
+            row_group_size=2,
+            compression=None,
+            use_dictionary=False,
+        )
+        replacement.replace(path)
+
+    write([1, 2, 3, 4])
+    values = [5, 6, 7, 8] if case == "filter" else [5, 6, 7, 8, 9, 10]
+    projection = "count(*) AS v" if case == "count" else "v"
+    predicate = " WHERE v <= 2 OR v >= 7" if case == "filter" else ""
+    source = path if case == "scan" else tmp_path
+    sql = f"CREATE TABLE t AS SELECT {projection} FROM read_parquet('{source}'){predicate}"
+    with chowder.Engine() as engine:
+        engine._session.sql(sql, None, lambda: write(values))
+        actual = engine.sql("SELECT v FROM t ORDER BY v").to_arrow_table().column("v").to_pylist()
+    assert actual == {"scan": values, "filter": [7, 8], "count": [6]}[case]
+
+
+@pytest.mark.parametrize("kind", ["csv", "json"])
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("directory", [False, True])
+def test_text_replaced_between_bind_and_scan(
+    tmp_path: Path, request: pytest.FixtureRequest, kind: str, remote: bool, directory: bool
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+    path = tmp_path / f"data.{kind}"
+
+    def write(value: int) -> None:
+        replacement = path.with_suffix(".tmp")
+        _write(replacement, kind, [value] * (10_000 * value))
+        replacement.replace(path)
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"parts/{path.name}", Body=path.read_bytes())
+
+    write(1)
+    prefix = "s3://docs/parts/" if remote else f"{tmp_path}/"
+    source = prefix if directory else prefix + path.name
+    select = f"SELECT v FROM read_{kind}('{source}')"
+    with chowder.Engine() as engine:
+        engine.sql("SET datafusion.optimizer.repartition_file_min_size = 1").close()
+        if remote:
+            engine.sql(f"{select} LIMIT 1").close()
+        engine._session.sql(f"CREATE TABLE t AS {select}", None, lambda: write(2))
+        rows = engine.sql("SELECT v, count(*) AS n FROM t GROUP BY v").to_arrow_table()
+    assert rows.to_pylist() == [{"v": 2, "n": 20_000}]
+
+
+def test_parquet_in_place_rewrite_between_bind_and_scan(tmp_path: Path) -> None:
+    import os
+
+    path = tmp_path / "data.parquet"
+    original, replacement = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
+    path.write_bytes(original)
+    before = path.stat()
+
+    def rewrite() -> None:
+        path.write_bytes(replacement)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    with chowder.Engine() as engine:
+        sql = f"CREATE TABLE t AS SELECT count(*) AS n FROM read_parquet('{path}')"
+        engine._session.sql(sql, None, rewrite)
+        assert engine.sql("SELECT n FROM t").to_arrow_table().to_pylist() == [{"n": 4}]
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "s3"])
+@pytest.mark.parametrize("direct_glob", [False, True], ids=["directory", "glob"])
+@pytest.mark.parametrize("placeholder", [False, True], ids=["new", "empty"])
+def test_parquet_published_between_bind_and_scan(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    remote: bool,
+    direct_glob: bool,
+    placeholder: bool,
+) -> None:
+    client = request.getfixturevalue("moto_s3")[0] if remote else None
+
+    def publish(name: str, body: bytes) -> None:
+        if client is not None:
+            client.put_object(Bucket="docs", Key=f"parts/{name}", Body=body)
+        else:
+            staging = tmp_path / "staging.tmp"
+            staging.write_bytes(body)
+            staging.replace(tmp_path / name)
+
+    publish("a.parquet", _parquet_bytes([1]))
+    if placeholder:
+        publish("b.parquet", b"")
+    second = _parquet_bytes([2])
+    directory = "s3://docs/parts/" if remote else f"{tmp_path}/"
+    glob = f"{directory}*.parquet"
+    direct, saved = (glob, directory) if direct_glob else (directory, glob)
+    with chowder.Engine() as engine:
+        engine.sql(f"CREATE VIEW parts AS SELECT v FROM read_parquet('{saved}')").close()
+        sql = f"""
+            CREATE TABLE t AS
+            SELECT 'direct' AS src, v FROM read_parquet('{direct}')
+            UNION ALL SELECT 'view' AS src, v FROM parts
+        """
+        engine._session.sql(sql, None, lambda: publish("b.parquet", second))
+        rows = engine.sql("SELECT src, v FROM t ORDER BY src, v").to_arrow_table()
+    assert rows.to_pylist() == [{"src": src, "v": v} for src in ("direct", "view") for v in (1, 2)]
+
+
+@pytest.mark.parametrize("literal_first", [False, True], ids=["directory-first", "literal-first"])
+def test_remote_parquet_counts_refresh_after_binding(moto_s3, literal_first: bool) -> None:
+    client, _ = moto_s3
+    original, replacement = _same_size_parquet([1, 2], [3, 4, 5])
+
+    def put(body: bytes) -> None:
+        client.put_object(Bucket="docs", Key="parts/a.parquet", Body=body)
+
+    put(original)
+    root = "s3://docs/parts/"
+    directory = f"SELECT count(*) AS n FROM read_parquet('{root}')"
+    literal = f"SELECT count(*) AS n FROM read_parquet('{root}a.parquet')"
+    first, second = (literal, directory) if literal_first else (directory, literal)
+    with chowder.Engine() as engine:
+        engine.sql(directory).close()
+        sql = f"CREATE TABLE t AS {first} UNION ALL {second}"
+        engine._session.sql(sql, None, lambda: put(replacement))
+        assert engine.sql("SELECT n FROM t").to_arrow_table().column("n").to_pylist() == [3, 3]

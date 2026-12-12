@@ -95,18 +95,17 @@ impl TabularTable {
         state: &dyn Session,
         parquet: &ParquetFormat,
         backend: &ParquetStore,
-        files: Vec<ObjectMeta>,
+        files: &[ObjectMeta],
         limit: Option<usize>,
-    ) -> Result<(Vec<PartitionedFile>, Precision<usize>)> {
+    ) -> Result<(usize, Precision<usize>)> {
         let origin = self.source.url.object_store();
         let store = &backend.client;
         let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
         let (footers, origin) = (&footers, origin.as_str());
         let total = files.len();
-        let objects = files.as_slice();
         let mut counts = stream::iter(0..total)
             .map(|index| async move {
-                let meta = &objects[index];
+                let meta = &files[index];
                 let identity = strong_object_identity(meta)?;
                 let store = if origin.starts_with("file:") {
                     Arc::clone(store)
@@ -155,14 +154,7 @@ impl TabularTable {
             Some(n) => Precision::Inexact(n),
             None => Precision::Absent,
         };
-        Ok((
-            files
-                .into_iter()
-                .take(selected)
-                .map(PartitionedFile::from)
-                .collect(),
-            rows,
-        ))
+        Ok((selected, rows))
     }
 }
 
@@ -197,25 +189,24 @@ impl TableProvider for TabularTable {
             )?)));
         }
         let parquet = self.format.downcast_ref::<ParquetFormat>();
-        let files = if parquet.is_some() {
-            parquet_objects(&origin, files).await?
-        } else {
-            files
-        };
         // Avoid a footer pass before streaming ordinary projections.
         let need_rows = filters.is_empty()
             && (limit.is_some() || projection.is_some_and(Vec::is_empty))
             && state.config_options().execution.collect_statistics;
-        let (files, rows) = match parquet {
+        let (selected, rows) = match parquet {
             Some(format) if need_rows => {
-                self.count_rows(state, format, &backend, files, limit)
+                self.count_rows(state, format, &backend, &files, limit)
                     .await?
             }
-            _ => (
-                files.into_iter().map(PartitionedFile::from).collect(),
-                Precision::Absent,
-            ),
+            _ => (files.len(), Precision::Absent),
         };
+        // DataFusion owns the selected metadata in the physical plan. Clone only
+        // the selected prefix, never the entire snapshot for a small LIMIT.
+        let files = files[..selected]
+            .iter()
+            .cloned()
+            .map(PartitionedFile::from)
+            .collect();
         let groups = FileGroup::new(files).split_files(self.target_partitions);
         let statistics = Statistics::new_unknown(&self.schema).with_num_rows(rows);
         let source = self
@@ -455,7 +446,7 @@ fn row_count(footer: &ParquetMetaData) -> Option<usize> {
 
 /// Read current objects without requiring S3 GetObjectVersion. Local change
 /// tokens catch rewrites that preserve mtime and must never be sent as If-Match.
-async fn parquet_objects(
+pub(crate) async fn parquet_objects(
     origin: &ObjectStoreUrl,
     mut files: Vec<ObjectMeta>,
 ) -> Result<Vec<ObjectMeta>> {
@@ -465,43 +456,57 @@ async fn parquet_objects(
     if !origin.as_str().starts_with("file:") {
         return Ok(files);
     }
-    // Bound the blocking work that can outlive cancellation.
     for chunk in files.chunks_mut(256) {
-        let paths: Vec<_> = chunk.iter().map(|file| file.location.clone()).collect();
-        let tokens = tokio::task::spawn_blocking(move || {
-            let fs = object_store::local::LocalFileSystem::new();
-            paths
-                .iter()
-                .map(|path| local_cache_token(&fs, path))
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(|err| datafusion::error::DataFusionError::External(Box::new(err)))?;
+        let tokens = local_tokens(chunk).await?;
         for (file, token) in chunk.iter_mut().zip(tokens) {
-            file.e_tag = token;
+            // Size and identity must describe the same stat, even if listing raced a rewrite.
+            file.e_tag = token.map(|(size, identity)| {
+                file.size = size;
+                identity
+            });
         }
     }
     Ok(files)
 }
 
+// Bound the blocking work that can outlive cancellation.
+async fn local_tokens(files: &[ObjectMeta]) -> Result<Vec<Option<(u64, String)>>> {
+    let paths: Vec<_> = files.iter().map(|file| file.location.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        let fs = object_store::local::LocalFileSystem::new();
+        paths
+            .iter()
+            .map(|path| local_cache_token(&fs, path))
+            .collect()
+    })
+    .await
+    .map_err(|err| datafusion::error::DataFusionError::External(Box::new(err)))
+}
+
 #[cfg(unix)]
-fn local_cache_token(fs: &object_store::local::LocalFileSystem, path: &Path) -> Option<String> {
+fn local_cache_token(
+    fs: &object_store::local::LocalFileSystem,
+    path: &Path,
+) -> Option<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(fs.path_to_filesystem(path).ok()?).ok()?;
-    Some(format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        m.dev(),
-        m.ino(),
+    Some((
         m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec()
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.size(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec()
+        ),
     ))
 }
 
 #[cfg(not(unix))]
-fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Option<String> {
+fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Option<(u64, String)> {
     None
 }
 
@@ -594,18 +599,17 @@ pub(crate) async fn infer_parquet_schema(
     state: &SessionState,
     format: &ParquetFormat,
     origin: &ObjectStoreUrl,
-    files: Vec<ObjectMeta>,
+    files: &[ObjectMeta],
     memo: &ParquetSchemaMemo,
 ) -> Result<SchemaRef> {
-    let files = parquet_objects(origin, files).await?;
     let backend = ParquetStore::resolve(state, origin)?;
-    let key = InferredSchemaKey::new(&backend.namespace, &files);
+    let key = InferredSchemaKey::new(&backend.namespace, files);
     if let Some((options, schema)) = key.as_ref().and_then(|key| memo.0.get(key)) {
         if options == *format.options() {
             return Ok(schema);
         }
     }
-    let schema = infer_parquet_schema_from_footers(state, format, origin, backend, &files).await?;
+    let schema = infer_parquet_schema_from_footers(state, format, origin, backend, files).await?;
     if let Some(key) = key {
         memo.0
             .insert(key, (format.options().clone(), Arc::clone(&schema)));
