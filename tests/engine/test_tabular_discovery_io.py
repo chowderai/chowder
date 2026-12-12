@@ -94,8 +94,7 @@ def test_shared_discovery_per_planning_phase(
                 s3_responses.clear()
             assert relation.to_arrow_table().column("v").to_pylist() == [value, value]
             discovery = [r.method for r in s3_responses if r.method in {"LIST", "HEAD"}]
-            pinned = selection == "literal" and kind == "parquet"
-            phases = 2 if value == 1 and not pinned else 1
+            phases = 2 if value == 1 else 1
             assert discovery == (["HEAD"] if selection == "literal" else ["LIST"]) * phases
 
 

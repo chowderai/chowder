@@ -168,24 +168,13 @@ impl TabularSource {
         let cell = query.discovery.cell(self);
         // Serialize only this selector. A cancelled refresh can be retried.
         let mut cached = cell.lock().await;
-        if let Some(snapshot) = cached.as_mut() {
+        if let Some(snapshot) = cached.as_ref() {
             if phase == Phase::Bind || snapshot.phase == Phase::Scan {
                 return Ok(snapshot.clone());
             }
-            // A version pin covers a single object, never a directory or glob's membership.
-            if self.is_literal()
-                && self.parquet
-                && self.url.scheme() != "file"
-                && snapshot
-                    .files
-                    .first()
-                    .and_then(crate::object_version::strong_object_identity)
-                    .is_some()
-            {
-                snapshot.phase = Phase::Scan;
-                return Ok(snapshot.clone());
-            }
         }
+        // Even a pinned object needs a fresh scan identity. A cached footer can
+        // answer count(*) without issuing a conditional read.
         *cached = None;
         let result = self.load(state, phase).await?;
         *cached = Some(result.clone());

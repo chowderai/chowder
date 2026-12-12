@@ -762,3 +762,23 @@ def test_parquet_published_between_bind_and_scan(
         engine._session.sql(sql, None, lambda: publish("b.parquet", second))
         rows = engine.sql("SELECT src, v FROM t ORDER BY src, v").to_arrow_table()
     assert rows.to_pylist() == [{"src": src, "v": v} for src in ("direct", "view") for v in (1, 2)]
+
+
+@pytest.mark.parametrize("literal_first", [False, True], ids=["directory-first", "literal-first"])
+def test_remote_parquet_counts_refresh_after_binding(moto_s3, literal_first: bool) -> None:
+    client, _ = moto_s3
+    original, replacement = _same_size_parquet([1, 2], [3, 4, 5])
+
+    def put(body: bytes) -> None:
+        client.put_object(Bucket="docs", Key="parts/a.parquet", Body=body)
+
+    put(original)
+    root = "s3://docs/parts/"
+    directory = f"SELECT count(*) AS n FROM read_parquet('{root}')"
+    literal = f"SELECT count(*) AS n FROM read_parquet('{root}a.parquet')"
+    first, second = (literal, directory) if literal_first else (directory, literal)
+    with chowder.Engine() as engine:
+        engine.sql(directory).close()
+        sql = f"CREATE TABLE t AS {first} UNION ALL {second}"
+        engine._session.sql(sql, None, lambda: put(replacement))
+        assert engine.sql("SELECT n FROM t").to_arrow_table().column("n").to_pylist() == [3, 3]
