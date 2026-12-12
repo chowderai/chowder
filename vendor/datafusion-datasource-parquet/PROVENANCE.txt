@@ -1,0 +1,15 @@
+Apache DataFusion datafusion-datasource-parquet 54.1.0
+https://crates.io/crates/datafusion-datasource-parquet/54.1.0
+Crate SHA-256 4cc35b92cd560082155e80d9c826929c852d3c51543f4affd3a51c464a0aab3a
+Apache-2.0. See LICENSE.txt and NOTICE.txt.
+
+The normalized Cargo.toml, README, benches and src come from the published crate.
+Chowder adapts the approach of https://github.com/apache/datafusion/pull/24804
+to 54.1.0. The CHOWDER PATCH sections in metadata.rs, row_group_filter.rs
+and page_filter.rs withhold floating-point min/max bounds at file, row-group
+and page scope. Parquet 58.3 exposes no NaN counts to validate these bounds.
+
+On upgrade, check upstream PRs 24804, 27283 and 27290. Remove the Cargo patch
+once the unpatched reader passes tests/engine/test_read_parquet.py, including
+signed NaN filters, projections and extrema. Update packaging inputs and
+regenerate Rust notices with scripts/generate_rust_licenses.py.

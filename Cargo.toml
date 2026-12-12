@@ -155,3 +155,5 @@ bindgen = "0.72"
 # how to re-apply it on a DataFusion upgrade.
 [patch.crates-io]
 datafusion-sql = { path = "vendor/datafusion-sql" }
+# Signed NaN bounds backport. See vendor/datafusion-datasource-parquet/PROVENANCE.txt.
+datafusion-datasource-parquet = { path = "vendor/datafusion-datasource-parquet" }
