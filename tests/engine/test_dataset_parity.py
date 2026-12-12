@@ -398,3 +398,28 @@ def test_pre_read_schema_replacement_preserves_exposed_group_ids(tmp_path):
         assert query.to_arrow_table()["x"].to_pylist() == [1, 2]
         pq.write_table(pa.table({"x": range(9)}), path, row_group_size=3)
         assert query.to_arrow_table()["x"].to_pylist() == [0, 1, 2]
+
+
+def test_count_selected_groups_with_duplicates_and_replacement(tmp_path, monkeypatch):
+    from chowder.engine import _native_scan
+
+    path = tmp_path / "part.parquet"
+    pq.write_table(pa.table({"x": range(9)}), path, row_group_size=4)
+    source = ds.dataset(path)
+    fragments = [
+        source.format.make_fragment(str(path), filesystem=source.filesystem, row_groups=groups)
+        for groups in ([], [2], [0, 2], [2], [0, 1, 2])
+    ]
+    selected = ds.FileSystemDataset(fragments, source.schema, source.format, source.filesystem)
+    data = ds.dataset([selected])  # noqa: F841
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("An empty projection should use Arrow metadata")
+
+    monkeypatch.setattr(_native_scan, "_pyarrow_batches", unexpected_scan)
+    with chowder.Engine() as engine, engine.sql("SELECT count(*) FROM data") as count:
+        # Group sizes 4, 4, 1. One fragment covers every group.
+        assert count.to_arrow_table()[0][0].as_py() == 0 + 1 + 5 + 1 + 9
+        # The same explicit selection now excludes the new fourth group.
+        pq.write_table(pa.table({"x": range(11)}), path, row_group_size=3)
+        assert count.to_arrow_table()[0][0].as_py() == 0 + 3 + 6 + 3 + 9
