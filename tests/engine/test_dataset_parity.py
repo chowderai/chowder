@@ -15,13 +15,6 @@ def scan(request):
     with chowder.Engine() as engine:
 
         def query(data, sql="SELECT * FROM src"):
-            if request.param == "dataset" and isinstance(data.format, ds.ParquetFileFormat):
-                request.node.add_marker(
-                    pytest.mark.xfail(
-                        strict=True,
-                        reason="Native Parquet drops fragment expressions and safe casts",
-                    )
-                )
             source = data if request.param == "dataset" else data.scanner()
             engine._register_dataset("src", source)
             with engine.sql(sql) as result:
@@ -99,3 +92,30 @@ def test_parquet_rejects_lossy_conversions(tmp_path, scan, values, dtype):
         data.to_table()
     with pytest.raises(chowder.SQLExecutionError, match="ArrowInvalid"):
         scan(data)
+
+
+@pytest.mark.parametrize("files", [1, 3])
+def test_saved_dataset_refreshes_row_groups(tmp_path, files):
+    paths = [tmp_path / f"{i}.parquet" for i in range(files)]
+    for path in paths:
+        pq.write_table(pa.table({"x": [1, 2]}), path)
+    parts = ds.dataset([str(p) for p in paths])  # noqa: F841 - SQL
+    with chowder.Engine() as engine:
+        query = engine.sql("SELECT count(*) AS n, sum(x) AS total FROM parts")
+        assert query.to_arrow_table().to_pylist() == [{"n": files * 2, "total": files * 3}]
+        pq.write_table(pa.table({"x": range(39)}), paths[0], row_group_size=10)
+        assert query.to_arrow_table().to_pylist() == [
+            {"n": 39 + (files - 1) * 2, "total": 741 + (files - 1) * 3}
+        ]
+
+
+@pytest.mark.parametrize("groups", [[], [1]])
+def test_manual_row_group_selection(tmp_path, groups):
+    path = tmp_path / "parts.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3, 4]}), path, row_group_size=2)
+    local = fs.LocalFileSystem()
+    fmt = ds.ParquetFileFormat()
+    fragment = fmt.make_fragment(str(path), filesystem=local, row_groups=groups)
+    parts = ds.FileSystemDataset([fragment], pa.schema({"x": pa.int64()}), fmt, local)
+    with chowder.Engine() as engine:
+        assert engine.sql("SELECT * FROM parts").to_arrow_table().equals(parts.to_table())
