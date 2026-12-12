@@ -49,37 +49,34 @@ use object_store::{ObjectMeta, ObjectStore};
 struct ParquetStore {
     client: Arc<dyn ObjectStore>,
     namespace: String,
+    cache: Arc<dyn FileMetadataCache>,
+    pin: bool,
 }
 
 impl ParquetStore {
     fn resolve(state: &dyn Session, origin: &ObjectStoreUrl) -> Result<Self> {
         let client = execution_store(state, origin)?;
         let namespace = format!("{}:{}", store_id(&client), origin.as_str());
-        Ok(Self { client, namespace })
+        let cache = state.runtime_env().cache_manager.get_file_metadata_cache();
+        let pin = !origin.as_str().starts_with("file:");
+        Ok(Self {
+            client,
+            namespace,
+            cache,
+            pin,
+        })
     }
-}
 
-#[derive(Debug)]
-pub(crate) struct TabularTable {
-    schema: SchemaRef,
-    source: TabularSource,
-    format: Arc<dyn FileFormat>,
-    discovery_context: String,
-}
-
-impl TabularTable {
-    pub(crate) fn new(
-        schema: SchemaRef,
-        source: TabularSource,
-        format: Arc<dyn FileFormat>,
-        discovery_context: String,
-    ) -> Self {
-        Self {
-            schema,
-            source,
-            format,
-            discovery_context,
-        }
+    // Local change tokens are cache identities, never HTTP validators.
+    fn reader(&self, meta: &ObjectMeta) -> (Arc<dyn ObjectStore>, Arc<VersionCheckedMetadata>) {
+        let store = if self.pin {
+            version_pinned_store(Arc::clone(&self.client), meta.clone())
+        } else {
+            Arc::clone(&self.client)
+        };
+        let cache =
+            VersionCheckedMetadata::for_objects(Arc::clone(&self.cache), &self.namespace, [meta]);
+        (store, Arc::new(cache))
     }
 
     /// One scan total avoids allocating column statistics for every file.
@@ -87,29 +84,17 @@ impl TabularTable {
         &self,
         state: &dyn Session,
         parquet: &ParquetFormat,
-        backend: &ParquetStore,
         files: &[ObjectMeta],
         limit: Option<usize>,
-    ) -> Result<(usize, Precision<usize>)> {
-        let origin = self.source.url.object_store();
-        let store = &backend.client;
-        let footers = state.runtime_env().cache_manager.get_file_metadata_cache();
-        let (footers, origin) = (&footers, origin.as_str());
+    ) -> (usize, Precision<usize>) {
         let total = files.len();
         let mut counts = stream::iter(0..total)
             .map(|index| async move {
                 let meta = &files[index];
-                let identity = strong_object_identity(meta)?;
-                let store = if origin.starts_with("file:") {
-                    Arc::clone(store)
-                } else {
-                    version_pinned_store(Arc::clone(store), meta.clone())
-                };
-                let footers: Arc<dyn FileMetadataCache> = Arc::new(VersionCheckedMetadata {
-                    inner: Arc::clone(footers),
-                    namespace: backend.namespace.clone(),
-                    identities: HashMap::from([(meta.location.clone(), identity)]),
-                });
+                let (store, footers) = self.reader(meta);
+                if footers.identities.is_empty() {
+                    return None;
+                }
                 // A row count needs only the footer. Without `Skip`, a cached footer from a file
                 // without a page index is copied and stored again on every lookup.
                 DFParquetMetadata::new(store.as_ref(), meta)
@@ -147,7 +132,31 @@ impl TabularTable {
             Some(n) => Precision::Inexact(n),
             None => Precision::Absent,
         };
-        Ok((selected, rows))
+        (selected, rows)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct TabularTable {
+    schema: SchemaRef,
+    source: TabularSource,
+    format: Arc<dyn FileFormat>,
+    discovery_context: String,
+}
+
+impl TabularTable {
+    pub(crate) fn new(
+        schema: SchemaRef,
+        source: TabularSource,
+        format: Arc<dyn FileFormat>,
+        discovery_context: String,
+    ) -> Self {
+        Self {
+            schema,
+            source,
+            format,
+            discovery_context,
+        }
     }
 }
 
@@ -169,7 +178,6 @@ impl TableProvider for TabularTable {
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let origin = self.source.url.object_store();
-        let backend = ParquetStore::resolve(state, &origin)?;
         let files = self
             .source
             .discover(state)
@@ -181,17 +189,20 @@ impl TableProvider for TabularTable {
                 projection,
             )?)));
         }
-        let parquet = self.format.downcast_ref::<ParquetFormat>();
         // Avoid a footer pass before streaming ordinary projections.
-        let need_rows = filters.is_empty()
-            && (limit.is_some() || projection.is_some_and(Vec::is_empty))
-            && state.config_options().execution.collect_statistics;
-        let (selected, rows) = match parquet {
-            Some(format) if need_rows => {
-                self.count_rows(state, format, &backend, &files, limit)
-                    .await?
+        let mut selected = files.len();
+        let mut rows = Precision::Absent;
+        let backend = if let Some(format) = self.format.downcast_ref::<ParquetFormat>() {
+            let store = ParquetStore::resolve(state, &origin)?;
+            if filters.is_empty()
+                && (limit.is_some() || projection.is_some_and(Vec::is_empty))
+                && state.config_options().execution.collect_statistics
+            {
+                (selected, rows) = store.count_rows(state, format, &files, limit).await;
             }
-            _ => (files.len(), Precision::Absent),
+            Some(store)
+        } else {
+            None
         };
         // DataFusion owns the selected metadata in the physical plan. Clone only
         // the selected prefix, never the entire snapshot for a small LIMIT.
@@ -212,15 +223,17 @@ impl TableProvider for TabularTable {
         let source = self
             .format
             .file_source(TableSchema::new(Arc::clone(&self.schema), vec![]));
-        let config = FileScanConfigBuilder::new(origin.clone(), source)
+        let config = FileScanConfigBuilder::new(origin, source)
             .with_file_groups(groups)
             .with_statistics(statistics)
             .with_projection_indices(projection.cloned())?
             .with_limit(limit)
             .build();
         let plan = self.format.create_physical_plan(state, config).await?;
-        let remote = !origin.as_str().starts_with("file:");
-        Ok(with_version_checked_footers(plan, state, backend, remote))
+        Ok(match backend {
+            Some(backend) => with_version_checked_footers(plan, backend),
+            None => plan,
+        })
     }
 
     fn supports_filters_pushdown(
@@ -405,7 +418,7 @@ pub(crate) async fn infer_parquet_schema(
             return Ok(schema);
         }
     }
-    let schema = infer_parquet_schema_from_footers(state, format, origin, backend, files).await?;
+    let schema = infer_parquet_schema_from_footers(state, format, backend, files).await?;
     if let Some(key) = key {
         memo.0
             .insert(key, (format.options().clone(), Arc::clone(&schema)));
@@ -416,14 +429,13 @@ pub(crate) async fn infer_parquet_schema(
 async fn infer_parquet_schema_from_footers(
     state: &SessionState,
     format: &ParquetFormat,
-    origin: &ObjectStoreUrl,
     backend: ParquetStore,
     files: &[ObjectMeta],
 ) -> Result<SchemaRef> {
     let runtime = state.runtime_env();
     let caches = &runtime.cache_manager;
     let footers = Arc::new(VersionCheckedMetadata::for_objects(
-        caches.get_file_metadata_cache(),
+        backend.cache,
         &backend.namespace,
         files,
     ));
@@ -443,21 +455,18 @@ async fn infer_parquet_schema_from_footers(
             object_store_registry: Arc::clone(&runtime.object_store_registry),
         }))
         .build();
-    let store = backend.client;
-    let store = if origin.as_str().starts_with("file:") {
-        store
+    let store = if backend.pin {
+        version_pinned_objects(backend.client, files.iter().cloned())
     } else {
-        version_pinned_objects(store, files.iter().cloned())
+        backend.client
     };
     format.infer_schema(&checked, &store, files).await
 }
 
-/// Skip local pinning so multi-range reads can open the file just once.
+/// ParquetFormat installs its default reader during physical planning.
 fn with_version_checked_footers(
     plan: Arc<dyn ExecutionPlan>,
-    state: &dyn Session,
     backend: ParquetStore,
-    pin: bool,
 ) -> Arc<dyn ExecutionPlan> {
     let Some((scan, parquet)) = plan
         .downcast_ref::<DataSourceExec>()
@@ -465,28 +474,16 @@ fn with_version_checked_footers(
     else {
         return plan;
     };
-    let reader = VersionCheckedParquetReader {
-        backend,
-        cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
-        pin,
-    };
     let source = parquet
         .clone()
-        .with_parquet_file_reader_factory(Arc::new(reader));
+        .with_parquet_file_reader_factory(Arc::new(backend));
     let config = FileScanConfigBuilder::from(scan.clone())
         .with_source(Arc::new(source))
         .build();
     DataSourceExec::from_data_source(config)
 }
 
-#[derive(Debug)]
-struct VersionCheckedParquetReader {
-    backend: ParquetStore,
-    cache: Arc<dyn FileMetadataCache>,
-    pin: bool,
-}
-
-impl ParquetFileReaderFactory for VersionCheckedParquetReader {
+impl ParquetFileReaderFactory for ParquetStore {
     fn create_reader(
         &self,
         partition_index: usize,
@@ -494,16 +491,7 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
         metadata_size_hint: Option<usize>,
         metrics: &ExecutionPlanMetricsSet,
     ) -> Result<Box<dyn AsyncFileReader + Send>> {
-        let cache = Arc::new(VersionCheckedMetadata::for_objects(
-            Arc::clone(&self.cache),
-            &self.backend.namespace,
-            [&file.object_meta],
-        ));
-        let store = if self.pin {
-            version_pinned_store(Arc::clone(&self.backend.client), file.object_meta.clone())
-        } else {
-            Arc::clone(&self.backend.client)
-        };
+        let (store, cache) = self.reader(&file.object_meta);
         CachedParquetFileReaderFactory::new(store, cache).create_reader(
             partition_index,
             file,
@@ -539,10 +527,9 @@ impl VersionCheckedMetadata {
     }
 
     fn key(&self, path: &Path) -> Path {
-        Path::from_iter(
-            std::iter::once(self.namespace.clone())
-                .chain(path.parts().map(|part| part.as_ref().to_owned())),
-        )
+        let mut key = Path::from_iter([self.namespace.as_str()]);
+        key.extend(path);
+        key
     }
 }
 

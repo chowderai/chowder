@@ -169,25 +169,9 @@ pub(super) fn native_file_format(
     })
 }
 
-/// Build a DataFusion-native tabular source (`read_json` / `read_csv` / `read_parquet`): a
-/// scan using the `kind`'s `FileFormat`. Schema is INFERRED — each JSON key / CSV column
-/// / Parquet column becomes a typed column (json: nested objects/arrays → struct/list columns too;
-/// parquet: the file's own typed schema) — and projection, predicate, and `LIMIT` pushdown all come
-/// from the engine (parquet additionally prunes row groups by its statistics — free predicate
-/// pushdown json/csv can't get). There is no custom parsing: `.json`/`.jsonl` are both read as NDJSON
-/// (DataFusion's convention — one JSON value per line); a `.csv` file's first row is its header.
-///
-/// Inference is async (it reads the files through `object_store`), but this runs at PLAN time,
-/// INSIDE the query runtime's `block_on` (`TableFunctionImpl::call` / the bare-path resolver both
-/// call it) — so nesting a `block_on` here would panic. We spawn `infer_schema` onto the dedicated
-/// inference runtime and block a channel for the result: the same sync→async bridge the bare AI UDF
-/// uses (`PyScalarUdf::invoke_rust`), robust on any worker count.
-///
-/// `hf://` (datasets + buckets) is not an `object_store` scheme, so its files are resolved to their
-/// `https://huggingface.co/.../resolve/…` URLs via `HfFileSystem` (the Python registry's
-/// `resolve_hf_source` — HF's own robust client does enumeration/auth/revisions, never reimplemented)
-/// and read through the native http store (registered by `_register_native_source_stores`). Everything
-/// downstream — schema inference, streaming, pushdown — is identical to a local / s3 read.
+/// Bare paths and read_* functions share DataFusion file formats. Infer their
+/// schemas on a separate runtime because this synchronous callback can run
+/// inside the query runtime. HF resolves explicit shards before inference.
 fn build_native_listing_table(
     infer_handle: &Handle,
     runtime_env: Arc<RuntimeEnv>,
@@ -197,14 +181,12 @@ fn build_native_listing_table(
     glob: &str,
 ) -> DFResult<Arc<dyn TableProvider>> {
     use datafusion::arrow::datatypes::Schema;
-    use datafusion::datasource::listing::ListingOptions;
     use datafusion::datasource::MemTable;
 
     if kind == "text" {
         return build_native_text_table(registry, glob);
     }
 
-    let file_format = native_file_format(kind)?;
     let fn_name = format!("read_{kind}");
 
     let empty_table = || -> DFResult<Arc<dyn TableProvider>> {
@@ -222,10 +204,6 @@ fn build_native_listing_table(
         return empty_table();
     }
 
-    // Explicit files/globs select their own files. Bare directories get format-specific
-    // discovery below; a global extension filter would change explicit selections and cannot
-    // represent both `.json` and `.jsonl`.
-    let options = ListingOptions::new(file_format).with_file_extension("");
     let kind = kind.to_owned();
     let source = glob.to_owned();
 
@@ -242,16 +220,8 @@ fn build_native_listing_table(
         None => state,
     };
     let task = infer_handle.spawn(async move {
-        let out = infer_native_tabular_table(
-            &state,
-            &kind,
-            &source,
-            urls,
-            !is_hf,
-            options,
-            &parquet_schemas,
-        )
-        .await;
+        let out =
+            infer_native_tabular_table(&state, &kind, &source, urls, is_hf, &parquet_schemas).await;
         let _ = tx.send(out);
     });
     let inferred =
@@ -289,21 +259,21 @@ async fn infer_native_tabular_table(
     kind: &str,
     source_input: &str,
     urls: Vec<datafusion::datasource::listing::ListingTableUrl>,
-    check_glob: bool,
-    options: datafusion::datasource::listing::ListingOptions,
+    is_hf: bool,
     parquet_schemas: &crate::tabular_source::ParquetSchemaMemo,
 ) -> DFResult<Option<Arc<dyn TableProvider>>> {
     use datafusion::datasource::file_format::parquet::ParquetFormat;
-    use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
+    use datafusion::datasource::listing::{ListingOptions, ListingTable, ListingTableConfig};
 
-    if check_glob {
+    let format = native_file_format(kind)?;
+    if !is_hf {
         let url = &urls[0]; // Non-HF resolution returns one URL.
         let (source, files) = TabularSource::bind(state, kind, url.clone()).await?;
         // With no matching non-empty files, return an empty table. Invalid data still fails inference.
         if files.is_empty() {
             return Ok(None);
         }
-        let schema = match options.format.downcast_ref::<ParquetFormat>() {
+        let schema = match format.downcast_ref::<ParquetFormat>() {
             Some(parquet) => {
                 crate::tabular_source::infer_parquet_schema(
                     state,
@@ -316,7 +286,7 @@ async fn infer_native_tabular_table(
             }
             None => {
                 let store = crate::source_stores::execution_store(state, &url.object_store())?;
-                options.format.infer_schema(state, &store, &files).await?
+                format.infer_schema(state, &store, &files).await?
             }
         };
         // Keep the original selector, including any glob suffix or Azure alias.
@@ -334,10 +304,12 @@ async fn infer_native_tabular_table(
         return Ok(Some(Arc::new(crate::tabular_source::TabularTable::new(
             schema,
             source,
-            options.format,
+            format,
             discovery_context,
         ))));
     }
+    // Explicit HF shards already encode the selection, including .jsonl.
+    let options = ListingOptions::new(format).with_file_extension("");
     let config = ListingTableConfig::new_with_multi_paths(urls).with_listing_options(options);
     Ok(Some(Arc::new(ListingTable::try_new(
         config.infer_schema(state).await?,
@@ -928,7 +900,6 @@ mod tabular_directory_metadata_tests {
         array::{ArrayRef, Int64Array},
         record_batch::RecordBatch,
     };
-    use datafusion::datasource::listing::ListingOptions;
     use datafusion::parquet::arrow::ArrowWriter;
     use datafusion::prelude::SessionContext;
     use futures::stream::BoxStream;
@@ -1171,15 +1142,12 @@ mod tabular_directory_metadata_tests {
                 }
                 let ctx = SessionContext::new();
                 ctx.register_object_store(&Url::parse("memory://bucket").unwrap(), store.clone());
-                let options =
-                    ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension("");
                 let table = infer_native_tabular_table(
                     &ctx.state(),
                     kind,
                     "memory://bucket/folder/",
                     vec![parse_native_listing_url("memory://bucket/folder/").unwrap()],
-                    true,
-                    options,
+                    false,
                     &Default::default(),
                 )
                 .await
@@ -1253,9 +1221,7 @@ mod tabular_directory_metadata_tests {
                         kind,
                         source.as_str(),
                         vec![url.clone()],
-                        true,
-                        ListingOptions::new(native_file_format(kind).unwrap())
-                            .with_file_extension(""),
+                        false,
                         &Default::default(),
                     )
                     .await
@@ -1299,8 +1265,7 @@ mod tabular_directory_metadata_tests {
                 kind,
                 "memory://bucket/data.unusual",
                 vec![parse_native_listing_url("memory://bucket/data.unusual").unwrap()],
-                true,
-                ListingOptions::new(native_file_format(kind).unwrap()).with_file_extension(""),
+                false,
                 &Default::default(),
             )
             .await
