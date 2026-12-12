@@ -86,12 +86,12 @@ _ARROW_COMPARISONS = {
 }
 
 
-def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
+def _dataset_partition_filter_columns(dataset: Any, parts: list[Any]) -> set[str]:
     """Find typed partition constants that can be compared without reading file schemas."""
     import pyarrow as pa
     import pyarrow.dataset as ds
 
-    if not isinstance(dataset, ds.FileSystemDataset) or dataset.partitioning is None:
+    if not parts or dataset.partitioning is None:
         return set()
     schema = dataset.schema
     columns = {
@@ -103,10 +103,9 @@ def _dataset_partition_filter_columns(dataset: Any) -> set[str]:
     if not columns:
         return columns
 
-    # The public get_fragments() rejects filtered datasets. Inspect only their
-    # stored partition expressions, which do not open files or read footers.
+    # Reuse the selected fragments without opening files or reading footers.
     try:
-        for fragment in dataset._get_fragments(None):
+        for fragment in parts:
             columns.intersection_update(ds.get_partition_keys(fragment.partition_expression))
             if not columns:
                 break
@@ -202,7 +201,7 @@ def _dataset_scan(
     # For plain Parquet, only pass SQL comparisons to Arrow after verifying
     # physical types at execution. Other datasets keep partition-only pruning.
     check_schema = refresh and not options and not len(dataset.partitioning.schema)
-    partition_columns = _dataset_partition_filter_columns(dataset)
+    partition_columns = _dataset_partition_filter_columns(dataset, parts)
     columns: dict[str, tuple[Any, type]] = {}
     for field in dataset.schema:
         if not check_schema and field.name not in partition_columns:
