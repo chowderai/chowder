@@ -34,6 +34,8 @@ license-files = [
     "python/chowder/runtime/model-notices/whisper/NOTICE.txt",
     "python/chowder/runtime/model-notices/tatr/LICENSE.txt",
     "python/chowder/runtime/model-notices/tatr/NOTICE.txt",
+    "vendor/datafusion-datasource-parquet/LICENSE.txt",
+    "vendor/datafusion-datasource-parquet/NOTICE.txt",
     "vendor/datafusion-sql/LICENSE.txt",
     "vendor/datafusion-sql/NOTICE.txt",
     "vendor/mnn-3.6.1/LICENSE.txt",
@@ -154,6 +156,8 @@ cache-keys = [
     { file = "src/**/*.c" },
     { file = "vendor/whisper-cpp/include/**/*" },
     { file = "vendor/mnn-3.6.1/**/*" },
+    { file = "vendor/datafusion-datasource-parquet/src/**/*.rs" },
+    { file = "vendor/datafusion-datasource-parquet/Cargo.toml" },
     { file = "vendor/datafusion-sql/src/**/*.rs" },
     { file = "vendor/datafusion-sql/Cargo.toml" },
 ]

@@ -249,6 +249,53 @@ def test_read_parquet_orders_multi_file_struct_projection_by_an_unselected_colum
 
 
 @pytest.mark.parametrize("dtype", [pa.float32(), pa.float64()])
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("layout", ["file", "row_group", "page"])
+def test_parquet_nan_filters_match_memory(tmp_path: Path, dtype, external, layout) -> None:
+    path = tmp_path / "values.parquet"
+    values = [3.0, math.nan, -math.nan, 2.0]
+    if layout != "file":
+        values.extend([-20.0, 20.0, None, 0.0])
+    memory = pa.table({"id": range(len(values)), "v": pa.array(values, dtype)})
+    options = {
+        "file": {},
+        "row_group": {"row_group_size": 4},
+        "page": {
+            "write_page_index": True,
+            "data_page_size": 1,
+            "write_batch_size": 4,
+            "use_dictionary": False,
+        },
+    }
+    _write(path, memory, **options[layout])
+    with chowder.Engine() as engine:
+        source = f"read_parquet('{path}')"
+        if external:
+            engine.sql(f"CREATE EXTERNAL TABLE samples STORED AS PARQUET LOCATION '{path}'").close()
+            source = "samples"
+        for predicate in ("v > 10", "v >= 10", "v < -10", "v = 'NaN'::double", "v >= 2"):
+            query = f"SELECT id FROM {{}} WHERE {predicate} ORDER BY id"
+            expected = engine.sql(query.format("memory")).to_arrow_table()
+            assert engine.sql(query.format(source)).to_arrow_table().equals(expected), predicate
+
+
+@pytest.mark.parametrize("dtype", [pa.float32(), pa.float64()])
+@pytest.mark.parametrize("sign", [-1.0, 1.0])
+@pytest.mark.parametrize("collect", ["true", "false"])
+def test_parquet_nan_is_not_constant(tmp_path: Path, dtype, sign, collect) -> None:
+    path = tmp_path / "values.parquet"
+    _write(path, pa.table({"v": pa.array([math.copysign(math.nan, sign), 1.5], dtype)}))
+    with chowder.Engine() as engine:
+        engine.sql(f"SET datafusion.execution.collect_statistics = {collect}").close()
+        engine.sql(f"CREATE EXTERNAL TABLE samples STORED AS PARQUET LOCATION '{path}'").close()
+        for source in (f"read_parquet('{path}')", "samples"):
+            values = engine.sql(f"SELECT v FROM {source}").to_arrow_table().column("v")
+            nan, finite = values.to_pylist()
+            assert math.isnan(nan) and math.copysign(1.0, nan) == sign
+            assert finite == 1.5
+
+
+@pytest.mark.parametrize("dtype", [pa.float32(), pa.float64()])
 @pytest.mark.parametrize("sign", [-1.0, 1.0])
 def test_external_parquet_float_extrema_match_row_scan(tmp_path: Path, dtype, sign: float) -> None:
     path = tmp_path / "values.parquet"
@@ -264,6 +311,17 @@ def test_external_parquet_float_extrema_match_row_scan(tmp_path: Path, dtype, si
     finite, nan = ("hi", "lo") if sign < 0 else ("lo", "hi")
     assert results[0][finite] == results[1][finite] == (3.0 if sign < 0 else 2.0)
     assert all(math.isnan(row[nan]) and math.copysign(1.0, row[nan]) == sign for row in results)
+
+
+def test_parquet_nan_keeps_integer_and_null_pruning(tmp_path: Path) -> None:
+    path = tmp_path / "values.parquet"
+    table = pa.table({"i": range(6), "v": [math.nan, 1.5, None, None, 1.5, math.nan]})
+    _write(path, table, row_group_size=2)
+    query = f"SELECT i FROM read_parquet('{path}') WHERE i >= 2 AND v > 10"
+    with chowder.Engine() as engine:
+        assert engine.sql(query).to_arrow_table().column("i").to_pylist() == [5]
+        plan = engine.sql(f"EXPLAIN ANALYZE {query}").to_arrow_table()
+    assert "row_groups_pruned_statistics=3 total → 1 matched" in plan.column("plan")[0].as_py()
 
 
 def test_external_parquet_integer_extrema_and_count_still_use_footer(tmp_path: Path) -> None:

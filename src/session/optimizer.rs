@@ -2,18 +2,9 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::datatypes::DataType;
-use datafusion::common::config::ConfigOptions;
-use datafusion::common::stats::Precision;
-use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode};
 use datafusion::common::{internal_datafusion_err, Result};
-use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::execution::context::SessionContext;
 use datafusion::logical_expr::ScalarUDF;
-use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_plan::ExecutionPlan;
-use datafusion_datasource::file_scan_config::FileScanConfigBuilder;
-use datafusion_datasource::source::DataSourceExec;
 use pyo3::prelude::*;
 
 use crate::ai::memo::InferMemo;
@@ -72,68 +63,6 @@ where
     Ok(rules)
 }
 
-/// Parquet footer bounds can omit NaNs that DataFusion's row aggregates include
-/// in their floating-point ordering. Keep the bounds as estimates so they cannot
-/// be substituted for an exact MIN or MAX.
-#[derive(Debug)]
-struct ParquetFloatBounds;
-
-impl PhysicalOptimizerRule for ParquetFloatBounds {
-    fn optimize(
-        &self,
-        plan: Arc<dyn ExecutionPlan>,
-        _config: &ConfigOptions,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        plan.transform_up(|plan| {
-            let Some((scan, _)) = plan
-                .downcast_ref::<DataSourceExec>()
-                .and_then(|exec| exec.downcast_to_file_source::<ParquetSource>())
-            else {
-                return Ok(Transformed::no(plan));
-            };
-
-            let mut statistics = scan.statistics();
-            let mut changed = false;
-            for (field, column) in scan
-                .file_schema()
-                .fields()
-                .iter()
-                .zip(&mut statistics.column_statistics)
-            {
-                let data_type = field.data_type();
-                if !data_type.is_floating()
-                    && !matches!(data_type, DataType::Dictionary(_, value) if value.is_floating())
-                {
-                    continue;
-                }
-                for bound in [&mut column.min_value, &mut column.max_value] {
-                    if matches!(bound, Precision::Exact(_)) {
-                        *bound = std::mem::take(bound).to_inexact();
-                        changed = true;
-                    }
-                }
-            }
-
-            if !changed {
-                return Ok(Transformed::no(plan));
-            }
-            let config = FileScanConfigBuilder::from(scan.clone())
-                .with_statistics(statistics)
-                .build();
-            Ok(Transformed::yes(DataSourceExec::from_data_source(config)))
-        })
-        .data()
-    }
-
-    fn name(&self) -> &str {
-        "parquet_float_bounds"
-    }
-
-    fn schema_check(&self) -> bool {
-        true
-    }
-}
-
 /// DataFusion's physical rules with Chowder rules spliced at name-keyed positions.
 ///
 /// Missing anchors fail session setup. File-scan AI/kNN rewrites must precede
@@ -155,11 +84,7 @@ pub(super) fn build_physical_rules(
         )
         .for_file_scans(),
     );
-    let mut physical_rules =
-        datafusion::physical_optimizer::optimizer::PhysicalOptimizer::new().rules;
-    let aggregate_statistics =
-        required_position(&physical_rules, |rule| rule.name(), "aggregate_statistics")?;
-    physical_rules.insert(aggregate_statistics, Arc::new(ParquetFloatBounds));
+    let physical_rules = datafusion::physical_optimizer::optimizer::PhysicalOptimizer::new().rules;
     // Strip streaming scan repartitioning after EnforceDistribution inserts it.
     // Preserve LIMIT short-circuit without disabling in-memory parallelism.
     let strip_streaming_repartition: PhysRule =
