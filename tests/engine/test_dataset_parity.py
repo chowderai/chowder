@@ -319,3 +319,59 @@ def test_skip_only_proven_empty_parquet_fragments(tmp_path, monkeypatch):
         scanners.clear()
         assert query.to_arrow_table()[0][0].as_py() == 36
         assert len(scanners) == 3
+
+
+@pytest.mark.parametrize("kind", ["schema", "manual"])
+def test_replay_whole_parquet_without_partitioning(tmp_path, kind):
+    path = tmp_path / "part.parquet"
+    pq.write_table(pa.table({"x": [1, 2]}), path)
+    data = ds.dataset(path)
+    if kind == "schema":
+        data = data.replace_schema(data.schema)
+    else:
+        data = ds.FileSystemDataset(
+            list(data.get_fragments()), data.schema, data.format, data.filesystem
+        )
+    with chowder.Engine() as engine:
+        engine._register_dataset("src", data)
+        with (
+            engine.sql("SELECT count(*) FROM src") as count,
+            engine.sql("SELECT sum(x) FROM src") as total,
+        ):
+            assert count.to_arrow_table()[0][0].as_py() == 2
+            assert total.to_arrow_table()[0][0].as_py() == 3
+            pq.write_table(pa.table({"x": range(39)}), path, row_group_size=10)
+            assert count.to_arrow_table()[0][0].as_py() == 39
+            assert total.to_arrow_table()[0][0].as_py() == 741
+
+
+@pytest.mark.parametrize("groups", [[], [0], [1]])
+@pytest.mark.parametrize("pre_read", [False, True])
+def test_replay_explicit_parquet_groups(tmp_path, groups, pre_read):
+    path = tmp_path / "part.parquet"
+    pq.write_table(pa.table({"x": range(4)}), path, row_group_size=2)
+    source = ds.dataset(path)
+    fragment = source.format.make_fragment(
+        str(path), filesystem=source.filesystem, row_groups=groups
+    )
+    data = ds.FileSystemDataset([fragment], source.schema, source.format, source.filesystem)
+    if pre_read:
+        data.to_table()
+    with chowder.Engine() as engine, engine.sql("SELECT x FROM data") as query:
+        assert query.to_arrow_table()["x"].to_pylist() == [x for x in range(4) if x // 2 in groups]
+        pq.write_table(pa.table({"x": range(10, 19)}), path, row_group_size=3)
+        assert query.to_arrow_table()["x"].to_pylist() == [
+            10 + x for x in range(9) if x // 3 in groups
+        ]
+
+
+def test_pre_read_schema_replacement_preserves_exposed_group_ids(tmp_path):
+    path = tmp_path / "part.parquet"
+    pq.write_table(pa.table({"x": [1, 2]}), path)
+    data = ds.dataset(path)
+    data = data.replace_schema(data.schema)
+    assert data.to_table().num_rows == 2
+    with chowder.Engine() as engine, engine.sql("SELECT x FROM data") as query:
+        assert query.to_arrow_table()["x"].to_pylist() == [1, 2]
+        pq.write_table(pa.table({"x": range(9)}), path, row_group_size=3)
+        assert query.to_arrow_table()["x"].to_pylist() == [0, 1, 2]

@@ -6,6 +6,7 @@ import logging
 import operator
 import sys
 from collections.abc import Iterator
+from copy import copy
 from functools import cache
 from itertools import batched
 from typing import TYPE_CHECKING, Any
@@ -145,12 +146,28 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     # after file replacement can silently drop new groups, even with cache_metadata=False.
     # Isolate discovery-created fragments per scan. A manually assembled dataset has
     # no partitioning object and may carry explicit (even empty) row-group subsets.
-    refresh = (
+    parquet = (
         type(dataset) is ds.FileSystemDataset
         and bool(parts)
         and isinstance(dataset.format, ds.ParquetFileFormat)
-        and dataset.partitioning is not None
     )
+    refresh = parquet and dataset.partitioning is not None
+
+    templates: dict[Any, Any] = {}
+
+    def selected_fragment(part: Any) -> Any:
+        # replace_schema(), union children and manual fragments have no
+        # partitioning. Capture Arrow's selection BEFORE loading its footer
+        # turns an unspecified selection into a fixed list of row groups.
+        raise_if_cancelled()
+        if part.buffer is not None:
+            return part
+        if part not in templates:
+            templates.setdefault(part, copy(part))
+        # Arrow copies an explicit [] as "all". Never widen that selection.
+        if part.num_row_groups == 0:
+            return part
+        return copy(templates[part])
 
     # For plain Parquet, only pass SQL comparisons to Arrow after verifying
     # physical types at execution. Other datasets keep partition-only pruning.
@@ -205,7 +222,13 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
         # predicate cannot be used here because Arrow can cast columns on read.
         fragments = iter(group)
         if type(dataset) is ds.FileSystemDataset and predicate is not None and not check_schema:
-            fragments = files(group).get_fragments(filter=predicate)
+            if parquet and not refresh:
+                # Keep the original identity for the saved selection.
+                fragments = (
+                    part for part in group if any(files([part]).get_fragments(filter=predicate))
+                )
+            else:
+                fragments = files(group).get_fragments(filter=predicate)
 
         # Reopen discovered paths lazily. A copy can inherit stale row groups.
         if refresh:
@@ -217,6 +240,8 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
                 )
                 for part in fragments
             )
+        elif parquet:
+            fragments = map(selected_fragment, fragments)
 
         # Direct streams and LIMIT stay serial. Amortize scanner setup only
         # for parallel file scans without per-fragment filter decisions.
