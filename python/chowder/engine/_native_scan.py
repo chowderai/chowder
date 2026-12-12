@@ -228,9 +228,15 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
             scan_filter = predicate
             if is_file:
                 if check_schema and predicate is not None:
-                    if not chunk[0].physical_schema.equals(dataset.schema):
-                        scan_filter = None
+                    fragment = chunk[0]
+                    compatible = fragment.physical_schema.equals(dataset.schema)
                     raise_if_cancelled()
+                    if not compatible:
+                        scan_filter = None
+                    elif fragment.subset(filter=predicate).num_row_groups == 0:
+                        # Arrow already has the footer. Avoid starting a scanner
+                        # when its statistics rule out every row group.
+                        continue
                 subset = files(list(chunk))
             else:
                 subset = chunk[0]
