@@ -12,79 +12,77 @@ use datafusion::execution::TaskContext;
 use object_store::ObjectStore;
 use url::{Position, Url};
 
-#[derive(Default)]
-pub(crate) struct ExecutionStores(Mutex<HashMap<ObjectStoreUrl, Arc<dyn ObjectStore>>>);
+type StoreMap = HashMap<String, Arc<dyn ObjectStore>>;
+
+/// Share one set of bindings between planning and physical reads. Eager DDL
+/// creates its task before physical planning can discover sources in views.
+#[derive(Clone, Default)]
+pub(crate) struct ExecutionStores(Arc<Mutex<StoreMap>>);
 
 impl ExecutionStores {
-    /// The registry lookup only clones a registered client. No lock spans a storage request.
+    fn bindings(&self) -> std::sync::MutexGuard<'_, StoreMap> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn resolve(
         &self,
         runtime: &RuntimeEnv,
         origin: &ObjectStoreUrl,
     ) -> Result<Arc<dyn ObjectStore>> {
-        let mut stores = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(store) = stores.get(origin) {
+        let url: &Url = origin.as_ref();
+        // Include the username: ABFS uses it for the container.
+        let key = &url[..Position::BeforePath];
+        if let Some(store) = self.bindings().get(key) {
             return Ok(Arc::clone(store));
         }
+        // An eager runtime can itself consult these bindings. Never call the
+        // registry under the lock. Concurrent resolvers keep the first client.
         let store = runtime.object_store(origin)?;
-        stores.insert(origin.clone(), Arc::clone(&store));
-        Ok(store)
+        Ok(Arc::clone(
+            self.bindings().entry(key.to_owned()).or_insert(store),
+        ))
     }
 
-    /// DataFusion opens files lazily using the task's registry. Snapshot only the
-    /// bound origins after planning so every partition uses the discovery client.
     pub(crate) fn bind_task(&self, task: TaskContext) -> TaskContext {
-        let stores = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stores.is_empty() {
+        if self.bindings().is_empty() {
             return task;
         }
-        let bound = stores
-            .iter()
-            .map(|(origin, store)| {
-                let url: &Url = origin.as_ref();
-                (url[..Position::BeforePath].to_owned(), Arc::clone(store))
-            })
-            .collect();
-        drop(stores);
-        let runtime = task.runtime_env();
-        task.with_runtime(Arc::new(RuntimeEnv {
+        let runtime = self.bind_runtime(&task.runtime_env());
+        task.with_runtime(runtime)
+    }
+
+    pub(crate) fn bind_runtime(&self, runtime: &RuntimeEnv) -> Arc<RuntimeEnv> {
+        Arc::new(RuntimeEnv {
             memory_pool: Arc::clone(&runtime.memory_pool),
             disk_manager: Arc::clone(&runtime.disk_manager),
             cache_manager: Arc::clone(&runtime.cache_manager),
             object_store_registry: Arc::new(TaskStores {
-                bound,
+                bound: self.clone(),
                 session: Arc::clone(&runtime.object_store_registry),
             }),
-        }))
+        })
     }
 }
 
 struct TaskStores {
-    bound: HashMap<String, Arc<dyn ObjectStore>>,
+    bound: ExecutionStores,
     session: Arc<dyn ObjectStoreRegistry>,
 }
 
 impl std::fmt::Debug for TaskStores {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TaskStores")
-            .field("origins", &self.bound.len())
-            .finish()
+        f.debug_struct("TaskStores").finish_non_exhaustive()
     }
 }
 
 impl ObjectStoreRegistry for TaskStores {
     fn get_store(&self, url: &Url) -> Result<Arc<dyn ObjectStore>> {
-        // Include the username: ABFS uses it for the container.
-        match self.bound.get(&url[..Position::BeforePath]) {
-            Some(store) => Ok(Arc::clone(store)),
-            None => self.session.get_store(url),
+        if let Some(store) = self.bound.bindings().get(&url[..Position::BeforePath]) {
+            return Ok(Arc::clone(store));
         }
+        self.session.get_store(url)
     }
 
     fn register_store(
@@ -195,6 +193,21 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(&runtime.cache_manager, &scoped.cache_manager));
         assert!(Arc::ptr_eq(&runtime.memory_pool, &scoped.memory_pool));
+    }
+
+    #[test]
+    fn eager_runtime_sees_bindings_discovered_during_physical_planning() {
+        let session = RuntimeEnv::default();
+        let origin = ObjectStoreUrl::parse("memory://bucket").unwrap();
+        let stores = ExecutionStores::default();
+        let eager = stores.bind_runtime(&session);
+        let a: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let b: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        session.register_object_store(origin.as_ref(), a.clone());
+        stores.resolve(&eager, &origin).unwrap();
+        session.register_object_store(origin.as_ref(), b.clone());
+        assert!(Arc::ptr_eq(&eager.object_store(&origin).unwrap(), &a));
+        assert!(Arc::ptr_eq(&session.object_store(&origin).unwrap(), &b));
     }
 
     #[test]

@@ -290,3 +290,58 @@ def test_lazy_scan_keeps_planning_store_until_next_execution(
         with _azure_peer(monkeypatch, {path: replacement}):
             assert engine.sql(query).to_arrow_table().to_pylist() == [{"a": 3}]
             assert saved.to_arrow_table().to_pylist() == [{"a": 3}]
+
+
+@pytest.mark.parametrize("via_view", [False, True], ids=["create", "replace-from-view"])
+@pytest.mark.parametrize(
+    "kind, first, second",
+    [
+        ("csv", b"a\n1\n", b"b\n2\n"),
+        ("json", b'{"a":1}\n', b'{"b":2}\n'),
+        ("parquet", _parquet_bytes([1], column="a"), _parquet_bytes([2], column="b")),
+    ],
+)
+def test_ctas_keeps_discovery_store_during_eager_collection(
+    monkeypatch, kind, first, second, via_view
+):
+    path = f"/container/folder/values.{kind}"
+    other = path.replace("values", "other")
+    query = f"SELECT * FROM read_{kind}('az://acct.blob.core.windows.net{path}')"
+    started, resume = threading.Event(), threading.Event()
+    armed = False
+
+    def gate(head, _):
+        if armed and head:
+            started.set()
+            assert resume.wait(15)
+
+    with (
+        chowder.Engine() as engine,
+        _azure_peer(monkeypatch, {path: first}, gate=gate),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        statement = f"CREATE TABLE captured AS {query}"
+        if via_view:
+            # No URI in the statement. The source binds only when DataFusion
+            # plans the view inside the eager execution context.
+            engine.sql(f"CREATE VIEW source_view AS {query}").close()
+            engine.sql("CREATE TABLE captured AS SELECT 0 AS a").close()
+            statement = "CREATE OR REPLACE TABLE captured AS SELECT * FROM source_view"
+        armed = True
+        pending = pool.submit(lambda: engine.sql(statement).close())
+        try:
+            assert started.wait(10)
+            with _azure_peer(monkeypatch, {path: second, other: second}) as (requests, _):
+                try:
+                    assert engine.sql(
+                        query.replace("values", "other")
+                    ).to_arrow_table().to_pylist() == [{"b": 2}]
+                finally:
+                    resume.set()
+                pending.result(timeout=10)
+                assert engine.sql("SELECT * FROM captured").to_arrow_table().to_pylist() == [
+                    {"a": 1}
+                ]
+                assert path not in requests
+        finally:
+            resume.set()
