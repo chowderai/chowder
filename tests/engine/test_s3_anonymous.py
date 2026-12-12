@@ -776,3 +776,13 @@ def test_live_public_s3_image_without_credentials_or_region(clean_aws, monkeypat
         )
     assert len(row) == 1
     assert row[0]["width"] > 0 and row[0]["height"] > 0
+
+
+def test_native_preflight_keeps_reader_labels_with_each_uri():
+    from chowder.engine._engine import _native_source_uris
+
+    assert _native_source_uris(
+        "SELECT * FROM READ_CSV('s3://a/prefix') "
+        "JOIN 's3://b/data.parquet' ON true "
+        "JOIN read_json('s3://a/prefix') ON true"
+    ) == {"s3://a/prefix": {"read_csv", "read_json"}, "s3://b/data.parquet": {"read_parquet"}}
