@@ -1,7 +1,10 @@
 //! Interruptible query planning and physical-execution construction.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
@@ -46,6 +49,41 @@ pub(super) fn require_sync_runtime_boundary(operation: &str) -> PyResult<()> {
     Ok(())
 }
 
+struct UnparkThread(std::thread::Thread);
+
+impl Wake for UnparkThread {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Polls `future` on this thread until it completes or `timeout` passes. A Tokio timer would
+/// not do: its driver runs on the runtime's workers, and native query work can keep all of them
+/// busy for the whole query.
+fn poll_for<F: Future + Unpin>(
+    rt: &SafeRuntime,
+    future: &mut F,
+    timeout: Duration,
+) -> Option<F::Output> {
+    let _runtime = rt.enter();
+    let waker = Waker::from(Arc::new(UnparkThread(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Poll::Ready(output) = Pin::new(&mut *future).poll(&mut cx) {
+            return Some(output);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 pub(super) fn block_on_interruptible<F, T>(
     py: Python<'_>,
     rt: &SafeRuntime,
@@ -60,13 +98,14 @@ where
     loop {
         let outcome = py.detach(|| {
             crate::query_cancel::with_current(cancellation, || {
-                rt.block_on(async {
+                let mut step = Box::pin(async {
                     tokio::select! {
                         result = &mut future => Interruptible::Ready(result),
                         _ = cancellation.cancelled() => Interruptible::Cancelled,
-                        _ = tokio::time::sleep(crate::query_cancel::POLL_INTERVAL) => Interruptible::CheckSignals,
                     }
-                })
+                });
+                poll_for(rt, &mut step, crate::query_cancel::POLL_INTERVAL)
+                    .unwrap_or(Interruptible::CheckSignals)
             })
         });
         match outcome {
