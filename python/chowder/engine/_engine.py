@@ -70,24 +70,22 @@ def _config_fingerprint(config: dict[str, str], scheme: str | None = None) -> st
     return hashlib.sha256(repr(material).encode()).hexdigest()
 
 
-def _native_source_uris(query: str, kinds: frozenset[str]) -> set[str]:
-    """Extract native source URIs for ``kinds`` from function args and extension-routed literals."""
+def _native_source_uris(query: str) -> dict[str, set[str]]:
+    """Collect reader labels once per URI for remote store registration."""
     import re
 
-    from chowder.arrow._source_kinds import EXTS_BY_KIND, READ_FN_BY_KIND
+    from chowder.arrow._source_kinds import EXTS_BY_KIND, NATIVE_KINDS, READ_FN_BY_KIND
 
-    if not kinds:
-        return set()
-    fn_alt = "|".join(re.escape(READ_FN_BY_KIND[kind]) for kind in sorted(kinds))
-    extensions = sorted(set().union(*(EXTS_BY_KIND[kind] for kind in kinds)), key=len, reverse=True)
-    ext_alt = "|".join(re.escape(extension) for extension in extensions)
-    uris = set(re.findall(rf"""(?:{fn_alt})\(\s*['"]([^'"]+)['"]""", query, re.IGNORECASE))
-    uris.update(
-        re.findall(
-            rf"""['"]([a-zA-Z][a-zA-Z0-9+.-]*://[^'"]+\.(?:{ext_alt}))['"]""",
-            query,
-        )
-    )
+    readers = {ext: READ_FN_BY_KIND[k] for k in NATIVE_KINDS for ext in EXTS_BY_KIND[k]}
+    functions = "|".join(map(re.escape, sorted(set(readers.values()))))
+    extensions = "|".join(map(re.escape, sorted(readers)))
+    uris: dict[str, set[str]] = {}
+    for fn, uri in re.findall(rf"""({functions})\(\s*['"]([^'"]+)['"]""", query, re.IGNORECASE):
+        uris.setdefault(uri, set()).add(fn.lower())
+    for uri, ext in re.findall(
+        rf"""['"]([a-zA-Z][a-zA-Z0-9+.-]*://[^'"]+\.({extensions}))['"]""", query
+    ):
+        uris.setdefault(uri, set()).add(readers[ext])
     return uris
 
 
@@ -866,33 +864,12 @@ class Engine:
     def _register_native_source_stores(
         self, query: str, *, execution: _QueryExecution | None = None
     ) -> None:
-        """Register the object store for each remote NATIVE-source reference (``read_text`` /
-        ``read_json`` / ``read_csv`` / ``read_parquet`` / ``read_mcap``), so its Rust-native file
-        table streams the file using range reads and format-specific pushdown rather than the
-        whole-file blob layer. Without a registered store the native reader raises
-        "No suitable object store found".
+        """Bind remote readers to one store per authority for this execution.
 
-        Covers the object-store schemes (``s3``/``gs``/``az``/``http(s)``) AND ``hf://`` (datasets +
-        buckets — the ``https://huggingface.co`` store with a bearer token; the file URLs are
-        resolved through the Python SourceRegistry/Hub SDK callback during Rust planning).
-        Idempotent per (authority, resolved
-        credential fingerprint) — creds re-resolve per referencing query (the blob path's per-build
-        freshness), so a rotated STS token / mid-session ``hf auth login`` re-registers while an
-        unchanged chain skips the rebuild. Like
-        :meth:`_register_hf_tabular`, we can't tell a table ref from a string literal without the
-        planner, so we register for every ``read_<native>('<remote>')`` arg AND every bare remote
-        native-extension literal (``.txt``/``.log``/``.json``/``.jsonl``/``.csv``/``.parquet``/
-        ``.mcap``); a store that's never scanned is harmless. The read-fn names + extensions are
-        DERIVED from ``NATIVE_KINDS`` + the source-kind maps, so a new native TVF is covered
-        automatically.
-        Creds resolve like every other remote path (``_resolve_remote_config`` — botocore's chain
-        for s3, so a ``~/.aws`` profile reaches this reader too; ``huggingface_hub.get_token`` for
-        hf)."""
-        from chowder.arrow._source_kinds import NATIVE_KINDS, READ_FN_BY_KIND
-
-        # Derive native readers and extensions from the source-kind maps.
-        native_fns = sorted(READ_FN_BY_KIND[k] for k in NATIVE_KINDS)
-        if not any(fn in query for fn in native_fns) and "://" not in query:
+        Re-resolve credentials on each referencing query to pick up rotation.
+        Preflight also sees quoted URI literals before the planner resolves table names.
+        """
+        if "://" not in query:
             return
 
         from chowder.engine._backends import (
@@ -902,15 +879,7 @@ class Engine:
             _resolve_remote_config,
         )
 
-        object_store_schemes = tuple(s for s in _REMOTE_DOC_SCHEMES if s != _HF_SCHEME)
-        # `read_<native>(...)` args (any path — incl. a bare dir with no extension) + bare remote
-        # native-extension literals
-        # (`.txt`/`.log`/`.json`/`.jsonl`/`.csv`/`.parquet`/`.mcap`; the
-        # `FROM 's3://…/*.parquet'`
-        # extension-routed form). The native readers share this registration; format-specific
-        # readers differ downstream, including custom text and MCAP sources.
-        uris = _native_source_uris(query, NATIVE_KINDS)
-
+        uris = _native_source_uris(query)
         if any(uri.startswith(_HF_SCHEME) for uri in uris):
             # hf:// (datasets + buckets): ONE `https://huggingface.co` store (bearer token) for
             # every hf ref; Rust planning calls the Python SourceRegistry/Hub SDK resolver for file
@@ -925,28 +894,20 @@ class Engine:
                 self._session.register_object_store("https://huggingface.co", config)
                 self._native_stores_registered[_HF_SCHEME] = fp
 
-        stores_by_authority: dict[str, str] = {}
+        stores_by_authority: dict[str, tuple[str, set[str]]] = {}
         for uri in sorted(uris):
             if uri.startswith(_HF_SCHEME):
                 continue
-            if not uri.startswith(object_store_schemes):
+            if not uri.startswith(_REMOTE_DOC_SCHEMES):
                 continue
             store_uri, _ = _normalize_azure_uri(uri)
-            parts = store_uri.split("/", 3)  # ["s3:", "", "bucket", "rest…"]
-            authority = "/".join(parts[:3]) if len(parts) >= 3 else store_uri
-            stores_by_authority.setdefault(authority, store_uri)
+            authority = "/".join(store_uri.split("/", 3)[:3])
+            _, readers = stores_by_authority.setdefault(authority, (store_uri, set()))
+            readers.update(uris[uri])
 
-        for authority, store_uri in sorted(stores_by_authority.items()):
+        for authority, (store_uri, readers) in sorted(stores_by_authority.items()):
             if store_uri.startswith("s3://"):
-                readers = [
-                    READ_FN_BY_KIND[kind]
-                    for kind in sorted(NATIVE_KINDS)
-                    if any(
-                        "/".join(uri.split("/", 3)[:3]) == authority
-                        for uri in _native_source_uris(query, frozenset({kind}))
-                    )
-                ]
-                with self._s3_access.scope(" / ".join(readers) or "S3 source"):
+                with self._s3_access.scope(" / ".join(sorted(readers))):
                     config = _resolve_remote_config(store_uri)
                 # Reader labels belong to calls; bucket clients are shared across readers/queries.
                 config = {key: value for key, value in config.items() if key != "chowder_s3_reader"}
