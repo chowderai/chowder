@@ -164,6 +164,16 @@ Supported remote data sources include:
 
 See the [data sources documentation](https://docs.chowder.ai/reference/sources/overview) for more details.
 
+SQL reads a PyArrow `Scanner` lazily with the caller's filter and projection. A
+dataset-backed scanner can run again. Create a fresh `Scanner.from_batches` for
+each scan of a one-shot source.
+
+PyArrow controls read-ahead. A paused threaded scanner can buffer about 1 GiB
+even with `batch_readahead=0`. Chowder checks for cancellation when a read
+returns. PyArrow can drain a `use_threads=False` scanner during cleanup, even
+with `LIMIT`. For open-ended sources or strict pull-by-pull control, pass the
+original `RecordBatchReader` directly.
+
 ## Why Chowder?
 
 Chowder brings AI directly into SQL so you can analyze multimodal datasets with the query language you already know and love.

@@ -8,6 +8,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import chowder
@@ -1113,3 +1114,35 @@ def test_whisper_uses_its_native_abort_callback() -> None:
             launch_plan=plan.native_json,
             cancel_check=token.is_set,
         )
+
+
+def test_threaded_scanner_stops_after_interrupted_first_read() -> None:
+    import pyarrow.dataset as ds
+
+    entered = threading.Event()
+    release = threading.Event()
+    drained = threading.Event()
+    schema = pa.schema({"id": pa.int64()})
+
+    batch = pa.record_batch([pa.array([1])], schema=schema)
+
+    def batches():
+        entered.set()
+        assert release.wait(10)
+        for _ in range(10_000):
+            yield batch
+        drained.set()
+
+    scanner = ds.Scanner.from_batches(batches(), schema=schema, use_threads=True, batch_readahead=0)
+    with chowder.Engine() as engine, ThreadPoolExecutor(max_workers=1) as pool:
+        engine._register_dataset("src", scanner)
+        task = pool.submit(lambda: engine.sql("SELECT sum(id) FROM src").to_arrow_table())
+        try:
+            assert entered.wait(5)
+            engine.interrupt()
+            with pytest.raises(chowder.QueryCancelledError):
+                task.result(timeout=2)
+        finally:
+            release.set()
+        # Another engine call would flush deferred generators and mask the bug.
+        assert not drained.wait(1), "scanner drained its input after interruption"

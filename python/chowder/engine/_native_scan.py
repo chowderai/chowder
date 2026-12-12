@@ -164,6 +164,28 @@ def _pyarrow_dataset_provider(dataset: Any) -> PyGenProvider:
     return PyGenProvider(dataset.schema, scan, pushdown_cols=list(columns))
 
 
+def _pyarrow_scanner_provider(name: str, scanner: Any) -> PyGenProvider:
+    import pyarrow as pa
+
+    from chowder._cancel import raise_if_cancelled
+    from chowder._native import PyGenProvider
+
+    def scan(hints: ScanHints) -> Iterator[pa.RecordBatch]:
+        try:
+            for batch in scanner.to_batches():
+                raise_if_cancelled()
+                yield batch if hints.columns is None else batch.select(hints.columns)
+        except pa.ArrowInvalid as error:
+            if "OneShotFragment was already scanned" not in str(error):
+                raise
+            raise RuntimeError(
+                f"in-scope table {name!r} uses a one-shot PyArrow Scanner that was already "
+                "scanned. Create a fresh scanner to run the query again."
+            ) from error
+
+    return PyGenProvider(scanner.projected_schema, scan)
+
+
 def _exports_zero_copy(obj: Any) -> bool:
     """Does obj's arrow-c-stream export ALIAS its own buffers (zero-copy) or COPY?
 
