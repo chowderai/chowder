@@ -49,8 +49,6 @@ use futures::{stream, StreamExt, TryStreamExt};
 use object_store::path::Path;
 use object_store::{Error as StoreError, ObjectMeta, ObjectStore, ObjectStoreExt};
 
-/// Keep the client and its cache namespace together across inference, statistics
-/// and the physical reader. Calculate the namespace once per source, never per file.
 #[derive(Debug)]
 struct ParquetStore {
     client: Arc<dyn ObjectStore>,
@@ -91,9 +89,7 @@ impl TabularTable {
         }
     }
 
-    /// Fold footer counts into one scan statistic. Per-file Statistics would allocate
-    /// an unknown ColumnStatistics for every (file, column) pair, even for COUNT(*).
-    /// A missing count invalidates the total and prevents LIMIT pruning.
+    /// One scan total avoids allocating column statistics for every file.
     async fn count_rows(
         &self,
         state: &dyn Session,
@@ -193,8 +189,7 @@ impl TableProvider for TabularTable {
             )?)));
         }
         let parquet = self.format.downcast_ref::<ParquetFormat>();
-        // Ordinary projections stream directly from the reader. Only a zero-column
-        // scan (e.g. COUNT(*)) or a pushed LIMIT can use footer counts here.
+        // Avoid a footer pass before streaming ordinary projections.
         let need_rows = filters.is_empty()
             && (limit.is_some() || projection.is_some_and(Vec::is_empty))
             && state.config_options().execution.collect_statistics;
@@ -441,24 +436,16 @@ impl TableProvider for PartitionedFileTable {
     }
 }
 
-/// The file's row count, from its row groups, with every column's statistics unknown.
-///
-/// DataFusion treats column statistics as facts about the rows: exact bounds can replace a
-/// column with a constant, and bounds and null counts can answer aggregates or skip files. A
-/// footer's column statistics are not always complete enough for that. They leave NaN out of
-/// float bounds, and a row group may carry none, which DataFusion's summary skips as if that
-/// group held no values. The row count is what the reader decodes, so only it is reported.
+/// Only row counts are safe to report here. Bounds can omit NaNs or entire
+/// row groups, letting the optimizer replace a varying column with a constant.
 fn row_count(footer: &ParquetMetaData) -> Option<usize> {
     footer.row_groups().iter().try_fold(0usize, |sum, group| {
         sum.checked_add(usize::try_from(group.num_rows()).ok()?)
     })
 }
 
-/// Prepare the same cache identities for schema inference, counts and the scan.
-/// Remote reads target the current object (no GetObjectVersion permission required).
-/// LocalFileSystem's ETag uses only inode, size and microsecond mtime. Replace it
-/// in the Parquet metadata with a local cache token, never sent as an If-Match.
-/// Keep blocking work off the executor and bound outstanding work on cancellation.
+/// Read current objects without requiring S3 GetObjectVersion. Local change
+/// tokens catch rewrites that preserve mtime and must never be sent as If-Match.
 pub(crate) async fn parquet_objects(
     origin: &ObjectStoreUrl,
     mut files: Vec<ObjectMeta>,
@@ -469,6 +456,7 @@ pub(crate) async fn parquet_objects(
     if !origin.as_str().starts_with("file:") {
         return Ok(files);
     }
+    // Bound the blocking work that can outlive cancellation.
     for chunk in files.chunks_mut(256) {
         let paths: Vec<_> = chunk.iter().map(|file| file.location.clone()).collect();
         let tokens = tokio::task::spawn_blocking(move || {
@@ -508,7 +496,7 @@ fn local_cache_token(_: &object_store::local::LocalFileSystem, _: &Path) -> Opti
     None
 }
 
-/// Store instance, origin and file identities, ordered by path as inference orders them.
+/// Sort paths as schema inference does so listing order cannot change the key.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct InferredSchemaKey {
     namespace: String,
@@ -516,7 +504,7 @@ struct InferredSchemaKey {
 }
 
 impl InferredSchemaKey {
-    /// A single file without an identity makes the whole schema ineligible for reuse.
+    /// A cached schema needs a strong identity for every file.
     fn new(namespace: &str, files: &[ObjectMeta]) -> Option<Self> {
         let mut files = files
             .iter()
@@ -530,7 +518,6 @@ impl InferredSchemaKey {
     }
 }
 
-/// Charge estimated retained bytes, including wide schemas and variable-length file keys.
 #[derive(Clone)]
 struct InferredSchemaWeigher;
 
@@ -559,7 +546,6 @@ impl quick_cache::Weighter<InferredSchemaKey, (TableParquetOptions, SchemaRef)>
     }
 }
 
-/// Per-engine because different engines can map an origin to different endpoints.
 pub(crate) struct ParquetSchemaMemo(
     quick_cache::sync::Cache<
         InferredSchemaKey,
@@ -595,11 +581,6 @@ impl std::fmt::Debug for ParquetSchemaMemo {
     }
 }
 
-/// Infer a Parquet schema with DataFusion's own `infer_schema`, reading each listed file
-/// through the footer cache that statistics and scans use, validated by its cache identity. Inference
-/// would otherwise warm only DataFusion's path-keyed entries, and statistics would fetch every
-/// footer a second time. A schema already inferred from the same objects is reused (see
-/// [`ParquetSchemaMemo`]).
 pub(crate) async fn infer_parquet_schema(
     state: &SessionState,
     format: &ParquetFormat,
@@ -636,7 +617,7 @@ async fn infer_parquet_schema_from_footers(
         &backend.namespace,
         files,
     ));
-    // Keep the session's caches and limits; only footer reads go through the checked view.
+    // Warm the same version-checked footer cache used by counts and scans.
     let config = CacheManagerConfig::default()
         .with_file_metadata_cache(Some(footers))
         .with_metadata_cache_limit(caches.get_metadata_cache_limit())
@@ -661,10 +642,7 @@ async fn infer_parquet_schema_from_footers(
     format.infer_schema(&checked, &store, files).await
 }
 
-/// Have a Parquet scan read footers through [`VersionCheckedMetadata`], which schema inference
-/// and statistics fill, instead of DataFusion's path-keyed entries. With `pin`, every read is
-/// also pinned to its file's listed version. Without it, reads go to `store` as DataFusion's
-/// own reader sends them, keeping the local store's single-open multi-range reads.
+/// Skip local pinning so multi-range reads can open the file just once.
 fn with_version_checked_footers(
     plan: Arc<dyn ExecutionPlan>,
     state: &dyn Session,
@@ -725,9 +703,8 @@ impl ParquetFileReaderFactory for VersionCheckedParquetReader {
     }
 }
 
-/// DataFusion's footer cache is keyed by path and validates size and modification time. Entries
-/// here are keyed by store instance, origin and path, and are used and stored only for a listed object
-/// whose local token, version or strong ETag matches. Inference, counts and scans share entries.
+/// Path, size and mtime can all survive a rewrite. Scope footer entries to
+/// the store and require a matching object identity on both lookup and insertion.
 struct VersionCheckedMetadata {
     inner: Arc<dyn FileMetadataCache>,
     namespace: String,

@@ -328,11 +328,7 @@ def test_large_csv_directory_executes(tmp_path: Path) -> None:
 def test_statistics_answers_follow_file_rewrites(
     tmp_path: Path, request: pytest.FixtureRequest, remote: bool
 ) -> None:
-    """``count(*)`` answered from footer row counts sees each rewrite.
-
-    The first rewrite keeps the file's size, and in S3 usually its second-granularity
-    modification time, so only the object's ETag tells the two versions apart.
-    """
+    """S3 size and mtime can survive a same-second rewrite, leaving ETag as the signal."""
     client = request.getfixturevalue("moto_s3")[0] if remote else None
     path = tmp_path / "data.parquet"
     source = "s3://docs/data/data.parquet" if remote else str(path)
@@ -361,7 +357,7 @@ def test_statistics_answers_follow_file_rewrites(
 
 
 def test_float_bounds_with_nan_are_not_answered_from_statistics(tmp_path: Path) -> None:
-    """Parquet footers omit NaN, which orders above every number in DataFusion's MAX."""
+    """Parquet bounds can omit NaN even when DataFusion returns it for MAX."""
     pq.write_table(pa.table({"x": [1.0, float("nan"), -2.0]}), tmp_path / "data.parquet")
     with chowder.Engine() as engine:
         row = (
@@ -374,8 +370,7 @@ def test_float_bounds_with_nan_are_not_answered_from_statistics(tmp_path: Path) 
 
 
 def test_float_columns_with_nan_keep_their_rows(tmp_path: Path) -> None:
-    """Footer bounds skip NaN. Equal finite values beside a NaN must not make the column look
-    constant to the optimizer."""
+    """Equal finite bounds can hide NaNs and make a varying column look constant."""
     pq.write_table(pa.table({"x": [1.0, float("nan"), 1.0, 1.0]}), tmp_path / "data.parquet")
     source = f"read_parquet('{tmp_path}/')"
     with chowder.Engine() as engine:
@@ -388,7 +383,6 @@ def test_float_columns_with_nan_keep_their_rows(tmp_path: Path) -> None:
 
 
 def test_statistics_do_not_change_results(tmp_path: Path) -> None:
-    """Footer statistics are a shortcut: every query returns what it returns without them."""
     folder = tmp_path / "parts"
     folder.mkdir()
     nan = float("nan")
@@ -419,7 +413,6 @@ def test_statistics_do_not_change_results(tmp_path: Path) -> None:
 
 
 def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> None:
-    """As in DataFusion's listing tables, statistics collection stops once the limit is covered."""
     for index in range(64):
         _write(tmp_path / f"part-{index:02}.parquet", "parquet", [index] * 10)
     with chowder.Engine() as engine:
@@ -437,7 +430,7 @@ def test_unfiltered_limit_reads_only_the_footers_it_needs(tmp_path: Path) -> Non
 
 
 def _parquet_bytes(values: list[int], pad: int = 0, column: str = "v") -> bytes:
-    """A Parquet file of ``values``. Each unit of ``pad`` adds one byte of footer metadata."""
+    """Each unit of pad adds one byte of footer metadata."""
     import io
 
     table = pa.table({column: pa.array(values, pa.int64())})
@@ -449,8 +442,6 @@ def _parquet_bytes(values: list[int], pad: int = 0, column: str = "v") -> bytes:
 
 
 def _same_size_parquet(first: list[int], second: list[int]) -> tuple[bytes, bytes]:
-    """Two Parquet files with different row counts, padded to the same byte size, so only a
-    validator tells them apart."""
     a, b = _parquet_bytes(first), _parquet_bytes(second)
     a, b = (
         _parquet_bytes(first, max(0, len(b) - len(a))),
@@ -462,9 +453,7 @@ def _same_size_parquet(first: list[int], second: list[int]) -> tuple[bytes, byte
 
 @contextlib.contextmanager
 def _http_origin(state: dict):
-    """Serves ``state["body"]`` at any path with range support. Validators are fixed by the test:
-    ``state["etag"]`` (or none) and one ``Last-Modified`` second. Each GET's byte range is
-    appended to ``state["gets"]``, if present."""
+    """Serve byte ranges with a fixed Last-Modified and a test-controlled ETag."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -515,8 +504,7 @@ _STATS = "SELECT count(*) AS n, min(v) AS lo, max(v) AS hi FROM read_parquet('{u
 
 
 def test_footer_statistics_stay_with_their_origin() -> None:
-    """Two origins may serve different files at the same path with the same strong ETag, size
-    and modification time. Each answers from its own footer."""
+    """The two origins deliberately reuse the same path, ETag, size and mtime."""
     first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
     with (
         _http_origin({"body": first, "etag": '"same"'}) as a,
@@ -532,7 +520,6 @@ def test_footer_statistics_stay_with_their_origin() -> None:
 
 
 def test_a_cold_remote_scan_reads_each_footer_once() -> None:
-    """Schema inference, statistics and the scan share one footer read."""
     body = _parquet_bytes(list(range(1000)))
     state = {"body": body, "etag": '"v1"', "gets": []}
     with _http_origin(state) as url, chowder.Engine() as engine:
@@ -544,9 +531,6 @@ def test_a_cold_remote_scan_reads_each_footer_once() -> None:
 
 @pytest.mark.parametrize("etags", [('"v1"', '"v2"'), (None, None)])
 def test_a_same_size_rewrite_with_another_schema_is_reinferred(etags) -> None:
-    """Inferred schemas are reused only for the same objects. A rewrite that keeps the size and
-    the modification second changes the schema of new queries, whether the ETag shows it or
-    the object has none."""
     first = _parquet_bytes([1, 2], column="a")
     second = _parquet_bytes([1, 2], column="b")
     assert len(first) == len(second)
@@ -560,8 +544,6 @@ def test_a_same_size_rewrite_with_another_schema_is_reinferred(etags) -> None:
 
 
 def test_inferred_schemas_belong_to_one_engine() -> None:
-    """Engines may map one origin to different endpoints, as footer caches do. A schema one
-    engine inferred never answers for another, even for the same path and ETag."""
     state = {"body": _parquet_bytes([1], column="a"), "etag": '"same"'}
     with _http_origin(state) as url:
         sql = f"SELECT * FROM read_parquet('{url}/data.parquet')"
@@ -573,8 +555,6 @@ def test_inferred_schemas_belong_to_one_engine() -> None:
 
 
 def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() -> None:
-    """Without an ETag or version, a same-size rewrite within one Last-Modified second looks
-    unchanged. Such objects have no statistics, so aggregates follow the rows."""
     first, second = _same_size_parquet([1, 2, 3], [4, 5, 6, 7])
     state = {"body": first, "etag": None}
     with _http_origin(state) as url, chowder.Engine() as engine:
@@ -585,8 +565,6 @@ def test_objects_without_a_strong_validator_never_answer_from_a_cached_footer() 
 
 
 def test_pyarrow_dataset_aggregates_follow_a_same_size_replace(tmp_path: Path) -> None:
-    """A registered dataset's file replaced by one of the same size, with its modification time
-    preserved, answers from the new file."""
     import os
 
     import pyarrow.dataset as ds
@@ -654,8 +632,7 @@ def test_remote_count_reuses_a_single_footer_range() -> None:
     with _http_origin(state) as url, chowder.Engine() as engine:
         query = f"SELECT count(*) AS n FROM read_parquet('{url}/data.parquet')"
         assert engine.sql(query).to_arrow_table().to_pylist() == [{"n": 100_000}]
-        # DataFusion prefetches a suffix (currently 512 KiB), which may overlap
-        # the column chunk. Require one partial read ending at EOF, then no GETs.
+        # Footer prefetch may overlap column data, so check the range ends at EOF.
         [(start, end)] = state["gets"]
         assert 0 < start <= end == len(body) - 1
         state["gets"].clear()

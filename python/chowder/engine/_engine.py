@@ -954,8 +954,7 @@ class Engine:
             else:
                 config = _resolve_remote_config(store_uri)
             fp = _config_fingerprint(config, scheme=store_uri.split("://", 1)[0])
-            # Keep fingerprint, replacement and execution binding atomic. Credential
-            # resolution above and all discovery and data reads stay outside this lock.
+            # Bind before another query can replace the registered client.
             with self._store_lock:
                 if self._native_stores_registered.get(authority) != fp:
                     self._session.register_object_store(store_uri, config)

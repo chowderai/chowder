@@ -1,6 +1,5 @@
-//! A validator is meaningful only within the store that supplied it.
-//! Bind clients per execution, never on a reusable logical plan. Derive cache
-//! identities from the actual client, before applying per-read adapters.
+//! Bind clients per execution. Derive cache identity from the registered client
+//! before wrapping it for individual reads.
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
@@ -14,8 +13,7 @@ use url::{Position, Url};
 
 type StoreMap = HashMap<String, Arc<dyn ObjectStore>>;
 
-/// Share one set of bindings between planning and physical reads. Eager DDL
-/// creates its task before physical planning can discover sources in views.
+/// Eager DDL may create its task before a view binds its sources.
 #[derive(Clone, Default)]
 pub(crate) struct ExecutionStores(Arc<Mutex<StoreMap>>);
 
@@ -131,9 +129,8 @@ pub(crate) fn store_id(store: &Arc<dyn ObjectStore>) -> u64 {
             return *id;
         }
     }
-    // Pointer addresses are reusable after an Arc is dropped. Assign a monotonic generation and
-    // retain only Weak references so a newly allocated store at the same address cannot inherit
-    // another store's cached bytes or credentials.
+    // Addresses can be reused. A weak reference distinguishes live clients
+    // without keeping their credentials alive.
     registry.next = registry.next.wrapping_add(1).max(1);
     let id = registry.next;
     registry.stores.insert(address, (Arc::downgrade(store), id));

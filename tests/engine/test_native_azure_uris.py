@@ -209,8 +209,7 @@ def test_parquet_footer_is_scoped_to_the_registered_store(monkeypatch):
 @pytest.mark.parametrize("replacement", ['"A"', '"B"'], ids=["same-etag", "different-etag"])
 @pytest.mark.parametrize("pause", ["preflight", "head", "data"])
 def test_parquet_execution_keeps_its_store(monkeypatch, replacement, pause):
-    # Switch after registration, during discovery or during a data read. B's query
-    # must finish independently, even when both servers reuse the same validator.
+    # B must finish while A is paused, even if both endpoints use the same ETag.
     started, resume = threading.Event(), threading.Event()
 
     if pause == "preflight":
@@ -271,8 +270,7 @@ def test_parquet_execution_keeps_its_store(monkeypatch, replacement, pause):
 def test_lazy_scan_keeps_planning_store_until_next_execution(
     monkeypatch, kind, first, renamed, replacement
 ):
-    # engine.sql plans the first execution. Reading is deferred until the first
-    # poll, so we can force a switch without timing assumptions or worker threads.
+    # Switch endpoints between planning and the first poll.
     path = f"/container/folder/values.{kind}"
     other = path.replace("values", "other")
     query = f"SELECT * FROM read_{kind}('az://acct.blob.core.windows.net{path}')"
@@ -322,8 +320,7 @@ def test_ctas_keeps_discovery_store_during_eager_collection(
     ):
         statement = f"CREATE TABLE captured AS {query}"
         if via_view:
-            # No URI in the statement. The source binds only when DataFusion
-            # plans the view inside the eager execution context.
+            # The view hides the URI until physical planning.
             engine.sql(f"CREATE VIEW source_view AS {query}").close()
             engine.sql("CREATE TABLE captured AS SELECT 0 AS a").close()
             statement = "CREATE OR REPLACE TABLE captured AS SELECT * FROM source_view"
